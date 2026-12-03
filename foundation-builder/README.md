@@ -1,5 +1,9 @@
 # Foundation Builder
 
+> **Quick start (no server needed):** open [`index.html`](index.html) in Chrome, Edge or Safari, go to **Settings**, paste your Anthropic API key, and start. It is one self-contained file: all code, styles, frameworks and the questionnaire are inside it. Clients are saved in that browser (use **Back up** to keep a copy or move to another computer). Edit the source in `single-file/` and rebuild with `npm install && node single-file/build.mjs`.
+>
+> The rest of this README describes the hosted web-app version (`src/`, `public/`), which does the same thing on a server.
+
 A web app that turns a client's onboarding answers into the agency's complete marketing foundation, built strictly on the agency's own frameworks:
 
 | # | Step | Framework file | Web research |

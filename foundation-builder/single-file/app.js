@@ -1,0 +1,1164 @@
+"use strict";
+/* Foundation Builder — single-file edition.
+ * Everything runs in the browser: clients are saved in this browser (IndexedDB),
+ * and Claude is called directly with the API key entered in Settings.
+ * Source: foundation-builder/single-file/app.js — build with `node single-file/build.mjs`.
+ */
+
+// ============================================================ data
+const FRAMEWORKS_DEFAULT = JSON.parse(document.getElementById("data-frameworks").textContent);
+const QUESTIONNAIRE = JSON.parse(document.getElementById("data-questionnaire").textContent);
+const API_URL = "https://api.anthropic.com/v1/messages";
+const API_VERSION = "2026-10-21";
+const FALLBACK_BETA = "server-side-fallback-2026-07-01";
+const MODELS = ["claude-opus-5-5", "claude-fable-5-2", "claude-sonnet-5-5"];
+const EFFORTS = ["low", "medium", "high", "xhigh", "max"];
+
+const STEPS = [
+  { id: "diagnosis", title: "0. Client diagnosis", file: "01-diagnosis.md", maxSearches: 0,
+    task: "Diagnose this client following the framework. Be blunt: the owner needs the truth, not a compliment." },
+  { id: "niche", title: "1. Micro-niche", file: "02-micro-niche.md", maxSearches: 20,
+    task: "Run the full micro-niche process for this client: categories → subcategories (specific issues) → 6-point scoring with inverse competition → top 3 → one recommendation. Research the market before scoring severity, awareness, competition and paying capacity." },
+  { id: "positioning", title: "2. Positioning", file: "03-positioning.md", maxSearches: 15,
+    task: "Build the 7-petal 'me only' positioning for the chosen micro-niche. Research competitors and the outcomes/timeframes they promise before writing petal 4. Aim for all six petals combined." },
+  { id: "avatar", title: "3. Customer avatar (PQFRR)", file: "04-avatar.md", maxSearches: 25,
+    task: "Do deep voice-of-customer research for this avatar first (Reddit, Quora, YouTube comments, reviews, forums; India-specific where possible), then build the PQFRR avatar with 10 distinct angles and 11 pm thoughts." },
+  { id: "offer", title: "4. Offer", file: "05-offer.md", maxSearches: 12,
+    task: "Research competitor offers and prices in this niche, then build the no-brainer offer with the value equation, worked at a deep level." },
+  { id: "ads", title: "5. Ad scripts", file: "06-ad-scripts.md", maxSearches: 8,
+    task: "Write the ad scripts. Every script uses a different creative angle; hooks come from the avatar's 11 pm thoughts and questions; the offer, guarantee and mechanism must match the earlier steps exactly." },
+  { id: "landing", title: "6. Landing page copy", file: "07-landing-page.md", maxSearches: 0,
+    task: "Write the full call-booking landing page copy in the exact output template from the framework." },
+  { id: "vsl1", title: "7. VSL 1 script", file: "08-vsl1.md", maxSearches: 0,
+    task: "Write the front-end VSL 1 script following the section framework. Make it bold and specific, and keep the promise consistent with the landing page headline." },
+  { id: "vsl2", title: "8. VSL 2 script (post-booking)", file: "09-vsl2.md", maxSearches: 0,
+    task: "Write the full 20-30 minute post-booking VSL 2 script with slide directions, including the full offer and the investment." },
+];
+const stepById = (id) => STEPS.find((s) => s.id === id);
+
+// ============================================================ utils
+const $app = document.getElementById("app");
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtDate = (s) => (s ? new Date(s).toLocaleString() : "");
+const nowIso = () => new Date().toISOString();
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const safeName = (s) => String(s).replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "") || "foundation";
+const $ = (id) => document.getElementById(id);
+
+// Raw HTML inside generated text is displayed as text, never executed.
+marked.use({ gfm: true, renderer: { html: (t) => esc(t.text ?? t.raw ?? "") } });
+const md = (s) => marked.parse(String(s ?? ""));
+
+function download(name, data, type) {
+  const blob = data instanceof Blob ? data : new Blob([data], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+// ============================================================ settings (localStorage)
+const SETTINGS_KEY = "fb.settings";
+const DEFAULT_SETTINGS = { apiKey: "", model: "claude-opus-5-5", effort: "high", research: true, fallbacks: true, practice: false };
+function getSettings() {
+  try { return { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}") }; }
+  catch { return { ...DEFAULT_SETTINGS }; }
+}
+function saveSettings(patch) {
+  const s = { ...getSettings(), ...patch };
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch { alert("This browser blocked saving settings (private window?). They will be lost when you close the tab."); }
+  memSettings = s;
+  return s;
+}
+let memSettings = null;
+const settings = () => memSettings || (memSettings = getSettings());
+
+// ============================================================ storage (IndexedDB)
+let dbPromise = null;
+function db() {
+  return (dbPromise ??= new Promise((resolve, reject) => {
+    if (!window.indexedDB) return reject(new Error("This browser does not allow saving data (IndexedDB unavailable). Use Chrome, Edge or Safari outside private mode."));
+    const req = indexedDB.open("foundation-builder", 1);
+    req.onupgradeneeded = () => {
+      const d = req.result;
+      if (!d.objectStoreNames.contains("projects")) d.createObjectStore("projects", { keyPath: "id" });
+      if (!d.objectStoreNames.contains("frameworks")) d.createObjectStore("frameworks", { keyPath: "name" });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(new Error("Could not open browser storage: " + (req.error?.message || "unknown error")));
+  }));
+}
+async function idb(store, mode, fn) {
+  const d = await db();
+  return new Promise((resolve, reject) => {
+    const tx = d.transaction(store, mode);
+    const req = fn(tx.objectStore(store));
+    tx.oncomplete = () => resolve(req?.result);
+    tx.onerror = () => reject(tx.error || new Error("Storage error"));
+    tx.onabort = () => reject(tx.error || new Error("Storage aborted (browser storage may be full)"));
+  });
+}
+const Store = {
+  all: () => idb("projects", "readonly", (s) => s.getAll()),
+  get: (id) => idb("projects", "readonly", (s) => s.get(id)),
+  put: (p) => { p.updatedAt = nowIso(); return idb("projects", "readwrite", (s) => s.put(p)); },
+  del: (id) => idb("projects", "readwrite", (s) => s.delete(id)),
+  fwAll: () => idb("frameworks", "readonly", (s) => s.getAll()),
+  fwPut: (name, text) => idb("frameworks", "readwrite", (s) => s.put({ name, text, updatedAt: nowIso() })),
+  fwDel: (name) => idb("frameworks", "readwrite", (s) => s.delete(name)),
+};
+async function frameworkText(name) {
+  const o = await idb("frameworks", "readonly", (s) => s.get(name));
+  return o?.text ?? FRAMEWORKS_DEFAULT[name];
+}
+const emptyStep = () => ({ status: "idle", output: "", notes: "", approved: false, history: [] });
+async function updateProject(id, fn) {
+  const p = await Store.get(id);
+  if (!p) throw new Error("Client not found");
+  fn(p);
+  await Store.put(p);
+  return p;
+}
+
+// ============================================================ intake
+const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+function parseCsv(text) {
+  const rows = []; let row = []; let cell = ""; let q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; }
+      else cell += c;
+    } else if (c === '"') q = true;
+    else if (c === ",") { row.push(cell); cell = ""; }
+    else if (c === "\n" || c === "\r") {
+      if (c === "\r" && text[i + 1] === "\n") i++;
+      row.push(cell); rows.push(row); row = []; cell = "";
+    } else cell += c;
+  }
+  if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
+  return rows.filter((r) => r.some((c) => c.trim() !== ""));
+}
+function csvToResponses(text) {
+  const rows = parseCsv(String(text).replace(/^﻿/, ""));
+  if (rows.length < 2) throw new Error("The CSV needs a header row and at least one response row.");
+  const [header, ...data] = rows;
+  const sectionOf = new Map();
+  for (const s of QUESTIONNAIRE.sections) for (const item of s.questions) sectionOf.set(norm(item.title), s.title);
+  const nameCol = header.findIndex((h) => /full name|^name$/i.test(h.trim()));
+  return data.map((r, i) => ({
+    label: (nameCol >= 0 && r[nameCol]?.trim()) || `Response ${i + 1}`,
+    answers: header
+      .map((h, c) => ({ question: h.trim(), answer: (r[c] ?? "").trim(), section: sectionOf.get(norm(h)) }))
+      .filter((a) => a.question && a.answer && !/^timestamp$/i.test(a.question))
+      .map((a) => (a.section ? a : { question: a.question, answer: a.answer })),
+  }));
+}
+function intakeToMarkdown(answers, extraNotes) {
+  const groups = new Map();
+  for (const a of answers || []) {
+    const key = a.section || "Other answers";
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(a);
+  }
+  let out = "";
+  for (const [section, items] of groups) {
+    out += `### ${section}\n\n`;
+    for (const a of items) out += `**Q: ${a.question}**\n${a.answer}\n\n`;
+  }
+  if ((extraNotes || "").trim()) out += `### Additional notes from the agency (call notes, transcripts, DMs, etc.)\n\n${extraNotes.trim()}\n`;
+  return out || "(No intake provided.)";
+}
+
+// ============================================================ prompt assembly
+async function buildPrompt(project, step, feedback) {
+  const system = `${await frameworkText("00-core.md")}\n\n---\n\n${await frameworkText(step.file)}`;
+  const idx = STEPS.findIndex((s) => s.id === step.id);
+  let context = `# Client: ${project.name}\n\n## Onboarding answers\n\n${intakeToMarkdown(project.answers, project.extraNotes)}\n`;
+  const earlier = STEPS.slice(0, idx);
+  if (earlier.length) {
+    context += `\n---\n\n# Foundation so far (earlier steps)\n\nWhere the owner has written decisions or corrections for a step, they override that step's recommendations.\n`;
+    for (const s of earlier) {
+      const st = project.steps[s.id];
+      context += `\n\n<step name="${s.title}">\n`;
+      if (st?.notes?.trim()) context += `<owner_decisions>\n${st.notes.trim()}\n</owner_decisions>\n`;
+      context += st?.output?.trim() ? `<output>\n${st.output.trim()}\n</output>\n` : `<output>(not generated)</output>\n`;
+      context += `</step>`;
+    }
+  }
+  let instruction = `# Your task now: ${step.title}\n\n${step.task}\n`;
+  const own = project.steps[step.id];
+  if (own?.notes?.trim()) instruction += `\n## The owner's notes for this step (follow them)\n${own.notes.trim()}\n`;
+  if (feedback?.trim() && own?.output?.trim()) {
+    instruction += `\n## Revision request\nYou already wrote a version of this step (below). The owner wants it revised. Produce the complete revised deliverable (not a diff), keeping what was good and fixing what the feedback asks for.\n\n<previous_version>\n${own.output.trim()}\n</previous_version>\n\n<owner_feedback>\n${feedback.trim()}\n</owner_feedback>\n`;
+  } else if (feedback?.trim()) {
+    instruction += `\n## Extra direction from the owner\n${feedback.trim()}\n`;
+  }
+  instruction += `\nOutput only the finished Markdown deliverable, starting with its top-level heading.`;
+  return { system, context, instruction };
+}
+
+// ============================================================ Claude API (direct from the browser, streaming)
+class ApiError extends Error {
+  constructor(message, { status = 0, type = "", retryable = false, retryAfter = 0 } = {}) {
+    super(message); this.status = status; this.type = type; this.retryable = retryable; this.retryAfter = retryAfter;
+  }
+}
+const RETRYABLE_STATUS = new Set([408, 409, 429, 500, 502, 503, 504, 529]);
+const RETRYABLE_TYPES = new Set(["overloaded_error", "api_error", "rate_limit_error", "timeout_error"]);
+
+function friendlyError(status, type, message) {
+  if (status === 401 || type === "authentication_error") return "Your API key was rejected. Check it in Settings.";
+  if (status === 403 || type === "permission_error") return `The API key doesn't have permission for this request: ${message}`;
+  if (status === 404 || type === "not_found_error") return `Not found (check the model name in Settings): ${message}`;
+  if (status === 413) return "The request is too large. Shorten the extra notes or intake.";
+  if (/credit balance|billing/i.test(message)) return `Billing issue on your Anthropic account: ${message}`;
+  return message || `Request failed (HTTP ${status})`;
+}
+
+/** One streaming request. Returns the reconstructed message (content blocks, stop reason, usage). */
+async function streamOnce(body, cb) {
+  const s = settings();
+  const headers = {
+    "content-type": "application/json",
+    "x-api-key": s.apiKey,
+    "anthropic-version": API_VERSION,
+    "anthropic-dangerous-direct-browser-access": "true",
+  };
+  if (body.fallbacks) headers["anthropic-beta"] = FALLBACK_BETA;
+  let res;
+  try {
+    res = await fetch(API_URL, { method: "POST", headers, body: JSON.stringify(body), signal: cb.signal });
+  } catch (e) {
+    if (cb.signal.aborted) throw e;
+    throw new ApiError("Could not reach the Anthropic API. Check your internet connection.", { retryable: true });
+  }
+  if (!res.ok) {
+    let type = "", message = "";
+    try { const j = await res.json(); type = j?.error?.type || ""; message = j?.error?.message || ""; } catch { /* not JSON */ }
+    const retryAfter = Number(res.headers.get("retry-after")) || 0;
+    throw new ApiError(friendlyError(res.status, type, message), { status: res.status, type, retryable: RETRYABLE_STATUS.has(res.status), retryAfter });
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = "";
+  const blocks = [];
+  const msg = { model: body.model, stop_reason: null, stop_details: null, usage: {} };
+  let finished = false;
+
+  const handle = (ev) => {
+    switch (ev.type) {
+      case "message_start":
+        msg.model = ev.message?.model || msg.model;
+        Object.assign(msg.usage, ev.message?.usage || {});
+        break;
+      case "content_block_start": {
+        const b = { ...ev.content_block };
+        if (b.type === "server_tool_use" || b.type === "tool_use") b._json = "";
+        if (b.type === "text") { b.text = b.text || ""; cb.onStatus("Writing…"); }
+        if (b.type === "thinking") { b.thinking = b.thinking || ""; cb.onStatus("Thinking…"); }
+        blocks[ev.index] = b;
+        break;
+      }
+      case "content_block_delta": {
+        const b = blocks[ev.index]; const d = ev.delta || {};
+        if (!b) break;
+        if (d.type === "text_delta") { b.text += d.text; cb.onText(d.text); }
+        else if (d.type === "thinking_delta") { b.thinking += d.thinking; cb.onThinking(d.thinking); }
+        else if (d.type === "signature_delta") b.signature = d.signature;
+        else if (d.type === "input_json_delta") b._json += d.partial_json;
+        else if (d.type === "citations_delta") (b.citations ||= []).push(d.citation);
+        break;
+      }
+      case "content_block_stop": {
+        const b = blocks[ev.index];
+        if (b && b._json !== undefined) {
+          try { b.input = b._json ? JSON.parse(b._json) : (b.input || {}); } catch { b.input = b.input || {}; }
+          delete b._json;
+          if (b.type === "server_tool_use" && b.name === "web_search" && b.input?.query) cb.onStatus(`Researching: ${b.input.query}`);
+        }
+        break;
+      }
+      case "message_delta":
+        if (ev.delta?.stop_reason) msg.stop_reason = ev.delta.stop_reason;
+        if (ev.delta?.stop_details) msg.stop_details = ev.delta.stop_details;
+        Object.assign(msg.usage, ev.usage || {});
+        break;
+      case "message_stop":
+        finished = true;
+        break;
+      case "error": {
+        const type = ev.error?.type || "api_error";
+        throw new ApiError(friendlyError(0, type, ev.error?.message || "Stream error"), { type, retryable: RETRYABLE_TYPES.has(type) });
+      }
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+      let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const chunk = buf.slice(0, i); buf = buf.slice(i + 2);
+        const data = chunk.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trimStart()).join("\n");
+        if (!data) continue;
+        let ev; try { ev = JSON.parse(data); } catch { continue; }
+        handle(ev);
+      }
+    }
+  } catch (e) {
+    if (cb.signal.aborted || e instanceof ApiError) throw e;
+    throw new ApiError("The connection dropped while Claude was writing.", { retryable: true });
+  }
+  if (!finished) throw new ApiError("The connection closed before Claude finished.", { retryable: true });
+
+  // Clean blocks so they can be sent back unchanged on a paused turn.
+  const content = blocks.filter(Boolean).map((b) => {
+    const c = { ...b };
+    for (const k of Object.keys(c)) if (c[k] === null || c[k] === undefined) delete c[k];
+    if (c.type === "text" && Array.isArray(c.citations) && !c.citations.length) delete c.citations;
+    return c;
+  });
+  return { ...msg, content };
+}
+
+/** Drops any preamble before the deliverable's first top-level heading. */
+function cleanOutput(text) {
+  const t = String(text).trim();
+  const i = t.search(/^# /m);
+  return i > 0 ? t.slice(i) : t;
+}
+
+/** Runs one step: streaming, adaptive thinking, web search, refusal fallback, retries, pause/resume. */
+async function runClaude(prompt, maxSearches, cb) {
+  const s = settings();
+  if (s.practice) return practiceRun(prompt, cb);
+  if (!s.apiKey) throw new ApiError("Add your Anthropic API key in Settings first.");
+
+  const useSearch = s.research && maxSearches > 0;
+  const messages = [{
+    role: "user",
+    content: [
+      { type: "text", text: prompt.context, cache_control: { type: "ephemeral" } },
+      { type: "text", text: prompt.instruction },
+    ],
+  }];
+  let finalText = "";
+  let reasoning = "";
+  const sources = new Map();
+  const usage = { input: 0, output: 0, searches: 0 };
+  let servedBy = s.model;
+  let useFallbacks = s.fallbacks;
+
+  for (let turn = 0; turn < 10; turn++) {
+    const body = {
+      model: s.model,
+      max_tokens: 64000,
+      stream: true,
+      thinking: { type: "adaptive", display: "summarized" },
+      output_config: { effort: s.effort },
+      system: [{ type: "text", text: prompt.system, cache_control: { type: "ephemeral" } }],
+      messages,
+    };
+    if (useSearch) body.tools = [{ type: "web_search_20260209", name: "web_search", max_uses: maxSearches, user_location: { type: "approximate", country: "IN" } }];
+    if (useFallbacks) body.fallbacks = "default";
+
+    let msg;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        msg = await streamOnce(body, cb);
+        break;
+      } catch (e) {
+        if (cb.signal.aborted) throw new Error("Stopped.");
+        // Account without the fallback beta: retry once without it, and remember.
+        if (e.status === 400 && useFallbacks && /fallback/i.test(e.message)) {
+          useFallbacks = false; delete body.fallbacks; saveSettings({ fallbacks: false });
+          cb.onReset(finalText); attempt--; continue;
+        }
+        if (e.status === 400 && /web.?search/i.test(e.message)) {
+          throw new ApiError(`Web search was refused by the API: ${e.message}. Enable web search for your organisation in the Claude Console (Settings → Privacy/Features), or turn off "Web research" in this app's Settings.`);
+        }
+        if (!e.retryable || attempt >= 4) throw e;
+        const wait = Math.max(e.retryAfter * 1000, [3000, 8000, 15000, 30000][attempt]);
+        cb.onStatus(`${e.message} Retrying in ${Math.round(wait / 1000)}s…`);
+        cb.onReset(finalText);
+        await sleep(wait);
+        if (cb.signal.aborted) throw new Error("Stopped.");
+      }
+    }
+
+    servedBy = msg.model || servedBy;
+    const u = msg.usage || {};
+    usage.input += (u.input_tokens || 0) + (u.cache_read_input_tokens || 0) + (u.cache_creation_input_tokens || 0);
+    usage.output += u.output_tokens || 0;
+    usage.searches += u.server_tool_use?.web_search_requests || 0;
+
+    for (const b of msg.content) {
+      if (b.type === "text") finalText += b.text;
+      else if (b.type === "thinking" && b.thinking) reasoning += (reasoning ? "\n\n" : "") + b.thinking;
+      else if (b.type === "web_search_tool_result" && Array.isArray(b.content)) {
+        for (const r of b.content) if (r.type === "web_search_result" && r.url) sources.set(r.url, r.title || r.url);
+      }
+    }
+
+    if (msg.stop_reason === "pause_turn") {
+      messages.push({ role: "assistant", content: msg.content });
+      cb.onStatus("Continuing research…");
+      continue;
+    }
+    if (msg.stop_reason === "refusal") {
+      throw new ApiError("Claude declined this request" + (msg.stop_details?.explanation ? `: ${msg.stop_details.explanation}` : ". Try rewording the extra direction or intake."));
+    }
+    if (msg.stop_reason === "max_tokens") {
+      finalText += "\n\n> ⚠️ Output hit the length limit and may be cut off. Regenerate with feedback asking for a tighter version.";
+    }
+    break;
+  }
+
+  return { text: cleanOutput(finalText), reasoning, sources: [...sources].map(([url, title]) => ({ url, title })), usage, model: servedBy };
+}
+
+async function practiceRun(prompt, cb) {
+  const title = prompt.instruction.match(/^# Your task now: (.*)$/m)?.[1] ?? "Step";
+  const body = `# ${title} (practice output)\n\nThis is placeholder text because **Practice mode** is on in Settings. Turn it off and add your API key to generate the real foundation.\n\n## Example table\n\n| Item | Score |\n|---|---|\n| One | **9** |\n| Two | 7 |\n\n- Bullet with **bold** and _italic_\n- Second bullet\n\n## Open questions & assumptions\n\n- The prompt for this step was ${Math.round((prompt.system.length + prompt.context.length + prompt.instruction.length) / 1000)}k characters long.\n`;
+  cb.onStatus("Researching: practice query");
+  cb.onThinking("Practice reasoning summary.");
+  for (const chunk of body.match(/[\s\S]{1,40}/g) || []) {
+    if (cb.signal.aborted) throw new Error("Stopped.");
+    await sleep(12);
+    cb.onText(chunk);
+  }
+  return { text: body.trim(), reasoning: "Practice reasoning summary.", sources: [{ title: "Example source", url: "https://example.com" }], usage: { input: 0, output: 0, searches: 0 }, model: "practice" };
+}
+
+// ============================================================ jobs (one generation at a time, survives page navigation)
+let job = null; // { projectId, step, queue, text, thinking, status, abort, listeners }
+
+function missingPrereqs(p, stepId) {
+  const idx = STEPS.findIndex((s) => s.id === stepId);
+  return STEPS.slice(0, idx).filter((s) => !p.steps[s.id]?.output?.trim()).map((s) => s.title);
+}
+
+function emitJob(type, data) { if (job) for (const l of job.listeners) l(type, data); }
+
+async function startJob(projectId, steps, feedback) {
+  if (job) throw new Error("A step is already running. Wait for it or stop it first.");
+  job = { projectId, step: steps[0], queue: [...steps], text: "", thinking: "", status: "Starting…", abort: new AbortController(), listeners: new Set() };
+  const j = job;
+  (async () => {
+    let first = true;
+    while (j.queue.length && !j.abort.signal.aborted) {
+      const stepId = j.queue.shift();
+      const def = stepById(stepId);
+      j.step = stepId; j.text = ""; j.thinking = ""; j.status = "Starting…";
+      emitJob("step", stepId);
+      try {
+        const project = await updateProject(projectId, (p) => {
+          p.steps[stepId] ??= emptyStep();
+          p.steps[stepId].status = "running"; p.steps[stepId].error = "";
+        });
+        const prompt = await buildPrompt(project, def, first ? feedback : "");
+        const result = await runClaude(prompt, def.maxSearches, {
+          signal: j.abort.signal,
+          onStatus: (m) => { j.status = m; emitJob("status", m); },
+          onText: (d) => { j.text += d; emitJob("text", d); },
+          onThinking: (d) => { j.thinking += d; emitJob("thinking", d); },
+          onReset: (t) => { j.text = t; emitJob("reset", t); },
+        });
+        if (!result.text.trim()) throw new Error("Claude returned an empty answer. Try again.");
+        await updateProject(projectId, (p) => {
+          const st = p.steps[stepId] ??= emptyStep();
+          if (st.output) st.history.push({ output: st.output, at: st.updatedAt || nowIso(), ...(first && feedback ? { feedback } : {}) });
+          st.history = st.history.slice(-10);
+          Object.assign(st, { output: result.text, reasoning: result.reasoning, sources: result.sources, usage: result.usage, model: result.model, status: "done", approved: false, error: "", updatedAt: nowIso() });
+        });
+        emitJob("done", stepId);
+      } catch (e) {
+        const msg = j.abort.signal.aborted ? "Stopped." : (e?.message || String(e));
+        try {
+          await updateProject(projectId, (p) => {
+            const st = p.steps[stepId] ??= emptyStep();
+            st.status = st.output ? "done" : "error"; st.error = msg;
+          });
+        } catch { /* project deleted meanwhile */ }
+        emitJob("error", msg);
+        break;
+      }
+      first = false;
+    }
+    job = null;
+    for (const l of j.listeners) l("idle", null);
+  })();
+}
+
+function stopJob() { if (job) { job.queue = []; job.abort.abort(); } }
+window.addEventListener("beforeunload", (e) => { if (job) { e.preventDefault(); e.returnValue = ""; } });
+
+// ============================================================ export: Markdown and .docx (built in the browser, no library)
+function projectToMarkdown(p, only) {
+  const parts = STEPS
+    .filter((s) => (!only || only.includes(s.id)) && p.steps[s.id]?.output?.trim())
+    .map((s) => p.steps[s.id].output.trim().replace(/^(#{1,5}) /gm, "#$1 "));
+  return `# Foundation: ${p.name}\n\n_Generated ${nowIso().slice(0, 10)}_\n\n${parts.join("\n\n---\n\n")}\n`;
+}
+
+const CRC_TABLE = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(bytes) { let c = 0xffffffff; for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+/** Minimal ZIP writer (stored, no compression) — enough for a .docx package. */
+function zip(files) {
+  const enc = new TextEncoder();
+  const chunks = []; const central = []; let offset = 0;
+  const d = new Date();
+  const dosTime = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+  const dosDate = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  for (const [name, content] of files) {
+    const nameB = enc.encode(name); const data = enc.encode(content); const crc = crc32(data);
+    const local = new DataView(new ArrayBuffer(30));
+    local.setUint32(0, 0x04034b50, true); local.setUint16(4, 20, true); local.setUint16(6, 0x0800, true); local.setUint16(8, 0, true);
+    local.setUint16(10, dosTime, true); local.setUint16(12, dosDate, true); local.setUint32(14, crc, true);
+    local.setUint32(18, data.length, true); local.setUint32(22, data.length, true); local.setUint16(26, nameB.length, true); local.setUint16(28, 0, true);
+    chunks.push(new Uint8Array(local.buffer), nameB, data);
+    const cen = new DataView(new ArrayBuffer(46));
+    cen.setUint32(0, 0x02014b50, true); cen.setUint16(4, 20, true); cen.setUint16(6, 20, true); cen.setUint16(8, 0x0800, true); cen.setUint16(10, 0, true);
+    cen.setUint16(12, dosTime, true); cen.setUint16(14, dosDate, true); cen.setUint32(16, crc, true); cen.setUint32(20, data.length, true); cen.setUint32(24, data.length, true);
+    cen.setUint16(28, nameB.length, true); cen.setUint16(30, 0, true); cen.setUint16(32, 0, true); cen.setUint16(34, 0, true); cen.setUint16(36, 0, true); cen.setUint32(38, 0, true); cen.setUint32(42, offset, true);
+    central.push(new Uint8Array(cen.buffer), nameB);
+    offset += 30 + nameB.length + data.length;
+  }
+  const cenSize = central.reduce((n, c) => n + c.length, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, cenSize, true); end.setUint32(16, offset, true);
+  return new Blob([...chunks, ...central, new Uint8Array(end.buffer)], { type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" });
+}
+
+const xml = (s) => String(s ?? "")
+  .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F￾￿]/g, "")
+  .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+const decodeEntities = (s) => String(s ?? "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+
+function markdownToDocx(markdown) {
+  const links = [];
+  const run = (text, st = {}) => {
+    if (!text) return "";
+    // Child order inside w:rPr matters to Word: rStyle, rFonts, b, i.
+    const rpr = (st.link ? '<w:rStyle w:val="Hyperlink"/>' : "") + (st.code ? '<w:rFonts w:ascii="Consolas" w:hAnsi="Consolas" w:cs="Consolas"/>' : "") + (st.bold ? "<w:b/>" : "") + (st.italic ? "<w:i/>" : "");
+    return String(text).split("\n").map((line, i) => (i ? "<w:r><w:br/></w:r>" : "") + (line ? `<w:r>${rpr ? `<w:rPr>${rpr}</w:rPr>` : ""}<w:t xml:space="preserve">${xml(line)}</w:t></w:r>` : "")).join("");
+  };
+  const inline = (tokens, st = {}) => (tokens || []).map((t) => {
+    switch (t.type) {
+      case "strong": return inline(t.tokens, { ...st, bold: true });
+      case "em": return inline(t.tokens, { ...st, italic: true });
+      case "del": return inline(t.tokens, st);
+      case "codespan": return run(decodeEntities(t.text), { ...st, code: true });
+      case "br": return "<w:r><w:br/></w:r>";
+      case "link": {
+        if (!/^https?:\/\//i.test(t.href || "")) return inline(t.tokens, st);
+        links.push(t.href);
+        return `<w:hyperlink r:id="rIdLink${links.length}">${inline(t.tokens, { ...st, link: true })}</w:hyperlink>`;
+      }
+      case "text": return t.tokens?.length ? inline(t.tokens, st) : run(decodeEntities(t.text), st);
+      case "escape": return run(decodeEntities(t.text), st);
+      case "html": return run(t.text, st);
+      default: return run(decodeEntities(t.text ?? t.raw ?? ""), st);
+    }
+  }).join("");
+  let quoteDepth = 0;
+  const para = (content, ppr = "") => {
+    if (quoteDepth && !/<w:(ind|numPr)\b/.test(ppr)) ppr += `<w:ind w:left="${567 * quoteDepth}"/>`; // w:ind comes last in w:pPr
+    return `<w:p>${ppr ? `<w:pPr>${ppr}</w:pPr>` : ""}${content}</w:p>`;
+  };
+
+  const blocks = (tokens, level = 0) => tokens.map((t) => {
+    switch (t.type) {
+      case "heading": return para(inline(t.tokens), `<w:pStyle w:val="Heading${Math.min(t.depth, 4)}"/>`);
+      case "paragraph": return para(inline(t.tokens));
+      case "text": return para(t.tokens ? inline(t.tokens) : run(decodeEntities(t.text)));
+      case "space": return "";
+      case "hr": return para('<w:r><w:br w:type="page"/></w:r>');
+      case "code": return para(run(t.text, { code: true }), '<w:shd w:val="clear" w:color="auto" w:fill="F4F6F8"/>');
+      case "blockquote": { quoteDepth++; const out = blocks(t.tokens, level); quoteDepth--; return out; }
+      case "list": {
+        let n = Number(t.start) || 1;
+        return t.items.map((item) => {
+          const [first, ...rest] = item.tokens;
+          const inlineFirst = first && (first.type === "text" || first.type === "paragraph");
+          const prefix = t.ordered ? run(`${n++}. `) : "";
+          const task = item.task ? run(item.checked ? "☑ " : "☐ ") : "";
+          const ppr = t.ordered
+            ? `<w:ind w:left="${360 * (level + 1) + 360}" w:hanging="360"/>`
+            : `<w:numPr><w:ilvl w:val="${Math.min(level, 3)}"/><w:numId w:val="1"/></w:numPr>`;
+          const head = para(prefix + task + (inlineFirst ? (first.tokens ? inline(first.tokens) : run(decodeEntities(first.text))) : ""), ppr);
+          return head + blocks(inlineFirst ? rest : item.tokens, level + 1);
+        }).join("");
+      }
+      case "table": {
+        const cols = t.header.length;
+        const w = Math.floor(9000 / Math.max(cols, 1));
+        const cell = (c, head) => `<w:tc><w:tcPr><w:tcW w:w="${w}" w:type="dxa"/>${head ? '<w:shd w:val="clear" w:color="auto" w:fill="EEF1F6"/>' : ""}</w:tcPr>${para(inline(c.tokens, head ? { bold: true } : {}))}</w:tc>`;
+        const row = (cells, head) => `<w:tr>${head ? "<w:trPr><w:tblHeader/></w:trPr>" : ""}${cells.map((c) => cell(c, head)).join("")}${"<w:tc><w:p/></w:tc>".repeat(Math.max(0, cols - cells.length))}</w:tr>`;
+        return `<w:tbl><w:tblPr><w:tblStyle w:val="TableGrid"/><w:tblW w:w="5000" w:type="pct"/></w:tblPr><w:tblGrid>${`<w:gridCol w:w="${w}"/>`.repeat(cols)}</w:tblGrid>${row(t.header, true)}${t.rows.map((r) => row(r.slice(0, cols), false)).join("")}</w:tbl>${para("")}`;
+      }
+      case "html": return para(run(t.text));
+      default: return t.text ? para(run(decodeEntities(t.text))) : "";
+    }
+  }).join("");
+
+  const body = blocks(marked.lexer(markdown)) || para("");
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+  const document = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${W}><w:body>${body}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="1134" w:bottom="1134" w:left="1134" w:header="708" w:footer="708" w:gutter="0"/></w:sectPr></w:body></w:document>`;
+  const heading = (n, size, before) => `<w:style w:type="paragraph" w:styleId="Heading${n}"><w:name w:val="heading ${n}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:uiPriority w:val="9"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before="${before}" w:after="120"/><w:outlineLvl w:val="${n - 1}"/></w:pPr><w:rPr><w:b/><w:color w:val="1F2A44"/><w:sz w:val="${size}"/></w:rPr></w:style>`;
+  const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:cs="Calibri" w:eastAsia="Calibri"/><w:sz w:val="22"/><w:lang w:val="en-IN"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="120" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/></w:style>${heading(1, 36, 360)}${heading(2, 30, 300)}${heading(3, 26, 240)}${heading(4, 23, 200)}<w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="2F5BEA"/><w:u w:val="single"/></w:rPr></w:style><w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style><w:style w:type="table" w:styleId="TableGrid"><w:name w:val="Table Grid"/><w:basedOn w:val="TableNormal"/><w:pPr><w:spacing w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:tblPr><w:tblBorders><w:top w:val="single" w:sz="4" w:space="0" w:color="BBBBBB"/><w:left w:val="single" w:sz="4" w:space="0" w:color="BBBBBB"/><w:bottom w:val="single" w:sz="4" w:space="0" w:color="BBBBBB"/><w:right w:val="single" w:sz="4" w:space="0" w:color="BBBBBB"/><w:insideH w:val="single" w:sz="4" w:space="0" w:color="BBBBBB"/><w:insideV w:val="single" w:sz="4" w:space="0" w:color="BBBBBB"/></w:tblBorders><w:tblCellMar><w:top w:w="40" w:type="dxa"/><w:left w:w="100" w:type="dxa"/><w:bottom w:w="40" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style></w:styles>`;
+  const lvl = (i) => `<w:lvl w:ilvl="${i}"><w:start w:val="1"/><w:numFmt w:val="bullet"/><w:lvlText w:val="${["•", "◦", "▪", "•"][i]}"/><w:lvlJc w:val="left"/><w:pPr><w:ind w:left="${720 + 360 * i}" w:hanging="360"/></w:pPr></w:lvl>`;
+  const numbering = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:numbering ${W}><w:abstractNum w:abstractNumId="0"><w:multiLevelType w:val="hybridMultilevel"/>${[0, 1, 2, 3].map(lvl).join("")}</w:abstractNum><w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num></w:numbering>`;
+  const rels = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rIdStyles" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/><Relationship Id="rIdNumbering" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering" Target="numbering.xml"/>${links.map((href, i) => `<Relationship Id="rIdLink${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${xml(href)}" TargetMode="External"/>`).join("")}</Relationships>`;
+  return zip([
+    ["[Content_Types].xml", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/numbering.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml"/></Types>`],
+    ["_rels/.rels", `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`],
+    ["word/document.xml", document],
+    ["word/styles.xml", styles],
+    ["word/numbering.xml", numbering],
+    ["word/_rels/document.xml.rels", rels],
+  ]);
+}
+
+async function exportProject(id, fmt, only) {
+  const p = await Store.get(id);
+  const content = projectToMarkdown(p, only);
+  const base = `${safeName(p.name)}-foundation${only?.length === 1 ? "-" + only[0] : ""}`;
+  if (fmt === "md") download(`${base}.md`, content, "text/markdown");
+  else download(`${base}.docx`, markdownToDocx(content));
+}
+
+// ============================================================ questionnaire exports (Markdown + Google Apps Script)
+const TYPE_LABEL = { short: "Short answer", paragraph: "Paragraph", email: "Short answer (email validation)", choice: "Multiple choice", checkbox: "Checkboxes", dropdown: "Dropdown", scale: "Linear scale" };
+function questionnaireMarkdown(q = QUESTIONNAIRE) {
+  let out = `# ${q.title}\n\n${q.description}\n\n> Field types match Google Forms. Each numbered section is its own Form section (page break).\n\n`;
+  let n = 0;
+  for (const s of q.sections) {
+    out += `## ${s.title}\n\n_${s.description}_\n\n| # | Question | Type | Required | Options |\n|---|---|---|---|---|\n`;
+    for (const item of s.questions) {
+      n++;
+      let opts = item.options ? item.options.join(" / ") + (item.other ? " / Other: ___" : "") : "";
+      if (item.type === "scale") opts = `${item.min}–${item.max} (${item.minLabel} → ${item.maxLabel})`;
+      const title = item.title + (item.help ? `<br>_${item.help}_` : "");
+      out += `| ${n} | ${title.replace(/\|/g, "\\|")} | ${TYPE_LABEL[item.type]} | ${item.required ? "Yes" : "No"} | ${opts.replace(/\|/g, "\\|")} |\n`;
+    }
+    out += "\n";
+  }
+  return out;
+}
+function questionnaireAppsScript(q = QUESTIONNAIRE) {
+  const js = (v) => JSON.stringify(v);
+  let gs = `/**\n * Creates the "${q.title}" Google Form.\n * How to use: go to https://script.google.com → New project → paste this file → Run "createFoundationForm"\n * → approve permissions. The form's edit and live links are printed in the execution log.\n */\nfunction createFoundationForm() {\n  var form = FormApp.create(${js(q.title)});\n  form.setDescription(${js(q.description)});\n  form.setCollectEmail(false);\n  form.setAllowResponseEdits(true);\n  form.setProgressBar(true);\n  var item;\n`;
+  q.sections.forEach((s, i) => {
+    gs += `\n  // ${s.title}\n`;
+    gs += i === 0 ? `  form.addSectionHeaderItem().setTitle(${js(s.title)}).setHelpText(${js(s.description)});\n` : `  form.addPageBreakItem().setTitle(${js(s.title)}).setHelpText(${js(s.description)});\n`;
+    for (const it of s.questions) {
+      const help = it.help ? `.setHelpText(${js(it.help)})` : "";
+      const req = `.setRequired(${it.required})`;
+      const other = it.other ? ".showOtherOption(true)" : "";
+      switch (it.type) {
+        case "short": gs += `  form.addTextItem().setTitle(${js(it.title)})${help}${req};\n`; break;
+        case "email": gs += `  form.addTextItem().setTitle(${js(it.title)})${help}${req}.setValidation(FormApp.createTextValidation().requireTextIsEmail().build());\n`; break;
+        case "paragraph": gs += `  form.addParagraphTextItem().setTitle(${js(it.title)})${help}${req};\n`; break;
+        case "choice": gs += `  item = form.addMultipleChoiceItem().setTitle(${js(it.title)})${help}${req};\n  item.setChoiceValues(${js(it.options)})${other};\n`; break;
+        case "checkbox": gs += `  item = form.addCheckboxItem().setTitle(${js(it.title)})${help}${req};\n  item.setChoiceValues(${js(it.options)})${other};\n`; break;
+        case "dropdown": gs += `  form.addListItem().setTitle(${js(it.title)})${help}${req}.setChoiceValues(${js(it.options)});\n`; break;
+        case "scale": gs += `  form.addScaleItem().setTitle(${js(it.title)})${help}${req}.setBounds(${it.min}, ${it.max}).setLabels(${js(it.minLabel)}, ${js(it.maxLabel)});\n`; break;
+      }
+    }
+  });
+  gs += `\n  Logger.log("Edit the form: " + form.getEditUrl());\n  Logger.log("Send to clients: " + form.getPublishedUrl());\n  Logger.log("Tip: in the form's Responses tab, link it to a Google Sheet. Download it as CSV and import it into Foundation Builder.");\n}\n`;
+  return gs;
+}
+
+// ============================================================ router
+const h = (html) => { $app.innerHTML = html; };
+let viewCleanup = null;
+async function route() {
+  if (viewCleanup) { viewCleanup(); viewCleanup = null; }
+  const s = settings();
+  $("model").textContent = s.practice ? "PRACTICE MODE (no API calls)" : s.apiKey ? `Model: ${s.model} · effort ${s.effort}` : "No API key yet → Settings";
+  const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
+  try {
+    if (parts[0] === "new") return await viewNew();
+    if (parts[0] === "settings") return viewSettings();
+    if (parts[0] === "questionnaire") return viewQuestionnaire();
+    if (parts[0] === "frameworks") return await viewFrameworks(parts[1]);
+    if (parts[0] === "p" && parts[2] === "intake") return await viewIntake(parts[1]);
+    if (parts[0] === "p") return await viewProject(parts[1], parts[2]);
+    return await viewHome();
+  } catch (e) {
+    h(`<div class="error">${esc(e.message || e)}</div>`);
+  }
+}
+window.addEventListener("hashchange", route);
+
+// ============================================================ views: home + backup
+async function viewHome() {
+  const list = (await Store.all()).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  const s = settings();
+  h(`
+    ${!s.apiKey && !s.practice ? `<div class="notice">Start in <a href="#/settings">Settings</a>: add your Anthropic API key (or turn on Practice mode to try the tool for free).</div>` : ""}
+    <div class="row"><h1>Clients</h1><span class="spacer"></span>
+      <button id="importBackup">Restore from backup</button>
+      ${list.length ? `<button id="backupAll">Back up all clients</button>` : ""}
+      <a class="btn primary" href="#/new">+ New client</a></div>
+    <div class="panel" style="padding:0">
+      ${list.length ? `<ul class="list">${list.map((p) => `
+        <li><a href="#/p/${p.id}">${esc(p.name)}</a><span class="muted small">Updated ${fmtDate(p.updatedAt)}</span></li>`).join("")}</ul>`
+      : `<p style="padding:20px" class="muted">No clients yet. Create one from a Google Form response, or fill in the questionnaire.</p>`}
+    </div>
+    <p class="muted small">Clients are saved in this browser only. Use "Back up all clients" regularly, and "Restore from backup" to move them to another computer or browser.</p>
+    <input type="file" id="backupFile" accept=".json,application/json" style="display:none">`);
+  if ($("backupAll")) $("backupAll").onclick = () => download(`foundation-builder-backup-${nowIso().slice(0, 10)}.json`, JSON.stringify({ app: "foundation-builder", version: 1, projects: list }, null, 2), "application/json");
+  $("importBackup").onclick = () => $("backupFile").click();
+  $("backupFile").onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      const data = JSON.parse(await f.text());
+      const projects = Array.isArray(data?.projects) ? data.projects : data?.id && data?.steps ? [data] : null;
+      if (!projects) throw new Error("This file is not a Foundation Builder backup.");
+      const existing = new Set((await Store.all()).map((p) => p.id));
+      const clash = projects.filter((p) => existing.has(p.id)).length;
+      if (clash && !confirm(`${clash} client(s) in this backup already exist here. Replace them with the backup version?`)) return;
+      for (const p of projects) {
+        if (!p.id || !p.name || typeof p.steps !== "object") throw new Error("This backup file is damaged.");
+        for (const st of Object.values(p.steps)) if (st?.status === "running") st.status = st.output ? "done" : "idle";
+        await idb("projects", "readwrite", (s) => s.put(p));
+      }
+      alert(`Restored ${projects.length} client(s).`);
+      route();
+    } catch (err) { alert("Could not restore: " + err.message); }
+  };
+}
+
+// ============================================================ questionnaire form (New + Edit intake)
+function renderQuestion(q, value = "") {
+  const name = `q_${q.id}`;
+  const label = `<label class="q">${esc(q.title)} ${q.required ? '<span class="req">*</span>' : ""}</label>${q.help ? `<div class="help">${esc(q.help)}</div>` : ""}`;
+  switch (q.type) {
+    case "paragraph": return label + `<textarea name="${name}">${esc(value)}</textarea>`;
+    case "choice": case "dropdown": {
+      const other = q.other && value && !q.options.includes(value) ? value : "";
+      return label + `<div class="choices">${q.options.map((o) => `<label><input type="radio" name="${name}" value="${esc(o)}" ${o === value ? "checked" : ""}> ${esc(o)}</label>`).join("")}
+        ${q.other ? `<label>Other: <input type="text" name="${name}__other" value="${esc(other)}" style="width:auto"></label>` : ""}</div>`;
+    }
+    case "checkbox": {
+      // Match known options inside the stored value (options can contain commas).
+      let rest = value;
+      const checked = new Set();
+      for (const o of [...q.options].sort((a, b) => b.length - a.length)) if (rest.includes(o)) { checked.add(o); rest = rest.replace(o, ""); }
+      const other = q.other ? rest.split(",").map((x) => x.trim()).filter(Boolean).join(", ") : "";
+      return label + `<div class="choices">${q.options.map((o) => `<label><input type="checkbox" name="${name}" value="${esc(o)}" ${checked.has(o) ? "checked" : ""}> ${esc(o)}</label>`).join("")}
+        ${q.other ? `<label>Other: <input type="text" name="${name}__other" value="${esc(other)}" style="width:auto"></label>` : ""}</div>`;
+    }
+    case "scale": {
+      const opts = []; for (let i = q.min; i <= q.max; i++) opts.push(`<option ${String(i) === String(value).trim() ? "selected" : ""}>${i}</option>`);
+      return label + `<div class="row"><span class="small muted">${esc(q.minLabel)}</span><select name="${name}" style="width:auto"><option value=""></option>${opts.join("")}</select><span class="small muted">${esc(q.maxLabel)}</span></div>`;
+    }
+    default: return label + `<input type="${q.type === "email" ? "email" : "text"}" name="${name}" value="${esc(value)}">`;
+  }
+}
+function questionnaireForm(answers) {
+  const byTitle = new Map((answers || []).map((a) => [norm(a.question), a.answer]));
+  return QUESTIONNAIRE.sections.map((s) => `
+    <div class="panel" style="margin-bottom:16px"><h2 style="margin-top:0">${esc(s.title)}</h2><div class="muted small">${esc(s.description)}</div>
+      ${s.questions.map((q) => renderQuestion(q, byTitle.get(norm(q.title)) || "")).join("")}
+    </div>`).join("");
+}
+function collectAnswers(form, previous = []) {
+  const fd = new FormData(form);
+  const answers = []; const known = new Set();
+  for (const s of QUESTIONNAIRE.sections) for (const q of s.questions) {
+    known.add(norm(q.title));
+    let v = fd.getAll(`q_${q.id}`).map(String).filter(Boolean);
+    const other = String(fd.get(`q_${q.id}__other`) || "").trim();
+    if (other) v = q.type === "checkbox" ? [...v, other] : [other];
+    const answer = v.join(", ").trim();
+    if (answer) answers.push({ question: q.title, answer, section: s.title });
+  }
+  for (const a of previous) if (!known.has(norm(a.question))) answers.push(a); // keep CSV columns not in this questionnaire
+  return answers;
+}
+
+// ============================================================ views: new client
+async function viewNew() {
+  h(`
+    <h1>New client</h1>
+    <div class="tabs"><button data-tab="csv" class="active">Import Google Form response (CSV)</button><button data-tab="form">Fill the questionnaire here</button></div>
+    <form id="newForm" novalidate>
+      <div class="panel" style="margin-bottom:16px">
+        <label class="q">Client name <span class="req">*</span></label><input type="text" name="clientName">
+        <div id="csvPane">
+          <label class="q">Google Form responses CSV</label>
+          <div class="help">In the Google Sheet linked to the form: File → Download → Comma-separated values (.csv). Choose the file (or paste its contents) and pick the client's row.</div>
+          <input type="file" id="csvFile" accept=".csv,text/csv">
+          <textarea id="csvText" placeholder="…or paste the CSV here" style="margin-top:8px"></textarea>
+          <div class="row" style="margin-top:8px"><button type="button" id="parseCsv">Read CSV</button><select id="csvRow" style="width:auto;display:none"></select></div>
+          <div id="csvInfo" class="muted small"></div>
+        </div>
+        <div id="formPane" style="display:none">${questionnaireForm([])}</div>
+        <label class="q">Extra notes (optional)</label>
+        <div class="help">Onboarding call notes or transcript, sales call notes, DMs, testimonials, anything else. All of it is used.</div>
+        <textarea name="extraNotes" style="min-height:140px"></textarea>
+      </div>
+      <button class="primary" type="submit">Create client</button>
+    </form>`);
+  let mode = "csv"; let responses = [];
+  const form = $("newForm");
+  document.querySelectorAll("[data-tab]").forEach((b) => b.onclick = (e) => {
+    e.preventDefault(); mode = b.dataset.tab;
+    document.querySelectorAll("[data-tab]").forEach((x) => x.classList.toggle("active", x === b));
+    $("csvPane").style.display = mode === "csv" ? "" : "none";
+    $("formPane").style.display = mode === "form" ? "" : "none";
+  });
+  const info = () => {
+    const r = responses[$("csvRow").value];
+    $("csvInfo").textContent = r ? `${r.answers.length} answers found for ${r.label}.` : "";
+  };
+  $("csvFile").onchange = async (e) => { const f = e.target.files[0]; if (f) { $("csvText").value = await f.text(); $("parseCsv").click(); } };
+  $("parseCsv").onclick = () => {
+    try {
+      responses = csvToResponses($("csvText").value);
+      const sel = $("csvRow");
+      sel.innerHTML = responses.map((r, i) => `<option value="${i}">${esc(r.label)}</option>`).join("");
+      sel.style.display = "";
+      sel.value = String(responses.length - 1);
+      sel.onchange = () => { form.clientName.value = responses[sel.value].label; info(); };
+      if (!form.clientName.value.trim()) form.clientName.value = responses[sel.value].label;
+      info();
+    } catch (err) { $("csvInfo").textContent = err.message; }
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const name = form.clientName.value.trim();
+    if (!name) return alert("Enter the client's name.");
+    let answers;
+    if (mode === "csv") {
+      const r = responses[$("csvRow").value];
+      if (!r) return alert("Read the CSV and pick a response first, or switch to “Fill the questionnaire here”.");
+      answers = r.answers;
+    } else answers = collectAnswers(form);
+    const now = nowIso();
+    const p = { id: uid(), name, createdAt: now, updatedAt: now, answers, extraNotes: form.extraNotes.value, steps: {} };
+    try { await Store.put(p); location.hash = `#/p/${p.id}`; } catch (err) { alert(err.message); }
+  };
+}
+
+// ============================================================ views: edit intake
+async function viewIntake(id) {
+  const p = await Store.get(id);
+  if (!p) return h(`<div class="error">Client not found.</div>`);
+  h(`
+    <div class="row"><h1>Intake: ${esc(p.name)}</h1><span class="spacer"></span><a href="#/p/${id}">← Back to foundation</a></div>
+    <p class="muted small">Changes here affect the steps you generate or regenerate from now on.</p>
+    <form id="intakeForm" novalidate>
+      <div class="panel" style="margin-bottom:16px"><label class="q">Client name</label><input type="text" name="clientName" value="${esc(p.name)}">
+        <label class="q">Extra notes</label><textarea name="extraNotes" style="min-height:160px">${esc(p.extraNotes)}</textarea></div>
+      ${questionnaireForm(p.answers)}
+      <div class="row"><button class="primary" type="submit">Save intake</button><span class="spacer"></span><button type="button" class="danger" id="deleteClient">Delete this client</button></div>
+    </form>`);
+  const form = $("intakeForm");
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    await updateProject(id, (x) => {
+      x.name = form.clientName.value.trim() || x.name;
+      x.extraNotes = form.extraNotes.value;
+      x.answers = collectAnswers(form, x.answers);
+    });
+    location.hash = `#/p/${id}`;
+  };
+  $("deleteClient").onclick = async () => {
+    if (job?.projectId === id) return alert("Stop the running step first.");
+    if (!confirm(`Delete ${p.name} and their whole foundation from this browser? This cannot be undone unless you have a backup.`)) return;
+    await Store.del(id); location.hash = "#/";
+  };
+}
+
+// ============================================================ views: project / foundation
+function stepBadge(st, running) {
+  if (running) return `<span class="badge running">running</span>`;
+  if (!st || (!st.output && st.status !== "error")) return `<span class="badge">not started</span>`;
+  if (!st.output) return `<span class="badge error">error</span>`;
+  if (st.approved) return `<span class="badge approved">approved</span>`;
+  return `<span class="badge done">draft</span>`;
+}
+
+async function viewProject(id, stepId) {
+  const p = await Store.get(id);
+  if (!p) return h(`<div class="error">Client not found. <a href="#/">Back to clients</a></div>`);
+  // A step left "running" by a closed tab is reset.
+  let fixed = false;
+  for (const st of Object.values(p.steps)) if (st?.status === "running" && job?.projectId !== id) { st.status = st.output ? "done" : "error"; st.error = "Interrupted (the tab was closed or reloaded). Run it again."; fixed = true; }
+  if (fixed) await Store.put(p);
+
+  const running = job && job.projectId === id ? job : null;
+  const otherRunning = job && job.projectId !== id ? job : null;
+  const step = stepById(stepId) || (running && stepById(running.step)) || STEPS.find((s) => !p.steps[s.id]?.output) || STEPS[0];
+  const st = p.steps[step.id] || emptyStep();
+  const isRunningHere = running && running.step === step.id;
+  const missing = missingPrereqs(p, step.id);
+
+  h(`
+    <div class="row" style="margin-bottom:12px">
+      <h1 style="margin:0">${esc(p.name)}</h1><span class="spacer"></span>
+      <a class="btn" href="#/p/${id}/intake">Edit intake</a>
+      <button id="exportDocx">Export .docx</button>
+      <button id="exportMd">Export .md</button>
+      <button id="backupOne" title="Save this client to a file you can restore later">Back up</button>
+    </div>
+    <div class="project">
+      <div class="panel steps">
+        ${STEPS.map((s) => `<a href="#/p/${id}/${s.id}" class="${s.id === step.id ? "active" : ""}"><span>${esc(s.title)}</span>${stepBadge(p.steps[s.id], running?.step === s.id)}</a>`).join("")}
+        <hr style="border:0;border-top:1px solid var(--line)">
+        <p class="small muted">Work top to bottom. Your decisions on each step are fed into every later step.</p>
+      </div>
+      <div>
+        <div class="panel">
+          <div class="row">
+            <h2 style="margin:0">${esc(step.title)}</h2>
+            ${step.maxSearches ? `<span class="badge">web research</span>` : ""}
+            <span class="spacer"></span>
+            ${running ? `<button class="danger" id="stop">Stop</button>` : `
+              <button class="primary" id="run" ${missing.length || otherRunning ? "disabled" : ""}>${st.output ? "Regenerate" : "Generate"}</button>
+              <button id="runAll" ${missing.length || otherRunning ? "disabled" : ""} title="Runs this step and every later step that has no output yet, using the recommendations as-is.">Run this + all remaining</button>`}
+          </div>
+          ${missing.length ? `<div class="status">Generate the earlier steps first: ${missing.map(esc).join(", ")}.</div>` : ""}
+          ${otherRunning ? `<div class="status">Another client is generating right now. <a href="#/p/${otherRunning.projectId}/${otherRunning.step}">Open it</a>.</div>` : ""}
+          ${running && !isRunningHere ? `<div class="status">Currently generating <a href="#/p/${id}/${running.step}">${esc(stepById(running.step).title)}</a>${running.queue.length ? ` (then ${running.queue.length} more)` : ""}.</div>` : ""}
+          ${st.error && !isRunningHere ? `<div class="error">${esc(st.error)}</div>` : ""}
+          ${!running && !missing.length && !otherRunning ? `
+            <details ${st.output ? "" : "open"}><summary>${st.output ? "Regenerate with feedback" : "Extra direction for this step (optional)"}</summary>
+              <textarea id="feedback" placeholder="${st.output ? "What should change? e.g. 'Competition scores are too generous, recheck with research. Add a niche for working mothers.'" : "e.g. 'Client wants to stay in women's health. Avoid PCOS, too crowded.'"}"></textarea>
+            </details>` : ""}
+          <div id="live" style="${isRunningHere ? "" : "display:none"}">
+            <div class="status" id="liveStatus">${esc(running?.status || "Starting…")}</div>
+            <details><summary>Claude's reasoning (live summary)</summary><div class="reasoning" id="liveThinking"></div></details>
+            <div class="doc" id="liveText"></div>
+          </div>
+        </div>
+
+        <div class="panel" style="margin-top:16px">
+          <h2 style="margin:0">Your decisions for this step</h2>
+          <div class="help" style="margin-top:6px">Pick the niche, override a score, reject a petal, correct a fact. This is passed to every later step and overrides the draft.</div>
+          <textarea id="notes" placeholder="e.g. 'Go with niche #2. Client confirmed passion 9 / mastery 8. Drop the guarantee, client can't afford it.'">${esc(st.notes)}</textarea>
+          <div class="row" style="margin-top:8px">
+            <button id="saveNotes">Save decisions</button>
+            ${st.output ? `<label><input type="checkbox" id="approved" ${st.approved ? "checked" : ""}> Approved</label>` : ""}
+            <span class="muted small" id="notesSaved"></span>
+          </div>
+        </div>
+
+        ${st.output ? `
+        <div class="panel" style="margin-top:16px">
+          <div class="row">
+            <span class="muted small">Last updated ${fmtDate(st.updatedAt)}${st.usage ? ` · ${st.usage.searches} searches · ${Math.round(st.usage.input / 1000)}k in / ${Math.round(st.usage.output / 1000)}k out tokens` : ""}${st.model ? ` · ${esc(st.model)}` : ""}</span>
+            <span class="spacer"></span>
+            ${st.history?.length ? `<select id="history" style="width:auto"><option value="">Previous versions (${st.history.length})</option>${st.history.map((v, i) => `<option value="${i}">${fmtDate(v.at)}${v.feedback ? " · " + esc(v.feedback.slice(0, 40)) : ""}</option>`).join("")}</select>` : ""}
+            <button id="copy">Copy</button>
+            <button id="stepDocx">.docx</button>
+            <button id="edit" ${isRunningHere ? "disabled" : ""}>Edit</button>
+          </div>
+          <div id="viewer" class="doc">${md(st.output)}</div>
+          <div id="editor" style="display:none"><textarea class="code" id="editText">${esc(st.output)}</textarea>
+            <div class="row" style="margin-top:8px"><button class="primary" id="saveEdit">Save edits</button><button id="cancelEdit">Cancel</button></div></div>
+          ${st.reasoning ? `<details><summary>Claude's reasoning summary</summary><div class="reasoning">${esc(st.reasoning)}</div></details>` : ""}
+          ${st.sources?.length ? `<details><summary>Research sources (${st.sources.length})</summary><ul class="small">${st.sources.map((s) => `<li><a href="${esc(/^https?:/i.test(s.url) ? s.url : "#")}" target="_blank" rel="noopener noreferrer">${esc(s.title || s.url)}</a></li>`).join("")}</ul></details>` : ""}
+        </div>` : ""}
+      </div>
+    </div>`);
+
+  const patchStep = (fn) => updateProject(id, (x) => { const s = (x.steps[step.id] ??= emptyStep()); fn(s); s.updatedAt = nowIso(); });
+  const run = async (all) => {
+    const fresh = await Store.get(id);
+    const queue = all ? STEPS.slice(STEPS.indexOf(step)).filter((s, i) => i === 0 || !fresh.steps[s.id]?.output?.trim()).map((s) => s.id) : [step.id];
+    try {
+      await startJob(id, queue, $("feedback")?.value || "");
+      if (location.hash === `#/p/${id}/${step.id}`) route(); else location.hash = `#/p/${id}/${step.id}`;
+    } catch (e) { alert(e.message); }
+  };
+  if ($("run")) $("run").onclick = () => {
+    const s = settings();
+    if (!s.practice && !s.apiKey) { alert("Add your Anthropic API key in Settings first (or turn on Practice mode)."); location.hash = "#/settings"; return; }
+    run(false);
+  };
+  if ($("runAll")) $("runAll").onclick = () => {
+    const s = settings();
+    if (!s.practice && !s.apiKey) { alert("Add your Anthropic API key in Settings first (or turn on Practice mode)."); location.hash = "#/settings"; return; }
+    if (confirm("Run this step and every later step that has no output yet, back to back, accepting each recommendation as-is?\n\nKeep this tab open until it finishes. You can still edit and regenerate any step afterwards.")) run(true);
+  };
+  if ($("stop")) $("stop").onclick = () => { stopJob(); $("stop").disabled = true; $("stop").textContent = "Stopping…"; };
+  $("saveNotes").onclick = async () => { await patchStep((s) => { s.notes = $("notes").value; }); $("notesSaved").textContent = "Saved."; };
+  if ($("approved")) $("approved").onchange = async (e) => { await patchStep((s) => { s.approved = e.target.checked; }); route(); };
+  $("exportDocx").onclick = () => exportProject(id, "docx");
+  $("exportMd").onclick = () => exportProject(id, "md");
+  $("backupOne").onclick = async () => download(`${safeName(p.name)}-backup-${nowIso().slice(0, 10)}.json`, JSON.stringify({ app: "foundation-builder", version: 1, projects: [await Store.get(id)] }, null, 2), "application/json");
+  if (st.output) {
+    $("stepDocx").onclick = () => exportProject(id, "docx", [step.id]);
+    $("copy").onclick = async () => {
+      try { await navigator.clipboard.writeText(st.output); $("copy").textContent = "Copied"; }
+      catch { $("edit").click(); $("editText").select(); alert("Your browser blocked the clipboard. The text is selected: press Ctrl+C (Cmd+C on Mac)."); }
+    };
+    $("edit").onclick = () => { $("viewer").style.display = "none"; $("editor").style.display = ""; };
+    $("cancelEdit").onclick = () => { $("viewer").style.display = ""; $("editor").style.display = "none"; };
+    $("saveEdit").onclick = async () => {
+      const text = $("editText").value;
+      await patchStep((s) => {
+        if (text === s.output) return;
+        if (s.output) s.history.push({ output: s.output, at: s.updatedAt || nowIso(), feedback: "(before manual edit)" });
+        s.history = s.history.slice(-10);
+        s.output = text;
+        if (text.trim()) s.status = "done";
+      });
+      route();
+    };
+  }
+  if ($("history")) $("history").onchange = async (e) => {
+    if (e.target.value === "") return;
+    const idx = Number(e.target.value);
+    const v = st.history[idx];
+    if (!confirm(`Restore the version from ${fmtDate(v.at)}? The current version is kept in history.`)) { e.target.value = ""; return; }
+    await patchStep((s) => {
+      const old = s.history[idx];
+      s.history.push({ output: s.output, at: s.updatedAt || nowIso(), feedback: "(replaced by a restore)" });
+      s.output = old.output;
+      s.history = s.history.slice(-10);
+    });
+    route();
+  };
+
+  // Live updates from the running job.
+  if (running) {
+    let pending = false;
+    const paint = () => {
+      pending = false;
+      if (!job || job.step !== step.id || !$("liveText")) return;
+      $("live").style.display = "";
+      $("liveText").innerHTML = md(job.text);
+      $("liveThinking").textContent = job.thinking;
+      $("liveStatus").textContent = job.status;
+    };
+    const schedule = () => { if (!pending) { pending = true; setTimeout(paint, 200); } };
+    const listener = (type, data) => {
+      if (type === "step") {
+        // "Run all": follow the run to the next step.
+        if (data !== step.id) { location.hash = `#/p/${id}/${data}`; }
+        return;
+      }
+      if (type === "done" && data === step.id && job?.queue.length) {
+        // "Run all": this step finished and another is queued, so move on to it.
+        const next = job.queue[0];
+        location.hash = `#/p/${id}/${next}`;
+        return;
+      }
+      if (type === "done" || type === "error" || type === "idle") { route(); return; }
+      schedule();
+    };
+    running.listeners.add(listener);
+    viewCleanup = () => running.listeners.delete(listener);
+    if (isRunningHere) paint();
+  }
+}
+
+// ============================================================ views: questionnaire
+function viewQuestionnaire() {
+  const n = QUESTIONNAIRE.sections.reduce((a, s) => a + s.questions.length, 0);
+  h(`
+    <div class="row"><h1>Onboarding questionnaire</h1><span class="spacer"></span>
+      <button id="dlGs">Download Google Form script (.gs)</button><button id="dlMd">Download as Markdown</button></div>
+    <div class="panel" style="margin-bottom:16px">
+      <b>Build the Google Form in one click:</b>
+      <ol>
+        <li>Download the Google Form script above.</li>
+        <li>Open <a href="https://script.google.com" target="_blank" rel="noopener">script.google.com</a> → New project → delete the sample code → paste the file's contents.</li>
+        <li>Click Run (function <code>createFoundationForm</code>) and approve the permissions.</li>
+        <li>Open the execution log: it shows the form's edit link and the link to send to clients.</li>
+        <li>In the form's Responses tab, link it to a Google Sheet. To start a client, download the sheet as CSV and import it under New client.</li>
+      </ol>
+      <p class="muted small">${n} questions in ${QUESTIONNAIRE.sections.length} sections. Section 4 is the clarity diagnosis block.</p>
+    </div>
+    <div class="panel doc">${md(questionnaireMarkdown())}</div>`);
+  $("dlGs").onclick = () => download("create-google-form.gs", questionnaireAppsScript(), "text/plain");
+  $("dlMd").onclick = () => download("onboarding-questionnaire.md", questionnaireMarkdown(), "text/markdown");
+}
+
+// ============================================================ views: frameworks
+async function viewFrameworks(name) {
+  const names = Object.keys(FRAMEWORKS_DEFAULT).sort();
+  const current = names.includes(name) ? name : names[0];
+  const overrides = new Map((await Store.fwAll()).map((o) => [o.name, o]));
+  const text = overrides.get(current)?.text ?? FRAMEWORKS_DEFAULT[current];
+  h(`
+    <h1>Frameworks</h1>
+    <p class="muted">These are the instructions the tool follows for each step. Edit them to change how the foundation is built. Edits are saved in this browser and apply to the next generation; "Reset to original" brings back the built-in version.</p>
+    <div class="project">
+      <div class="panel steps">${names.map((f) => `<a href="#/frameworks/${encodeURIComponent(f)}" class="${f === current ? "active" : ""}"><span>${esc(f)}</span>${overrides.has(f) ? '<span class="badge done">edited</span>' : ""}</a>`).join("")}</div>
+      <div class="panel">
+        <textarea class="code" id="fw">${esc(text)}</textarea>
+        <div class="row" style="margin-top:8px"><button class="primary" id="saveFw">Save</button>
+          ${overrides.has(current) ? `<button id="resetFw">Reset to original</button>` : ""}
+          <span id="fwSaved" class="muted small"></span></div>
+      </div>
+    </div>`);
+  $("saveFw").onclick = async () => {
+    const v = $("fw").value;
+    if (v === FRAMEWORKS_DEFAULT[current]) await Store.fwDel(current); else await Store.fwPut(current, v);
+    route();
+  };
+  if ($("resetFw")) $("resetFw").onclick = async () => { if (confirm("Discard your edits to this framework?")) { await Store.fwDel(current); route(); } };
+}
+
+// ============================================================ views: settings
+function viewSettings() {
+  const s = settings();
+  h(`
+    <h1>Settings</h1>
+    <div class="panel">
+      <div class="kv">
+        <label for="apiKey"><b>Anthropic API key</b></label>
+        <div><input type="password" id="apiKey" value="${esc(s.apiKey)}" placeholder="sk-ant-..." autocomplete="off">
+          <div class="help" style="margin-top:6px">Create one at <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener">console.anthropic.com → API keys</a>. It is stored only in this browser and sent only to Anthropic. Don't use this file on a shared computer.</div></div>
+        <label for="modelSel"><b>Model</b></label>
+        <div><select id="modelSel" style="width:auto">${[...new Set([s.model, ...MODELS])].map((m) => `<option ${m === s.model ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>
+          <span class="help">claude-opus-5-5 is recommended.</span></div>
+        <label for="effortSel"><b>Thinking effort</b></label>
+        <div><select id="effortSel" style="width:auto">${EFFORTS.map((e) => `<option ${e === s.effort ? "selected" : ""}>${e}</option>`).join("")}</select>
+          <span class="help">Higher = deeper thinking, slower and more expensive. "high" is recommended.</span></div>
+        <label for="research"><b>Web research</b></label>
+        <label><input type="checkbox" id="research" ${s.research ? "checked" : ""}> Let research steps search the web (niche, positioning, avatar, offer, ads)</label>
+        <label for="practice"><b>Practice mode</b></label>
+        <label><input type="checkbox" id="practice" ${s.practice ? "checked" : ""}> Fill steps with placeholder text instead of calling the API (free, for trying the tool)</label>
+      </div>
+      <div class="row" style="margin-top:16px"><button class="primary" id="saveSettings">Save</button><button id="testKey">Test API key</button><span id="settingsMsg" class="small"></span></div>
+    </div>
+    <p class="muted small" style="margin-top:16px">Each step is one request to Claude. Token use is shown under every step. A full foundation typically costs a few US dollars, more with higher effort and more research.</p>`);
+  const read = () => ({ apiKey: $("apiKey").value.trim(), model: $("modelSel").value, effort: $("effortSel").value, research: $("research").checked, practice: $("practice").checked, fallbacks: true });
+  $("saveSettings").onclick = () => { saveSettings(read()); $("settingsMsg").innerHTML = '<span class="ok">Saved.</span>'; route(); };
+  $("testKey").onclick = async () => {
+    const v = read();
+    if (!v.apiKey) { $("settingsMsg").textContent = "Enter a key first."; return; }
+    $("settingsMsg").textContent = "Testing…";
+    try {
+      const res = await fetch(API_URL, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-api-key": v.apiKey, "anthropic-version": API_VERSION, "anthropic-dangerous-direct-browser-access": "true" },
+        body: JSON.stringify({ model: v.model, max_tokens: 64, output_config: { effort: "low" }, messages: [{ role: "user", content: "Reply with the single word OK." }] }),
+      });
+      if (res.ok) { $("settingsMsg").innerHTML = `<span class="ok">The key works with ${esc(v.model)}.</span> Remember to click Save.`; return; }
+      let j = null; try { j = await res.json(); } catch { /* ignore */ }
+      $("settingsMsg").innerHTML = `<span style="color:var(--err)">${esc(friendlyError(res.status, j?.error?.type || "", j?.error?.message || ""))}</span>`;
+    } catch (e) {
+      $("settingsMsg").innerHTML = `<span style="color:var(--err)">Could not reach the Anthropic API: ${esc(e.message)}</span>`;
+    }
+  };
+}
+
+// ============================================================ start
+route();
