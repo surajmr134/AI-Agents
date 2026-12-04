@@ -1,41 +1,13 @@
 import Anthropic from "@anthropic-ai/sdk";
 import type { BuiltPrompt } from "./pipeline.js";
 
-import { apiKey, getSettings } from "./settings.js";
-
+export const MODEL = process.env.CLAUDE_MODEL || "claude-opus-5-5";
+type Effort = "low" | "medium" | "high" | "xhigh" | "max";
+const EFFORT = (process.env.CLAUDE_EFFORT || "high") as Effort;
 const MOCK = process.env.MOCK_LLM === "1";
 
 let client: Anthropic | null = null;
-let clientKey = "";
-function getClient() {
-  const key = apiKey();
-  if (!key) throw new Error("No Claude API key yet. An admin can add it in Settings.");
-  if (!client || clientKey !== key) { client = new Anthropic({ apiKey: key, maxRetries: 4 }); clientKey = key; }
-  return client;
-}
-/** Some accounts don't have the server-side fallback beta; remember that after the first refusal. */
-let useFallbacks = true;
-
-/** Turns API errors into sentences the team can act on. */
-export function friendlyError(err: unknown): string {
-  const e = err as { status?: number; message?: string };
-  const msg = e?.message ?? String(err);
-  switch (e?.status) {
-    case 401: return "The Claude API key was rejected. An admin should check it in Settings.";
-    case 403: return "This API key isn't allowed to do that. Check the key's permissions in the Claude Console.";
-    case 402: return "The Claude account is out of credit. Add credit in the Claude Console (Billing).";
-    case 429: return "Claude is receiving too many requests right now. Wait a minute and try again.";
-    case 529: case 503: return "Claude is overloaded right now. Try again in a few minutes.";
-  }
-  if (/credit balance/i.test(msg)) return "The Claude account is out of credit. Add credit in the Claude Console (Billing).";
-  return msg;
-}
-
-/** Tiny request to check that a key works. */
-export async function testKey(key: string, model: string): Promise<void> {
-  const c = new Anthropic({ apiKey: key, maxRetries: 1 });
-  await c.messages.create({ model, max_tokens: 16, messages: [{ role: "user", content: "Reply with OK." }] });
-}
+const getClient = () => (client ??= new Anthropic());
 
 export interface RunCallbacks {
   onText: (delta: string) => void;
@@ -76,17 +48,17 @@ export async function runClaude(prompt: BuiltPrompt, maxSearches: number, cb: Ru
   let reasoning = "";
   const sources = new Map<string, string>();
   const usage = { input: 0, output: 0, searches: 0 };
-  const { model, effort } = getSettings();
-  let servedBy = model;
+  let servedBy = MODEL;
 
   for (let turn = 0; turn <= MAX_CONTINUATIONS; turn++) {
     const stream = getClient().beta.messages.stream(
       {
-        model,
+        model: MODEL,
         max_tokens: 64000,
         thinking: { type: "adaptive", display: "summarized" },
-        output_config: { effort },
-        ...(useFallbacks ? { betas: ["server-side-fallback-2026-07-01"], fallbacks: "default" as const } : {}),
+        output_config: { effort: EFFORT },
+        betas: ["server-side-fallback-2026-07-01"],
+        fallbacks: "default",
         system: [{ type: "text", text: prompt.system, cache_control: { type: "ephemeral" } }],
         ...(tools.length ? { tools } : {}),
         messages,
@@ -101,7 +73,6 @@ export async function runClaude(prompt: BuiltPrompt, maxSearches: number, cb: Ru
       }
     });
 
-    try {
     for await (const event of stream) {
       if (event.type === "content_block_start" && event.content_block.type === "thinking") cb.onStatus("Thinking…");
       if (event.type === "content_block_start" && event.content_block.type === "text") cb.onStatus("Writing…");
@@ -111,11 +82,6 @@ export async function runClaude(prompt: BuiltPrompt, maxSearches: number, cb: Ru
       }
     }
 
-    } catch (err) {
-      const e = err as { status?: number; message?: string };
-      if (e?.status === 400 && useFallbacks && /fallback/i.test(e.message ?? "")) { useFallbacks = false; text = ""; turn--; continue; }
-      throw new Error(friendlyError(err));
-    }
     const msg = await stream.finalMessage();
     servedBy = msg.model;
     usage.input += msg.usage.input_tokens + (msg.usage.cache_read_input_tokens ?? 0) + (msg.usage.cache_creation_input_tokens ?? 0);
@@ -163,7 +129,7 @@ export function cleanOutput(text: string): string {
 
 async function mockRun(prompt: BuiltPrompt, cb: RunCallbacks): Promise<RunResult> {
   const title = prompt.instruction.match(/^# Your task now: (.*)$/m)?.[1] ?? "Step";
-  const body = `# ${title} (practice output)\n\nThis is sample text because the server runs in practice mode (MOCK_LLM=1).\n\n## Example table\n\n| Item | Score |\n|---|---|\n| One | **9** |\n| Two | 7 |\n\n- Bullet with **bold** and _italic_\n- Second bullet\n\n## Open questions & assumptions\n\n- Context length received: ${prompt.context.length} characters.\n`;
+  const body = `# ${title} (mock output)\n\nThis is placeholder text because MOCK_LLM=1 is set. Unset it and add an API key to generate real output.\n\n## Example table\n\n| Item | Score |\n|---|---|\n| One | **9** |\n| Two | 7 |\n\n- Bullet with **bold** and _italic_\n- Second bullet\n\n## Open questions & assumptions\n\n- Context length received: ${prompt.context.length} characters.\n`;
   cb.onStatus("Researching: mock query");
   cb.onThinking("Mock reasoning summary.");
   for (const chunk of body.match(/.{1,40}/gs) ?? []) {

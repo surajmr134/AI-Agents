@@ -1,4 +1,3 @@
-# For hosts other than Render (Railway, Fly.io, a VPS). Mount a volume at /data.
 FROM node:22-slim AS build
 WORKDIR /app
 COPY package*.json ./
