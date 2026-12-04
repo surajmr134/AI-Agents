@@ -31,4 +31,6 @@ const out = readFileSync(join(here, "template.html"), "utf8")
   .replaceAll("__LOGO_ICON__", () => `data:image/jpeg;base64,${readFileSync(join(here, "assets", "logo-icon.jpg")).toString("base64")}`);
 
 writeFileSync(join(root, "index.html"), out);
+// Same file at the top of the repository, so the GitHub Pages address opens the tool directly.
+writeFileSync(join(root, "..", "index.html"), out);
 console.log(`Wrote index.html (${Math.round(out.length / 1024)} KB)`);
