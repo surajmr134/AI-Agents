@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, readdirSync, writeFileSync, renameSync, existsSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync, renameSync, existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { DATA_DIR } from "./paths.js";
@@ -18,6 +18,9 @@ export interface StepState {
   usage?: { input: number; output: number; searches: number };
   history: StepVersion[];
   updatedAt?: string;
+  model?: string;
+  /** Team member who built or last edited this version. */
+  by?: string;
 }
 export interface Project {
   id: string;
@@ -27,7 +30,13 @@ export interface Project {
   answers: Answer[];
   extraNotes: string;
   steps: Partial<Record<StepId, StepState>>;
+  /** Who added the client, or "Client form" when the client filled the form link. */
+  createdBy?: string;
+  source?: "team" | "form";
+  /** True until a team member first opens a client that came in through the form. */
+  unread?: boolean;
 }
+export interface ProjectSummary { id: string; name: string; createdAt: string; updatedAt: string; createdBy?: string; source?: string; unread?: boolean; done: number }
 
 const dir = join(DATA_DIR, "projects");
 mkdirSync(dir, { recursive: true });
@@ -36,12 +45,13 @@ const file = (id: string) => {
   return join(dir, `${id}.json`);
 };
 
-export function listProjects(): Pick<Project, "id" | "name" | "createdAt" | "updatedAt">[] {
+export function listProjects(): ProjectSummary[] {
   return readdirSync(dir)
     .filter((f) => f.endsWith(".json"))
     .map((f) => {
       const p = JSON.parse(readFileSync(join(dir, f), "utf8")) as Project;
-      return { id: p.id, name: p.name, createdAt: p.createdAt, updatedAt: p.updatedAt };
+      const done = Object.values(p.steps).filter((s) => s?.output?.trim()).length;
+      return { id: p.id, name: p.name, createdAt: p.createdAt, updatedAt: p.updatedAt, createdBy: p.createdBy, source: p.source, unread: p.unread, done };
     })
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
@@ -59,9 +69,13 @@ export function saveProject(p: Project): Project {
   return p;
 }
 
-export function createProject(name: string, answers: Answer[], extraNotes = ""): Project {
+export function createProject(name: string, answers: Answer[], extraNotes = "", extra: Partial<Project> = {}): Project {
   const now = new Date().toISOString();
-  return saveProject({ id: randomUUID(), name, createdAt: now, updatedAt: now, answers, extraNotes, steps: {} });
+  return saveProject({ id: randomUUID(), name, createdAt: now, updatedAt: now, answers, extraNotes, steps: {}, ...extra });
+}
+
+export function deleteProject(id: string) {
+  rmSync(file(id), { force: true });
 }
 
 export function emptyStep(): StepState {
