@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { getProject, saveProject, emptyStep, type Project } from "./store.js";
-import { STEPS, buildPrompt, stepById, type StepId } from "./pipeline.js";
+import { STEPS, buildPrompt, stepById, stepSearches, type StepId } from "./pipeline.js";
 import { runClaude } from "./llm.js";
 
 /**
@@ -52,7 +52,7 @@ export function missingPrereqs(p: Project, step: StepId): string[] {
 }
 
 /** Starts one step, or a queue of steps run one after another ("run all remaining"). */
-export function startJob(projectId: string, steps: StepId[], feedback?: string): Job {
+export function startJob(projectId: string, steps: StepId[], feedback?: string, by?: string): Job {
   if (jobs.has(projectId)) throw new Error("A step is already running for this client. Wait for it or stop it.");
   const job: Job = {
     projectId, step: steps[0], text: "", thinking: "", status: "Starting…",
@@ -75,7 +75,7 @@ export function startJob(projectId: string, steps: StepId[], feedback?: string):
       try {
         const project = getProject(projectId)!;
         const prompt = buildPrompt(project, def, first ? feedback : undefined);
-        const result = await runClaude(prompt, def.maxSearches, {
+        const result = await runClaude(prompt, stepSearches(def), {
           signal: job.abort.signal,
           onStatus: (m) => { job.status = m; emit({ type: "status", data: m }); },
           onText: (d) => { job.text += d; emit({ type: "text", data: d }); },
@@ -88,6 +88,8 @@ export function startJob(projectId: string, steps: StepId[], feedback?: string):
           st.reasoning = result.reasoning;
           st.sources = result.sources;
           st.usage = result.usage;
+          st.model = result.model;
+          st.by = by;
           st.status = "done";
           st.approved = false;
           st.history = st.history.slice(-10);
