@@ -27,7 +27,8 @@ const out = readFileSync(join(here, "template.html"), "utf8")
   .replace("/*__FRAMEWORKS__*/", () => safeJson(frameworks))
   .replace("/*__QUESTIONNAIRE__*/", () => safeJson(questionnaire))
   .replace("/*__MARKED__*/", () => safeJs(readFileSync(markedPath, "utf8").replace(/\/\/# sourceMappingURL=.*$/m, "")))
-  .replace("/*__APP__*/", () => safeJs(readFileSync(join(here, "app.js"), "utf8")));
+  .replace("/*__APP__*/", () => safeJs(readFileSync(join(here, "app.js"), "utf8")))
+  .replaceAll("__LOGO_ICON__", () => `data:image/jpeg;base64,${readFileSync(join(here, "assets", "logo-icon.jpg")).toString("base64")}`);
 
 writeFileSync(join(root, "index.html"), out);
 console.log(`Wrote index.html (${Math.round(out.length / 1024)} KB)`);
