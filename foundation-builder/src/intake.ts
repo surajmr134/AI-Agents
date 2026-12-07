@@ -15,7 +15,7 @@ export interface Question {
   minLabel?: string;
   maxLabel?: string;
 }
-export interface Section { id: string; title: string; description: string; questions: Question[] }
+export interface Section { id: string; title: string; description: string; questions: Question[]; internal?: boolean }
 export interface Questionnaire { title: string; description: string; sections: Section[] }
 
 /** One answered question. Stored as question text + answer so any form version still works. */
@@ -72,8 +72,11 @@ export function csvToResponses(text: string): { label: string; answers: Answer[]
 
 /** Renders the intake for the model, grouped by questionnaire section where known. */
 export function intakeToMarkdown(answers: Answer[], extraNotes: string): string {
+  // Internal sections (the agency's own intel, e.g. "Working with us") are never sent to the model.
+  const internal = loadQuestionnaire().sections.filter((s) => s.internal);
+  const internalTitles = new Set(internal.flatMap((s) => s.questions.map((q) => norm(q.title))));
   const groups = new Map<string, Answer[]>();
-  for (const a of answers) {
+  for (const a of answers.filter((x) => !internalTitles.has(norm(x.question)) && !internal.some((s) => s.title === x.section))) {
     const key = a.section || "Other answers";
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key)!.push(a);

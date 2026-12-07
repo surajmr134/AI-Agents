@@ -165,9 +165,13 @@ function csvToResponses(text) {
       .map((a) => (a.section ? a : { question: a.question, answer: a.answer })),
   }));
 }
+// Sections marked "internal" (e.g. "Working with us") are the agency's own intel: shown in the tool, never sent to Claude.
+const INTERNAL_SECTIONS = QUESTIONNAIRE.sections.filter((s) => s.internal);
+const INTERNAL_TITLES = new Set(INTERNAL_SECTIONS.flatMap((s) => s.questions.map((q) => norm(q.title))));
+const isInternalAnswer = (a) => INTERNAL_TITLES.has(norm(a.question)) || INTERNAL_SECTIONS.some((s) => s.title === a.section);
 function intakeToMarkdown(answers, extraNotes) {
   const groups = new Map();
-  for (const a of answers || []) {
+  for (const a of (answers || []).filter((x) => !isInternalAnswer(x))) {
     const key = a.section || "Other answers";
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(a);
@@ -650,7 +654,7 @@ function questionnaireMarkdown(q = QUESTIONNAIRE) {
   let out = `# ${q.title}\n\n${q.description}\n\n> Field types match Google Forms. Each numbered section is its own Form section (page break).\n\n`;
   let n = 0;
   for (const s of q.sections) {
-    out += `## ${s.title}\n\n_${s.description}_\n\n| # | Question | Type | Required | Options |\n|---|---|---|---|---|\n`;
+    out += `## ${s.title}\n\n_${s.description}_\n\n${s.internal ? "> Agency intel only: these answers appear under Client intel in the tool and are never used to generate the foundation.\n\n" : ""}| # | Question | Type | Required | Options |\n|---|---|---|---|---|\n`;
     for (const item of s.questions) {
       n++;
       let opts = item.options ? item.options.join(" / ") + (item.other ? " / Other: ___" : "") : "";
@@ -699,6 +703,7 @@ async function route() {
     if (parts[0] === "new") return await viewNew();
     if (parts[0] === "settings") return viewSettings();
     if (parts[0] === "questionnaire") return viewQuestionnaire();
+    if (parts[0] === "intel") return await viewIntel();
     if (parts[0] === "frameworks") return await viewFrameworks(parts[1]);
     if (parts[0] === "p" && parts[2] === "intake") return await viewIntake(parts[1]);
     if (parts[0] === "p") return await viewProject(parts[1], parts[2]);
@@ -1097,6 +1102,36 @@ async function viewProject(id, stepId) {
   }
 }
 
+// ============================================================ views: client intel (why clients chose the agency)
+async function viewIntel() {
+  const qs = INTERNAL_SECTIONS.flatMap((s) => s.questions);
+  const list = (await Store.all()).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
+  const answerOf = (p, q) => (p.answers || []).find((a) => norm(a.question) === norm(q.title))?.answer || "";
+  const rows = list.filter((p) => qs.some((q) => answerOf(p, q)));
+  h(`
+    <div class="row"><h1>Client intel</h1><span class="spacer"></span>${rows.length ? `<button id="intelCsv">Download as CSV</button>` : ""}</div>
+    <p class="muted">Answers to the "Working with us" section of the onboarding form: why clients chose you, what pushed them to book, what nearly stopped them. These are never used to generate a client's foundation.</p>
+    ${rows.length ? `
+    <div class="panel" style="margin-bottom:16px"><h2 style="margin-top:0">Biggest hesitations before joining</h2>
+      ${(() => {
+        const hq = qs.find((q) => q.type === "checkbox");
+        if (!hq) return "";
+        const counts = new Map();
+        for (const p of rows) { const v = answerOf(p, hq); for (const o of hq.options) if (v.includes(o)) counts.set(o, (counts.get(o) || 0) + 1); }
+        return `<ul>${hq.options.map((o) => `<li>${esc(o)}: <b>${counts.get(o) || 0}</b> of ${rows.length}</li>`).join("")}</ul>`;
+      })()}
+    </div>
+    ${rows.map((p) => `<div class="panel" style="margin-bottom:16px">
+      <div class="row"><h2 style="margin:0"><a href="#/p/${p.id}">${esc(p.name)}</a></h2><span class="muted small">Added ${fmtDate(p.createdAt)}</span></div>
+      ${qs.map((q) => answerOf(p, q) ? `<p style="margin:12px 0 0"><b>${esc(q.title)}</b><br>${esc(answerOf(p, q)).replace(/\n/g, "<br>")}</p>` : "").join("")}
+    </div>`).join("")}` : `<div class="panel"><p class="muted" style="margin:0">No answers yet. They appear here once a client who filled the "Working with us" section is added (from the Google Form CSV or the in-tool questionnaire).</p></div>`}`);
+  if ($("intelCsv")) $("intelCsv").onclick = () => {
+    const cell = (v) => `"${String(v).replace(/"/g, '""')}"`;
+    const csv = [["Client", "Added", ...qs.map((q) => q.title)], ...rows.map((p) => [p.name, String(p.createdAt).slice(0, 10), ...qs.map((q) => answerOf(p, q))])].map((r) => r.map(cell).join(",")).join("\r\n");
+    download(`client-intel-${nowIso().slice(0, 10)}.csv`, "\ufeff" + csv, "text/csv");
+  };
+}
+
 // ============================================================ views: questionnaire
 function viewQuestionnaire() {
   const n = QUESTIONNAIRE.sections.reduce((a, s) => a + s.questions.length, 0);
@@ -1112,7 +1147,7 @@ function viewQuestionnaire() {
         <li>Open the execution log: it shows the form's edit link and the link to send to clients.</li>
         <li>In the form's Responses tab, link it to a Google Sheet. To start a client, download the sheet as CSV and import it under New client.</li>
       </ol>
-      <p class="muted small">${n} questions in ${QUESTIONNAIRE.sections.length} sections. Section 4 is the clarity diagnosis block.</p>
+      <p class="muted small">${n} questions in ${QUESTIONNAIRE.sections.length} sections. Section 4 is the clarity diagnosis block. ${INTERNAL_SECTIONS.map((s) => `"${esc(s.title)}"`).join(", ")} is for your own intel: it shows under <a href="#/intel">Client intel</a> and is never sent to Claude.</p>
     </div>
     <div class="panel doc">${md(questionnaireMarkdown())}</div>`);
   $("dlGs").onclick = () => download("create-google-form.gs", questionnaireAppsScript(), "text/plain");

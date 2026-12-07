@@ -68,6 +68,9 @@ function createFoundationForm() {
   form.addParagraphTextItem().setTitle("List the different types of people or businesses you have worked with. Which did you enjoy most, and which least? Why?").setRequired(true);
   form.addParagraphTextItem().setTitle("Write up to 5 specific problems you would LOVE to solve for the next 5 years. For each, rate your passion (1-10) and your mastery (1-10). Format: Problem – Passion – Mastery").setHelpText("Example: Women 35+ with PCOS who can't lose weight – Passion 9 – Mastery 7").setRequired(true);
   form.addParagraphTextItem().setTitle("Your 3 best client results. For each: who they were, where they started, what you did, what result they got (with numbers), and how long it took.").setRequired(true);
+  form.addParagraphTextItem().setTitle("What do your ideal clients typically earn, and how much have they already spent trying to fix this problem (courses, coaches, treatments, agencies, apps)?").setHelpText("Rough ranges are fine, e.g. 'earn ₹1-3 lakh a month, already spent ₹50,000+ on 2 programmes'.").setRequired(true);
+  item = form.addMultipleChoiceItem().setTitle("When prospects first come to you, how well do they understand their problem?").setRequired(true);
+  item.setChoiceValues(["They know exactly what the problem is and search for a solution by name","They know the symptoms but not the real cause","They don't realise they have this problem until someone points it out","It varies a lot from person to person"]);
   form.addParagraphTextItem().setTitle("Which problems or types of clients do you never want to work with again?").setRequired(false);
   form.addParagraphTextItem().setTitle("Which clients get results fastest and easiest with you? What do they have in common?").setRequired(false);
 
@@ -78,6 +81,8 @@ function createFoundationForm() {
   form.addParagraphTextItem().setTitle("What do you think your ideal client worries about at 11 pm or 2 am about this problem? Write it in their voice.").setRequired(true);
   form.addParagraphTextItem().setTitle("What questions do prospects ask you most often (before and during the sales call)?").setRequired(true);
   form.addParagraphTextItem().setTitle("What have they usually tried before coming to you (apps, diets, courses, agencies, other coaches, medicines, YouTube...)? Why didn't it work?").setRequired(true);
+  form.addParagraphTextItem().setTitle("After those attempts failed, what do they now believe about themselves or the problem?").setHelpText("Write it in their words, e.g. 'my metabolism is broken', 'ads don't work in my industry', 'I'm just not disciplined enough'.").setRequired(true);
+  form.addParagraphTextItem().setTitle("What usually happens in their life that makes them finally look for help NOW?").setHelpText("e.g. a doctor's report, an upcoming wedding, a bad sales month, a hurtful comment, a photo they hated.").setRequired(false);
   form.addParagraphTextItem().setTitle("In your opinion, what is the REAL thing stopping them, that they usually don't realise?").setRequired(true);
   form.addParagraphTextItem().setTitle("What result do they really want? Describe it the way THEY would, including how they want to feel and what they want others to say about them.").setRequired(true);
   form.addParagraphTextItem().setTitle("What objections do you hear on sales calls? (price, time, spouse, 'I'll think about it', 'will it work for me'...)").setRequired(true);
@@ -98,6 +103,7 @@ function createFoundationForm() {
   // 8. Your offer
   form.addPageBreakItem().setTitle("8. Your offer").setHelpText("This helps us design an offer that is hard to say no to, and that you can actually deliver.");
   form.addParagraphTextItem().setTitle("What result can you confidently promise a committed client, and in how much time? What is the boldest promise you could honestly stand behind?").setRequired(true);
+  form.addParagraphTextItem().setTitle("How long does a typical committed client take to see (a) their first visible result and (b) the full result?").setRequired(true);
   form.addParagraphTextItem().setTitle("What quick win could a new client get in their first 7 days with you?").setRequired(true);
   form.addParagraphTextItem().setTitle("What does the client have to do or give up to get the result? What do they hate doing most in the process?").setRequired(true);
   item = form.addCheckboxItem().setTitle("Which guarantees would you be willing to offer?").setRequired(true);
@@ -107,6 +113,7 @@ function createFoundationForm() {
   item = form.addMultipleChoiceItem().setTitle("Are you open to payment plans / EMIs?").setRequired(true);
   item.setChoiceValues(["Yes","No","Maybe"]);
   form.addParagraphTextItem().setTitle("What is the main reason people who speak to you DON'T buy?").setRequired(true);
+  form.addParagraphTextItem().setTitle("Is there a REAL limit we can honestly use to create urgency?").setHelpText("e.g. only X new clients a month, fixed cohort start dates, a price increase on a set date, bonuses for the first N people. We only use limits that are true.").setRequired(false);
 
   // 9. Competition and your beliefs
   form.addPageBreakItem().setTitle("9. Competition and your beliefs").setHelpText("Strong opinions make strong positioning and bold ads.");
@@ -114,6 +121,7 @@ function createFoundationForm() {
   form.addParagraphTextItem().setTitle("What do you dislike about how others in your industry sell or deliver? What do they get wrong?").setRequired(true);
   form.addParagraphTextItem().setTitle("What do most coaches in your field make clients do, that you refuse to make them do? (e.g. no strict diets, no 2-hour gym sessions, no posting daily, no cold calling)").setRequired(true);
   form.addParagraphTextItem().setTitle("What do you believe about your field that most people would disagree with?").setRequired(true);
+  form.addParagraphTextItem().setTitle("What has changed recently in your field, or in the world, that makes the old way of solving this problem stop working?").setHelpText("e.g. new research, AI, changed lifestyles or work patterns, platform or algorithm changes, rising costs.").setRequired(false);
   form.addParagraphTextItem().setTitle("Which stage of the journey do you serve best? (e.g. complete beginners, people stuck after initial progress, people who already succeeded and want the next level)").setRequired(true);
 
   // 10. Marketing, ads and calls
@@ -128,8 +136,18 @@ function createFoundationForm() {
   form.addParagraphTextItem().setTitle("Do you already have a VSL, landing page, webinar or lead magnet? Share links.").setRequired(false);
   form.addParagraphTextItem().setTitle("Is there anything we must NOT say or promise? (regulatory limits, things you're uncomfortable with, words you hate)").setRequired(false);
 
-  // 11. Anything else
-  form.addPageBreakItem().setTitle("11. Anything else").setHelpText("Last one.");
+  // 11. Working with us
+  form.addPageBreakItem().setTitle("11. Working with us").setHelpText("This section is for our team, not for your foundation. Please be completely honest: it helps us improve. These answers are never used in your marketing.");
+  form.addParagraphTextItem().setTitle("What made you want to work with us?").setRequired(true);
+  form.addParagraphTextItem().setTitle("What finally pushed you to book a call?").setRequired(true);
+  item = form.addCheckboxItem().setTitle("What were your biggest hesitations before joining? (tick all that apply)").setRequired(true);
+  item.setChoiceValues(["Price","Trust: whether you would really deliver","Timing: whether now was the right time","Whether it would work in my niche","The time I would need to put in","No real hesitation"]).showOtherOption(true);
+  form.addParagraphTextItem().setTitle("Tell us more about those hesitations. What almost stopped you, and what helped you get past it?").setRequired(false);
+  form.addParagraphTextItem().setTitle("There are hundreds of other agencies like ours. Why did you choose us?").setRequired(true);
+  form.addParagraphTextItem().setTitle("In your opinion, what are the most valuable parts of the programme that you didn't realise were included until our call?").setRequired(true);
+
+  // 12. Anything else
+  form.addPageBreakItem().setTitle("12. Anything else").setHelpText("Last one.");
   form.addParagraphTextItem().setTitle("Anything else we should know that would help us build your foundation? Fears, ideas, things you've always wanted to try.").setRequired(false);
 
   Logger.log("Edit the form: " + form.getEditUrl());

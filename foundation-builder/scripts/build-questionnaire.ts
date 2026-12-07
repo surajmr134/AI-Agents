@@ -23,6 +23,7 @@ md += `> Faster: run \`intake/create-google-form.gs\` in Google Apps Script to b
 let n = 0;
 for (const s of q.sections) {
   md += `## ${s.title}\n\n_${s.description}_\n\n`;
+  if (s.internal) md += `> Agency intel only: these answers appear under Client intel in the tool and are never used to generate the foundation.\n\n`;
   md += `| # | Question | Type | Required | Options |\n|---|---|---|---|---|\n`;
   for (const item of s.questions) {
     n++;

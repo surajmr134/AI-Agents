@@ -69,6 +69,8 @@
         { "id": "client_types", "title": "List the different types of people or businesses you have worked with. Which did you enjoy most, and which least? Why?", "type": "paragraph", "required": true },
         { "id": "top_problems_rated", "title": "Write up to 5 specific problems you would LOVE to solve for the next 5 years. For each, rate your passion (1-10) and your mastery (1-10). Format: Problem – Passion – Mastery", "help": "Example: Women 35+ with PCOS who can't lose weight – Passion 9 – Mastery 7", "type": "paragraph", "required": true },
         { "id": "best_results", "title": "Your 3 best client results. For each: who they were, where they started, what you did, what result they got (with numbers), and how long it took.", "type": "paragraph", "required": true },
+        { "id": "paying_capacity", "title": "What do your ideal clients typically earn, and how much have they already spent trying to fix this problem (courses, coaches, treatments, agencies, apps)?", "help": "Rough ranges are fine, e.g. 'earn ₹1-3 lakh a month, already spent ₹50,000+ on 2 programmes'.", "type": "paragraph", "required": true },
+        { "id": "problem_awareness", "title": "When prospects first come to you, how well do they understand their problem?", "type": "choice", "required": true, "options": ["They know exactly what the problem is and search for a solution by name", "They know the symptoms but not the real cause", "They don't realise they have this problem until someone points it out", "It varies a lot from person to person"] },
         { "id": "never_work", "title": "Which problems or types of clients do you never want to work with again?", "type": "paragraph", "required": false },
         { "id": "easiest_results", "title": "Which clients get results fastest and easiest with you? What do they have in common?", "type": "paragraph", "required": false }
       ]
@@ -83,6 +85,8 @@
         { "id": "late_night_thoughts", "title": "What do you think your ideal client worries about at 11 pm or 2 am about this problem? Write it in their voice.", "type": "paragraph", "required": true },
         { "id": "common_questions", "title": "What questions do prospects ask you most often (before and during the sales call)?", "type": "paragraph", "required": true },
         { "id": "tried_before", "title": "What have they usually tried before coming to you (apps, diets, courses, agencies, other coaches, medicines, YouTube...)? Why didn't it work?", "type": "paragraph", "required": true },
+        { "id": "failed_beliefs", "title": "After those attempts failed, what do they now believe about themselves or the problem?", "help": "Write it in their words, e.g. 'my metabolism is broken', 'ads don't work in my industry', 'I'm just not disciplined enough'.", "type": "paragraph", "required": true },
+        { "id": "trigger_moment", "title": "What usually happens in their life that makes them finally look for help NOW?", "help": "e.g. a doctor's report, an upcoming wedding, a bad sales month, a hurtful comment, a photo they hated.", "type": "paragraph", "required": false },
         { "id": "real_blocker", "title": "In your opinion, what is the REAL thing stopping them, that they usually don't realise?", "type": "paragraph", "required": true },
         { "id": "dream_result", "title": "What result do they really want? Describe it the way THEY would, including how they want to feel and what they want others to say about them.", "type": "paragraph", "required": true },
         { "id": "objections", "title": "What objections do you hear on sales calls? (price, time, spouse, 'I'll think about it', 'will it work for me'...)", "type": "paragraph", "required": true },
@@ -108,13 +112,15 @@
       "description": "This helps us design an offer that is hard to say no to, and that you can actually deliver.",
       "questions": [
         { "id": "promise_confident", "title": "What result can you confidently promise a committed client, and in how much time? What is the boldest promise you could honestly stand behind?", "type": "paragraph", "required": true },
+        { "id": "timeline", "title": "How long does a typical committed client take to see (a) their first visible result and (b) the full result?", "type": "paragraph", "required": true },
         { "id": "first_win", "title": "What quick win could a new client get in their first 7 days with you?", "type": "paragraph", "required": true },
         { "id": "client_effort", "title": "What does the client have to do or give up to get the result? What do they hate doing most in the process?", "type": "paragraph", "required": true },
         { "id": "guarantee", "title": "Which guarantees would you be willing to offer?", "type": "checkbox", "required": true, "options": ["Money-back guarantee", "Conditional guarantee (if they do the work and don't get X, refund)", "We keep working with you free until you get the result", "Pay only on results / revenue share", "Cash compensation if we don't deliver", "None, I don't want to offer a guarantee"] },
         { "id": "assets", "title": "What assets do you already have that could become part of the offer or bonuses? (templates, recipes, workout plans, scripts, recorded trainings, tools, checklists, community, books)", "type": "paragraph", "required": false },
         { "id": "price_view", "title": "What price would you ideally like to charge, and what is the most you have ever been paid for one client?", "type": "paragraph", "required": true },
         { "id": "payment_plans", "title": "Are you open to payment plans / EMIs?", "type": "choice", "required": true, "options": ["Yes", "No", "Maybe"] },
-        { "id": "why_not_buy", "title": "What is the main reason people who speak to you DON'T buy?", "type": "paragraph", "required": true }
+        { "id": "why_not_buy", "title": "What is the main reason people who speak to you DON'T buy?", "type": "paragraph", "required": true },
+        { "id": "scarcity", "title": "Is there a REAL limit we can honestly use to create urgency?", "help": "e.g. only X new clients a month, fixed cohort start dates, a price increase on a set date, bonuses for the first N people. We only use limits that are true.", "type": "paragraph", "required": false }
       ]
     },
     {
@@ -126,6 +132,7 @@
         { "id": "industry_dislikes", "title": "What do you dislike about how others in your industry sell or deliver? What do they get wrong?", "type": "paragraph", "required": true },
         { "id": "refuse", "title": "What do most coaches in your field make clients do, that you refuse to make them do? (e.g. no strict diets, no 2-hour gym sessions, no posting daily, no cold calling)", "type": "paragraph", "required": true },
         { "id": "contrarian", "title": "What do you believe about your field that most people would disagree with?", "type": "paragraph", "required": true },
+        { "id": "era_story", "title": "What has changed recently in your field, or in the world, that makes the old way of solving this problem stop working?", "help": "e.g. new research, AI, changed lifestyles or work patterns, platform or algorithm changes, rising costs.", "type": "paragraph", "required": false },
         { "id": "stage", "title": "Which stage of the journey do you serve best? (e.g. complete beginners, people stuck after initial progress, people who already succeeded and want the next level)", "type": "paragraph", "required": true }
       ]
     },
@@ -144,8 +151,22 @@
       ]
     },
     {
+      "id": "intel",
+      "internal": true,
+      "title": "11. Working with us",
+      "description": "This section is for our team, not for your foundation. Please be completely honest: it helps us improve. These answers are never used in your marketing.",
+      "questions": [
+        { "id": "intel_why_work", "title": "What made you want to work with us?", "type": "paragraph", "required": true },
+        { "id": "intel_booking_push", "title": "What finally pushed you to book a call?", "type": "paragraph", "required": true },
+        { "id": "intel_hesitations", "title": "What were your biggest hesitations before joining? (tick all that apply)", "type": "checkbox", "required": true, "options": ["Price", "Trust: whether you would really deliver", "Timing: whether now was the right time", "Whether it would work in my niche", "The time I would need to put in", "No real hesitation"], "other": true },
+        { "id": "intel_hesitations_detail", "title": "Tell us more about those hesitations. What almost stopped you, and what helped you get past it?", "type": "paragraph", "required": false },
+        { "id": "intel_why_us", "title": "There are hundreds of other agencies like ours. Why did you choose us?", "type": "paragraph", "required": true },
+        { "id": "intel_surprise_value", "title": "In your opinion, what are the most valuable parts of the programme that you didn't realise were included until our call?", "type": "paragraph", "required": true }
+      ]
+    },
+    {
       "id": "final",
-      "title": "11. Anything else",
+      "title": "12. Anything else",
       "description": "Last one.",
       "questions": [
         { "id": "anything_else", "title": "Anything else we should know that would help us build your foundation? Fears, ideas, things you've always wanted to try.", "type": "paragraph", "required": false }
