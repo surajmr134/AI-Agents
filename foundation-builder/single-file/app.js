@@ -74,6 +74,15 @@ function saveSettings(patch) {
 }
 let memSettings = null;
 const settings = () => memSettings || (memSettings = getSettings());
+// Older versions let Practice mode stay on after a key was added, so nothing real was generated.
+// A saved key always means real generation.
+if (getSettings().apiKey && getSettings().practice) saveSettings({ practice: false });
+
+/** True when a step holds a usable output. Practice placeholders only count while Practice mode is on. */
+function hasOutput(st) {
+  return !!st?.output?.trim() && (st.model !== "practice" || settings().practice);
+}
+const isPracticeOutput = (st) => !!st?.output?.trim() && st.model === "practice";
 
 // ============================================================ storage (IndexedDB)
 let dbPromise = null;
@@ -184,14 +193,14 @@ async function buildPrompt(project, step, feedback) {
       const st = project.steps[s.id];
       context += `\n\n<step name="${s.title}">\n`;
       if (st?.notes?.trim()) context += `<owner_decisions>\n${st.notes.trim()}\n</owner_decisions>\n`;
-      context += st?.output?.trim() ? `<output>\n${st.output.trim()}\n</output>\n` : `<output>(not generated)</output>\n`;
+      context += hasOutput(st) ? `<output>\n${st.output.trim()}\n</output>\n` : `<output>(not generated)</output>\n`;
       context += `</step>`;
     }
   }
   let instruction = `# Your task now: ${step.title}\n\n${step.task}\n`;
   const own = project.steps[step.id];
   if (own?.notes?.trim()) instruction += `\n## The owner's notes for this step (follow them)\n${own.notes.trim()}\n`;
-  if (feedback?.trim() && own?.output?.trim()) {
+  if (feedback?.trim() && hasOutput(own)) {
     instruction += `\n## Revision request\nYou already wrote a version of this step (below). The owner wants it revised. Produce the complete revised deliverable (not a diff), keeping what was good and fixing what the feedback asks for.\n\n<previous_version>\n${own.output.trim()}\n</previous_version>\n\n<owner_feedback>\n${feedback.trim()}\n</owner_feedback>\n`;
   } else if (feedback?.trim()) {
     instruction += `\n## Extra direction from the owner\n${feedback.trim()}\n`;
@@ -441,7 +450,7 @@ let job = null; // { projectId, step, queue, text, thinking, status, abort, list
 
 function missingPrereqs(p, stepId) {
   const idx = STEPS.findIndex((s) => s.id === stepId);
-  return STEPS.slice(0, idx).filter((s) => !p.steps[s.id]?.output?.trim()).map((s) => s.title);
+  return STEPS.slice(0, idx).filter((s) => !hasOutput(p.steps[s.id])).map((s) => s.title);
 }
 
 function emitJob(type, data) { if (job) for (const l of job.listeners) l(type, data); }
@@ -473,7 +482,7 @@ async function startJob(projectId, steps, feedback) {
         if (!result.text.trim()) throw new Error("Claude returned an empty answer. Try again.");
         await updateProject(projectId, (p) => {
           const st = p.steps[stepId] ??= emptyStep();
-          if (st.output) st.history.push({ output: st.output, at: st.updatedAt || nowIso(), ...(first && feedback ? { feedback } : {}) });
+          if (st.output) st.history.push({ output: st.output, at: st.updatedAt || nowIso(), model: st.model || "", ...(first && feedback ? { feedback } : {}) });
           st.history = st.history.slice(-10);
           Object.assign(st, { output: result.text, reasoning: result.reasoning, sources: result.sources, usage: result.usage, model: result.model, status: "done", approved: false, error: "", updatedAt: nowIso() });
         });
@@ -502,7 +511,7 @@ window.addEventListener("beforeunload", (e) => { if (job) { e.preventDefault(); 
 // ============================================================ export: Markdown and .docx (built in the browser, no library)
 function projectToMarkdown(p, only) {
   const parts = STEPS
-    .filter((s) => (!only || only.includes(s.id)) && p.steps[s.id]?.output?.trim())
+    .filter((s) => (!only || only.includes(s.id)) && hasOutput(p.steps[s.id]))
     .map((s) => p.steps[s.id].output.trim().replace(/^(#{1,5}) /gm, "#$1 "));
   return `# Foundation: ${p.name}\n\n_Generated ${nowIso().slice(0, 10)}_\n\n${parts.join("\n\n---\n\n")}\n`;
 }
@@ -887,6 +896,7 @@ function stepBadge(st, running) {
   if (running) return `<span class="badge running">running</span>`;
   if (!st || (!st.output && st.status !== "error")) return `<span class="badge">not started</span>`;
   if (!st.output) return `<span class="badge error">error</span>`;
+  if (!hasOutput(st)) return `<span class="badge practice" title="Placeholder text from Practice mode. Generate this step for real.">practice text</span>`;
   if (st.approved) return `<span class="badge approved">approved</span>`;
   return `<span class="badge done">draft</span>`;
 }
@@ -901,12 +911,18 @@ async function viewProject(id, stepId) {
 
   const running = job && job.projectId === id ? job : null;
   const otherRunning = job && job.projectId !== id ? job : null;
-  const step = stepById(stepId) || (running && stepById(running.step)) || STEPS.find((s) => !p.steps[s.id]?.output) || STEPS[0];
+  const step = stepById(stepId) || (running && stepById(running.step)) || STEPS.find((s) => !hasOutput(p.steps[s.id])) || STEPS[0];
   const st = p.steps[step.id] || emptyStep();
   const isRunningHere = running && running.step === step.id;
   const missing = missingPrereqs(p, step.id);
+  const sNow = settings();
+  const practiceSteps = STEPS.filter((s) => isPracticeOutput(p.steps[s.id]));
+  const real = hasOutput(st);
 
   h(`
+    ${sNow.practice ? `<div class="notice warn"><b>Practice mode is on.</b> Nothing is sent to Claude, so every step gets placeholder text. To build the real foundation, open <a href="#/settings">Settings</a>, add your API key and click Save.</div>` : ""}
+    ${!sNow.practice && !sNow.apiKey ? `<div class="notice warn"><b>No API key yet.</b> Add it in <a href="#/settings">Settings</a> to generate this foundation.</div>` : ""}
+    ${!sNow.practice && practiceSteps.length ? `<div class="notice warn"><b>${practiceSteps.length} step${practiceSteps.length > 1 ? "s hold" : " holds"} practice placeholder text</b>, not a real answer. ${!running ? `<button id="realAll" class="primary" ${otherRunning ? "disabled" : ""}>Generate the real foundation from ${esc(STEPS.find((s) => !hasOutput(p.steps[s.id]))?.title || STEPS[0].title)}</button>` : ""}</div>` : ""}
     <div class="row" style="margin-bottom:12px">
       <h1 style="margin:0">${esc(p.name)}</h1><span class="spacer"></span>
       <a class="btn" href="#/p/${id}/intake">Edit intake</a>
@@ -927,7 +943,7 @@ async function viewProject(id, stepId) {
             ${step.maxSearches ? `<span class="badge">web research</span>` : ""}
             <span class="spacer"></span>
             ${running ? `<button class="danger" id="stop">Stop</button>` : `
-              <button class="primary" id="run" ${missing.length || otherRunning ? "disabled" : ""}>${st.output ? "Regenerate" : "Generate"}</button>
+              <button class="primary" id="run" ${missing.length || otherRunning ? "disabled" : ""}>${real ? "Regenerate" : "Generate"}</button>
               <button id="runAll" ${missing.length || otherRunning ? "disabled" : ""} title="Runs this step and every later step that has no output yet, using the recommendations as-is.">Run this + all remaining</button>`}
           </div>
           ${missing.length ? `<div class="status">Generate the earlier steps first: ${missing.map(esc).join(", ")}.</div>` : ""}
@@ -935,8 +951,8 @@ async function viewProject(id, stepId) {
           ${running && !isRunningHere ? `<div class="status">Currently generating <a href="#/p/${id}/${running.step}">${esc(stepById(running.step).title)}</a>${running.queue.length ? ` (then ${running.queue.length} more)` : ""}.</div>` : ""}
           ${st.error && !isRunningHere ? `<div class="error">${esc(st.error)}</div>` : ""}
           ${!running && !missing.length && !otherRunning ? `
-            <details ${st.output ? "" : "open"}><summary>${st.output ? "Regenerate with feedback" : "Extra direction for this step (optional)"}</summary>
-              <textarea id="feedback" placeholder="${st.output ? "What should change? e.g. 'Competition scores are too generous, recheck with research. Add a niche for working mothers.'" : "e.g. 'Client wants to stay in women's health. Avoid PCOS, too crowded.'"}"></textarea>
+            <details ${real ? "" : "open"}><summary>${real ? "Regenerate with feedback" : "Extra direction for this step (optional)"}</summary>
+              <textarea id="feedback" placeholder="${real ? "What should change? e.g. 'Competition scores are too generous, recheck with research. Add a niche for working mothers.'" : "e.g. 'Client wants to stay in women's health. Avoid PCOS, too crowded.'"}"></textarea>
             </details>` : ""}
           <div id="live" style="${isRunningHere ? "" : "display:none"}">
             <div class="status" id="liveStatus">${esc(running?.status || "Starting…")}</div>
@@ -959,6 +975,7 @@ async function viewProject(id, stepId) {
         ${st.output ? `
         <div class="panel" style="margin-top:16px">
           <div class="row">
+            ${!real ? `<div class="notice warn" style="margin:0 0 10px">This is practice placeholder text, not a real answer. Click <b>Generate</b> above.</div>` : ""}
             <span class="muted small">Last updated ${fmtDate(st.updatedAt)}${st.usage ? ` · ${st.usage.searches} searches · ${Math.round(st.usage.input / 1000)}k in / ${Math.round(st.usage.output / 1000)}k out tokens` : ""}${st.model ? ` · ${esc(st.model)}` : ""}</span>
             <span class="spacer"></span>
             ${st.history?.length ? `<select id="history" style="width:auto"><option value="">Previous versions (${st.history.length})</option>${st.history.map((v, i) => `<option value="${i}">${fmtDate(v.at)}${v.feedback ? " · " + esc(v.feedback.slice(0, 40)) : ""}</option>`).join("")}</select>` : ""}
@@ -978,7 +995,7 @@ async function viewProject(id, stepId) {
   const patchStep = (fn) => updateProject(id, (x) => { const s = (x.steps[step.id] ??= emptyStep()); fn(s); s.updatedAt = nowIso(); });
   const run = async (all) => {
     const fresh = await Store.get(id);
-    const queue = all ? STEPS.slice(STEPS.indexOf(step)).filter((s, i) => i === 0 || !fresh.steps[s.id]?.output?.trim()).map((s) => s.id) : [step.id];
+    const queue = all ? STEPS.slice(STEPS.indexOf(step)).filter((s, i) => i === 0 || !hasOutput(fresh.steps[s.id])).map((s) => s.id) : [step.id];
     try {
       await startJob(id, queue, $("feedback")?.value || "");
       if (location.hash === `#/p/${id}/${step.id}`) route(); else location.hash = `#/p/${id}/${step.id}`;
@@ -993,6 +1010,16 @@ async function viewProject(id, stepId) {
     const s = settings();
     if (!s.practice && !s.apiKey) { alert("Add your Anthropic API key in Settings first (or turn on Practice mode)."); location.hash = "#/settings"; return; }
     if (confirm("Run this step and every later step that has no output yet, back to back, accepting each recommendation as-is?\n\nKeep this tab open until it finishes. You can still edit and regenerate any step afterwards.")) run(true);
+  };
+  if ($("realAll")) $("realAll").onclick = async () => {
+    const s = settings();
+    if (!s.apiKey) { alert("Add your Anthropic API key in Settings first."); location.hash = "#/settings"; return; }
+    if (!confirm("Generate every step that has no real answer yet, back to back, accepting each recommendation as-is?\n\nKeep this tab open until it finishes (it can take a while: research steps search the web). You can edit and regenerate any step afterwards.")) return;
+    const fresh = await Store.get(id);
+    const queue = STEPS.filter((x) => !hasOutput(fresh.steps[x.id])).map((x) => x.id);
+    if (!queue.length) return;
+    try { await startJob(id, queue, ""); location.hash = `#/p/${id}/${queue[0]}`; if (step.id === queue[0]) route(); }
+    catch (e) { alert(e.message); }
   };
   if ($("stop")) $("stop").onclick = () => { stopJob(); $("stop").disabled = true; $("stop").textContent = "Stopping…"; };
   $("saveNotes").onclick = async () => { await patchStep((s) => { s.notes = $("notes").value; }); $("notesSaved").textContent = "Saved."; };
@@ -1014,7 +1041,9 @@ async function viewProject(id, stepId) {
         if (text === s.output) return;
         if (s.output) s.history.push({ output: s.output, at: s.updatedAt || nowIso(), feedback: "(before manual edit)" });
         s.history = s.history.slice(-10);
+        if (s.output) s.history[s.history.length - 1].model = s.model || "";
         s.output = text;
+        s.model = s.model === "practice" ? "edited by hand" : s.model;
         if (text.trim()) s.status = "done";
       });
       route();
@@ -1027,8 +1056,9 @@ async function viewProject(id, stepId) {
     if (!confirm(`Restore the version from ${fmtDate(v.at)}? The current version is kept in history.`)) { e.target.value = ""; return; }
     await patchStep((s) => {
       const old = s.history[idx];
-      s.history.push({ output: s.output, at: s.updatedAt || nowIso(), feedback: "(replaced by a restore)" });
+      s.history.push({ output: s.output, at: s.updatedAt || nowIso(), model: s.model || "", feedback: "(replaced by a restore)" });
       s.output = old.output;
+      if ("model" in old) s.model = old.model;
       s.history = s.history.slice(-10);
     });
     route();
@@ -1139,8 +1169,15 @@ function viewSettings() {
       <div class="row" style="margin-top:16px"><button class="primary" id="saveSettings">Save</button><button id="testKey">Test API key</button><span id="settingsMsg" class="small"></span></div>
     </div>
     <p class="muted small" style="margin-top:16px">Each step is one request to Claude. Token use is shown under every step. A full foundation typically costs a few US dollars, more with higher effort and more research.</p>`);
-  const read = () => ({ apiKey: $("apiKey").value.trim(), model: $("modelSel").value, effort: $("effortSel").value, research: $("research").checked, practice: $("practice").checked, fallbacks: true });
-  $("saveSettings").onclick = () => { saveSettings(read()); $("settingsMsg").innerHTML = '<span class="ok">Saved.</span>'; route(); };
+  const read = () => ({ apiKey: $("apiKey").value.trim(), model: $("modelSel").value, effort: $("effortSel").value, research: $("research").checked, practice: $("practice").checked && !$("apiKey").value.trim(), fallbacks: true });
+  // Practice mode only makes sense without a key: typing a key switches it off.
+  $("apiKey").oninput = () => { if ($("apiKey").value.trim()) $("practice").checked = false; };
+  $("practice").onchange = () => { if ($("practice").checked && $("apiKey").value.trim()) { $("practice").checked = false; $("settingsMsg").innerHTML = "Practice mode is only for trying the tool without a key. Clear the key first if you really want it."; } };
+  $("saveSettings").onclick = async () => {
+    const v = saveSettings(read());
+    await route();
+    $("settingsMsg").innerHTML = v.apiKey ? '<span class="ok">Saved. Real generation is on: steps now call Claude.</span>' : v.practice ? '<span class="ok">Saved. Practice mode is on (placeholder text, no API calls).</span>' : '<span class="ok">Saved.</span> Add your API key to generate.';
+  };
   $("testKey").onclick = async () => {
     const v = read();
     if (!v.apiKey) { $("settingsMsg").textContent = "Enter a key first."; return; }
@@ -1151,7 +1188,12 @@ function viewSettings() {
         headers: { "content-type": "application/json", "x-api-key": v.apiKey, "anthropic-version": API_VERSION, "anthropic-dangerous-direct-browser-access": "true" },
         body: JSON.stringify({ model: v.model, max_tokens: 64, output_config: { effort: "low" }, messages: [{ role: "user", content: "Reply with the single word OK." }] }),
       });
-      if (res.ok) { $("settingsMsg").innerHTML = `<span class="ok">The key works with ${esc(v.model)}.</span> Remember to click Save.`; return; }
+      if (res.ok) {
+        saveSettings({ ...v, practice: false });
+        await route();
+        $("settingsMsg").innerHTML = `<span class="ok">The key works with ${esc(v.model)} and is saved. Real generation is on.</span>`;
+        return;
+      }
       let j = null; try { j = await res.json(); } catch { /* ignore */ }
       $("settingsMsg").innerHTML = `<span style="color:var(--err)">${esc(friendlyError(res.status, j?.error?.type || "", j?.error?.message || ""))}</span>`;
     } catch (e) {
