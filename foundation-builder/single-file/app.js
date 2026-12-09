@@ -169,6 +169,157 @@ function csvToResponses(text) {
 const INTERNAL_SECTIONS = QUESTIONNAIRE.sections.filter((s) => s.internal);
 const INTERNAL_TITLES = new Set(INTERNAL_SECTIONS.flatMap((s) => s.questions.map((q) => norm(q.title))));
 const isInternalAnswer = (a) => INTERNAL_TITLES.has(norm(a.question)) || INTERNAL_SECTIONS.some((s) => s.title === a.section);
+// ============================================================ Word (.docx) import
+/** Reads one file out of a .zip (stored or deflated) using the browser's own decompressor. */
+async function unzipEntry(buf, wanted) {
+  const v = new DataView(buf); const u8 = new Uint8Array(buf);
+  let eocd = -1;
+  for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 65557); i--) if (v.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+  if (eocd < 0) throw new Error("This file is not a Word .docx document.");
+  let off = v.getUint32(eocd + 16, true); const n = v.getUint16(eocd + 10, true);
+  for (let k = 0; k < n; k++) {
+    if (v.getUint32(off, true) !== 0x02014b50) break;
+    const method = v.getUint16(off + 10, true), csize = v.getUint32(off + 20, true);
+    const nlen = v.getUint16(off + 28, true), xlen = v.getUint16(off + 30, true), clen = v.getUint16(off + 32, true), local = v.getUint32(off + 42, true);
+    const name = new TextDecoder().decode(u8.subarray(off + 46, off + 46 + nlen));
+    off += 46 + nlen + xlen + clen;
+    if (name !== wanted) continue;
+    const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
+    const data = u8.subarray(start, start + csize);
+    if (method === 0) return new TextDecoder().decode(data);
+    if (method !== 8) throw new Error("This .docx uses an unsupported compression.");
+    if (typeof DecompressionStream === "undefined") throw new Error("This browser can't read .docx files. Use a recent Chrome, Edge or Safari.");
+    const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+    return await new Response(stream).text();
+  }
+  throw new Error("No document text found in this file. Is it a Word .docx document?");
+}
+const W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+/** Text of a paragraph or cell: text runs, tabs, line breaks and ticked/unticked Word checkboxes. */
+function wordText(el) {
+  let out = "";
+  const walk = (n) => {
+    for (const c of n.childNodes) {
+      if (c.nodeType !== 1) continue;
+      const ln = c.localName;
+      if (ln === "t" && c.namespaceURI === W_NS) out += c.textContent;
+      else if (ln === "tab" && c.namespaceURI === W_NS) out += "\t";
+      else if ((ln === "br" || ln === "cr") && c.namespaceURI === W_NS) out += "\n";
+      else if (ln === "p" && c.namespaceURI === W_NS) { if (out && !out.endsWith("\n")) out += "\n"; walk(c); }
+      else if (ln === "checkbox") { const ch = [...c.childNodes].find((x) => x.localName === "checked"); const val = ch && [...ch.attributes].find((a) => a.localName === "val")?.value; out += val === "1" || val === "true" ? "☒ " : "☐ "; }
+      else if (ln === "delText" || ln === "instrText") continue;
+      else walk(c);
+    }
+  };
+  walk(el);
+  return out.replace(/[ \t]+\n/g, "\n").trim();
+}
+/** Flattens the document body into paragraphs (with heading flag) and table rows. */
+function wordBlocks(xml) {
+  const doc = new DOMParser().parseFromString(xml, "application/xml");
+  const body = doc.getElementsByTagNameNS(W_NS, "body")[0];
+  if (!body) throw new Error("Could not read this Word document.");
+  const blocks = [];
+  const visit = (n) => {
+    for (const c of n.childNodes) {
+      if (c.nodeType !== 1 || c.namespaceURI !== W_NS) continue;
+      if (c.localName === "p") {
+        const text = wordText(c); if (!text) continue;
+        const style = c.getElementsByTagNameNS(W_NS, "pStyle")[0]?.getAttributeNS(W_NS, "val") || "";
+        blocks.push({ kind: "p", text, heading: /^(heading|title|subtitle)/i.test(style) });
+      } else if (c.localName === "tbl") {
+        for (const tr of c.childNodes) {
+          if (tr.localName !== "tr") continue;
+          const cells = [...tr.childNodes].filter((x) => x.localName === "tc").map(wordText);
+          const filled = cells.filter(Boolean);
+          if (filled.length >= 2) blocks.push({ kind: "row", cells: filled });
+          else if (filled.length === 1) for (const line of filled[0].split("\n")) if (line.trim()) blocks.push({ kind: "p", text: line.trim(), heading: false });
+        }
+      } else if (c.localName === "sdt") {
+        const content = [...c.childNodes].find((x) => x.localName === "sdtContent");
+        if (content) visit(content);
+      }
+    }
+  };
+  visit(body);
+  return blocks;
+}
+const stripQ = (t) => String(t).replace(/^\s*(q(uestion)?\s*\d*\s*[:.)-]|\d{1,3}\s*[.):-])\s*/i, "").replace(/\s*\*\s*$/, "").trim();
+/** Finds the questionnaire question a line of text asks, if any (tolerates numbering, a trailing "*" and small edits). */
+function matchQuestion(text) {
+  const t = norm(stripQ(text));
+  if (t.length < 4) return null;
+  let best = null, bestScore = 0;
+  for (const s of QUESTIONNAIRE.sections) for (const q of s.questions) {
+    const qt = norm(q.title);
+    if (t === qt) return { q, s };
+    const qw = qt.split(" "), tw = new Set(t.split(" "));
+    const overlap = qw.filter((w) => tw.has(w)).length / qw.length;
+    const lenOk = t.length <= qt.length * 1.4 + 10 && t.length >= qt.length * 0.6;
+    const score = (t.startsWith(qt) && t.length <= qt.length + 40) ? 0.99 : lenOk ? overlap : 0;
+    if (score > bestScore) { bestScore = score; best = { q, s }; }
+  }
+  return bestScore >= 0.85 ? best : null;
+}
+const isSectionTitle = (text) => QUESTIONNAIRE.sections.some((s) => norm(s.title) === norm(text) || norm(s.title).replace(/^\d+ /, "") === norm(stripQ(text)));
+const looksLikeQuestion = (text) => text.length <= 400 && !text.includes("\n") && (/\?\s*\*?$/.test(text) || (/:\s*\*?$/.test(text) && text.length <= 200));
+
+/** Turns a filled-in onboarding form saved as Word (.docx) into question/answer pairs, like a CSV row. */
+async function docxToResponse(file) {
+  if (!/\.docx$/i.test(file.name)) throw new Error(/\.doc$/i.test(file.name) ? "This is an old-style .doc file. Open it in Word and use File → Save As → Word Document (.docx), then upload that." : "Choose a Word document (.docx).");
+  const blocks = wordBlocks(await unzipEntry(await file.arrayBuffer(), "word/document.xml"));
+  const pairs = []; let cur = null; const intro = [];
+  // A document laid out on our own questionnaire: only our questions start a new answer, so a client's
+  // answer that contains a question ("Will this work for me?") stays part of that answer.
+  const ourForm = blocks.filter((b) => b.kind === "p" && matchQuestion(b.text)).length >= 5;
+  const push = () => { if (cur && cur.lines.join("").trim()) pairs.push(cur); cur = null; };
+  for (const b of blocks) {
+    if (b.kind === "row") {
+      push();
+      const m = matchQuestion(b.cells[0]);
+      if (m || looksLikeQuestion(b.cells[0]) || b.cells[0].length <= 120) pairs.push({ m, question: stripQ(b.cells[0]), lines: [b.cells.slice(1).join("\n")] });
+      else (cur ? cur.lines : intro).push(b.cells.join(" | "));
+      continue;
+    }
+    if (isSectionTitle(b.text)) { push(); continue; }
+    // "Question? Answer" or "Question: Answer" written on one line.
+    const text = b.text.replace(/\s*\*\s*$/, "");
+    const whole = matchQuestion(text);
+    if (whole && norm(stripQ(text)).length <= norm(whole.q.title).length + 3) { push(); cur = { m: whole, question: stripQ(text), lines: [] }; continue; }
+    let inline = null;
+    for (const mm of text.slice(0, 400).matchAll(/[?:]\s+(?=\S)/g)) {
+      const q = text.slice(0, mm.index + 1);
+      const nq = norm(stripQ(q));
+      const hit = matchQuestion(q) || (nq.length >= 15 ? QUESTIONNAIRE.sections.flatMap((s) => s.questions.map((x) => ({ q: x, s }))).find((x) => norm(x.q.title).startsWith(nq)) : null);
+      if (hit) { inline = { m: hit, question: stripQ(q), rest: text.slice(mm.index + mm[0].length).trim() }; break; }
+    }
+    if (inline) { push(); pairs.push({ m: inline.m, question: inline.question, lines: [inline.rest] }); continue; }
+    if (whole) { push(); cur = { m: whole, question: stripQ(text), lines: [] }; continue; }
+    const insideAnswer = cur && (!cur.lines.length || (ourForm && cur.m));
+    if (!insideAnswer && looksLikeQuestion(b.text) && !b.text.startsWith("☒") && !b.text.startsWith("☐")) { push(); cur = { m: null, question: stripQ(b.text).replace(/:\s*$/, ""), lines: [] }; continue; }
+    if (b.heading) { push(); continue; }
+    (cur ? cur.lines : pairs.length ? pairs[pairs.length - 1].lines : intro).push(b.text);
+  }
+  push();
+  // Ticked Word checkboxes: keep only the ticked options when any are ticked.
+  const tidy = (t) => { const ls = t.split("\n"); return ls.some((l) => l.startsWith("☒")) ? ls.filter((l) => !l.startsWith("☐")).map((l) => l.replace(/^☒\s*/, "")).join(", ") : t; };
+  const answers = []; const seen = new Map();
+  for (const p of pairs) {
+    const answer = tidy(p.lines.join("\n").trim()); if (!answer) continue;
+    const question = p.m ? p.m.q.title : p.question;
+    const key = norm(question);
+    if (seen.has(key)) { seen.get(key).answer += "\n" + answer; continue; }
+    const a = p.m ? { question, answer, section: p.m.s.title } : { question, answer };
+    seen.set(key, a); answers.push(a);
+  }
+  const fullText = blocks.map((b) => (b.kind === "row" ? b.cells.join(" | ") : b.text)).join("\n");
+  const questions = answers.length;
+  if (!answers.length && fullText.trim()) answers.push({ question: "Onboarding document (full text)", answer: fullText.trim() });
+  else if (intro.join("").trim()) answers.unshift({ question: "Onboarding document (text before the first question)", answer: intro.join("\n").trim() });
+  const nameA = answers.find((a) => /full name|^your name|^name$/i.test(a.question));
+  return { label: nameA?.answer.split("\n")[0].trim() || file.name.replace(/\.docx$/i, ""), answers, questions, matched: answers.filter((a) => a.section).length };
+}
+
 function intakeToMarkdown(answers, extraNotes) {
   const groups = new Map();
   for (const a of (answers || []).filter((x) => !isInternalAnswer(x))) {
@@ -806,7 +957,7 @@ function collectAnswers(form, previous = []) {
 async function viewNew() {
   h(`
     <h1>New client</h1>
-    <div class="tabs"><button data-tab="csv" class="active">Import Google Form response (CSV)</button><button data-tab="form">Fill the questionnaire here</button></div>
+    <div class="tabs"><button data-tab="csv" class="active">Import Google Form response (CSV)</button><button data-tab="docx">Upload Word document (.docx)</button><button data-tab="form">Fill the questionnaire here</button></div>
     <form id="newForm" novalidate>
       <div class="panel" style="margin-bottom:16px">
         <label class="q">Client name <span class="req">*</span></label><input type="text" name="clientName">
@@ -818,6 +969,13 @@ async function viewNew() {
           <div class="row" style="margin-top:8px"><button type="button" id="parseCsv">Read CSV</button><select id="csvRow" style="width:auto;display:none"></select></div>
           <div id="csvInfo" class="muted small"></div>
         </div>
+        <div id="docxPane" style="display:none">
+          <label class="q">Filled-in onboarding form (Word)</label>
+          <div class="help">For clients who filled the form in a Word document. Any layout works: question then answer, a two-column table, or "Question? Answer" on one line. Answers to our questions are matched to them; other questions are kept as written. From Google Docs: File → Download → Microsoft Word (.docx).</div>
+          <input type="file" id="docxFile" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document">
+          <div id="docxInfo" class="muted small" style="margin-top:8px"></div>
+          <details id="docxPreviewBox" style="display:none"><summary>Check what was read</summary><div id="docxPreview" class="small"></div></details>
+        </div>
         <div id="formPane" style="display:none">${questionnaireForm([])}</div>
         <label class="q">Extra notes (optional)</label>
         <div class="help">Onboarding call notes or transcript, sales call notes, DMs, testimonials, anything else. All of it is used.</div>
@@ -825,14 +983,31 @@ async function viewNew() {
       </div>
       <button class="primary" type="submit">Create client</button>
     </form>`);
-  let mode = "csv"; let responses = [];
+  let mode = "csv"; let responses = []; let docResponse = null;
   const form = $("newForm");
   document.querySelectorAll("[data-tab]").forEach((b) => b.onclick = (e) => {
     e.preventDefault(); mode = b.dataset.tab;
     document.querySelectorAll("[data-tab]").forEach((x) => x.classList.toggle("active", x === b));
     $("csvPane").style.display = mode === "csv" ? "" : "none";
     $("formPane").style.display = mode === "form" ? "" : "none";
+    $("docxPane").style.display = mode === "docx" ? "" : "none";
   });
+  $("docxFile").onchange = async (e) => {
+    const f = e.target.files[0]; docResponse = null; $("docxPreviewBox").style.display = "none";
+    if (!f) return;
+    $("docxInfo").textContent = "Reading…";
+    try {
+      const r = await docxToResponse(f);
+      docResponse = r;
+      const other = r.questions - r.matched;
+      $("docxInfo").textContent = !r.questions
+        ? "No question/answer layout found, so the whole document will be used as the client's answers."
+        : `${r.questions} answers found: ${r.matched} matched to our questionnaire${other ? `, ${other} other question${other > 1 ? "s" : ""} kept as written` : ""}${r.answers.length > r.questions ? ". Text before the first question is kept too" : ""}.`;
+      $("docxPreview").innerHTML = r.answers.map((a) => `<p style="margin:10px 0 0"><b>${esc(a.question)}</b>${a.section || a.question.startsWith("Onboarding document") ? "" : ' <span class="badge">not in our form</span>'}<br>${esc(a.answer.length > 400 ? a.answer.slice(0, 400) + "…" : a.answer).replace(/\n/g, "<br>")}</p>`).join("");
+      $("docxPreviewBox").style.display = "";
+      if (!form.clientName.value.trim()) form.clientName.value = r.label;
+    } catch (err) { $("docxInfo").textContent = err.message || String(err); }
+  };
   const info = () => {
     const r = responses[$("csvRow").value];
     $("csvInfo").textContent = r ? `${r.answers.length} answers found for ${r.label}.` : "";
@@ -859,6 +1034,9 @@ async function viewNew() {
       const r = responses[$("csvRow").value];
       if (!r) return alert("Read the CSV and pick a response first, or switch to “Fill the questionnaire here”.");
       answers = r.answers;
+    } else if (mode === "docx") {
+      if (!docResponse) return alert("Choose the client's Word document (.docx) first.");
+      answers = docResponse.answers;
     } else answers = collectAnswers(form);
     const now = nowIso();
     const p = { id: uid(), name, createdAt: now, updatedAt: now, answers, extraNotes: form.extraNotes.value, steps: {} };

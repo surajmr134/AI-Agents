@@ -23,7 +23,7 @@ A web app that turns a client's onboarding answers into the agency's complete ma
 ## How it works
 
 1. The client fills the Google Form (see **Onboarding questionnaire** below).
-2. In the app: **New client** → upload the form's response CSV and pick their row (or type the answers in). Paste call notes, transcripts, DMs and testimonials into **Extra notes**.
+2. In the app: **New client** → upload the form's response CSV and pick their row, upload a filled-in Word document (.docx; single-file tool), or type the answers in. Paste call notes, transcripts, DMs and testimonials into **Extra notes**.
 3. Generate the steps in order. Each step receives the intake **plus the output of every earlier step**, so the avatar is built for the chosen niche, the offer delivers the positioning, the ads use the avatar's 11 pm thoughts, and so on.
 4. After each step, write **Your decisions** (e.g. "Go with niche #2, client confirmed passion 9"). Decisions override the draft and are passed to every later step. You can also **Regenerate with feedback**, edit the text directly, restore previous versions, and mark steps approved.
 5. **Run this + all remaining** generates everything back to back, accepting each recommendation as-is. Useful for a first full draft; then refine step by step.
