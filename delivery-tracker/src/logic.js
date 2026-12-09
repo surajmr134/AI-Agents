@@ -2,7 +2,7 @@
 // Plain JavaScript only (no DOM, no browser APIs), so it runs in both places.
 
 var SCHEMA = {
-  clients: ["id", "name", "business", "email", "phone", "aliases", "plan", "manager", "startDate", "firstLeadDate", "endDate", "contractValue", "adAccountId", "status", "notes", "createdAt"],
+  clients: ["id", "name", "business", "email", "phone", "aliases", "plan", "manager", "startDate", "firstLeadDate", "endDate", "contractValue", "adAccountId", "metaFundsLeft", "metaFundsAt", "status", "notes", "createdAt"],
   milestones: ["id", "clientId", "order", "stage", "owner", "assignee", "dueDate", "doneDate", "delayBy", "delayReason", "notes"],
   calls: ["id", "clientId", "date", "status", "attendees", "discussed", "notes"],
   actions: ["id", "clientId", "callId", "text", "owner", "dueDate", "done"],
@@ -233,6 +233,14 @@ function attendanceStats(db, c, type, from, to) {
 // ---------- budgets ----------
 function budgetInfo(db, cid, today) {
   var tops = byClient(db, "budgets", cid);
+  var c = (db.clients || []).filter(function (x) { return x.id === cid; })[0] || {};
+  // Funds left as read from the Meta ad account itself (balance / spend cap), written by the Meta sync.
+  if (!blank(c.metaFundsLeft) && c.metaFundsAt && daysBetween(normDate(c.metaFundsAt), today) <= 3) {
+    var l7 = 0, ld = null;
+    byClient(db, "meta", cid).forEach(function (r) { var d = normDate(r.date), age = daysBetween(d, today); if (age >= 0 && age < 7) l7 += num(r.spend); if (!ld || d > ld) ld = d; });
+    var a = l7 / 7, rem = num(c.metaFundsLeft);
+    return { total: null, spent: null, remaining: rem, avgDaily: a, daysLeft: a > 0 ? Math.max(0, rem / a) : null, from: null, lastData: ld || normDate(c.metaFundsAt), source: "meta" };
+  }
   if (!tops.length) return null;
   var total = 0, from = null;
   tops.forEach(function (t) { total += num(t.amount); var d = normDate(t.date); if (!from || d < from) from = d; });

@@ -208,7 +208,7 @@ table.t td:first-child { min-width: 130px; }
 // Plain JavaScript only (no DOM, no browser APIs), so it runs in both places.
 
 var SCHEMA = {
-  clients: ["id", "name", "business", "email", "phone", "aliases", "plan", "manager", "startDate", "firstLeadDate", "endDate", "contractValue", "adAccountId", "status", "notes", "createdAt"],
+  clients: ["id", "name", "business", "email", "phone", "aliases", "plan", "manager", "startDate", "firstLeadDate", "endDate", "contractValue", "adAccountId", "metaFundsLeft", "metaFundsAt", "status", "notes", "createdAt"],
   milestones: ["id", "clientId", "order", "stage", "owner", "assignee", "dueDate", "doneDate", "delayBy", "delayReason", "notes"],
   calls: ["id", "clientId", "date", "status", "attendees", "discussed", "notes"],
   actions: ["id", "clientId", "callId", "text", "owner", "dueDate", "done"],
@@ -439,6 +439,14 @@ function attendanceStats(db, c, type, from, to) {
 // ---------- budgets ----------
 function budgetInfo(db, cid, today) {
   var tops = byClient(db, "budgets", cid);
+  var c = (db.clients || []).filter(function (x) { return x.id === cid; })[0] || {};
+  // Funds left as read from the Meta ad account itself (balance / spend cap), written by the Meta sync.
+  if (!blank(c.metaFundsLeft) && c.metaFundsAt && daysBetween(normDate(c.metaFundsAt), today) <= 3) {
+    var l7 = 0, ld = null;
+    byClient(db, "meta", cid).forEach(function (r) { var d = normDate(r.date), age = daysBetween(d, today); if (age >= 0 && age < 7) l7 += num(r.spend); if (!ld || d > ld) ld = d; });
+    var a = l7 / 7, rem = num(c.metaFundsLeft);
+    return { total: null, spent: null, remaining: rem, avgDaily: a, daysLeft: a > 0 ? Math.max(0, rem / a) : null, from: null, lastData: ld || normDate(c.metaFundsAt), source: "meta" };
+  }
   if (!tops.length) return null;
   var total = 0, from = null;
   tops.forEach(function (t) { total += num(t.amount); var d = normDate(t.date); if (!from || d < from) from = d; });
@@ -1242,6 +1250,7 @@ async function syncMetaNow() { toast("Pulling the last 30 days from Meta…"); t
 function clientBudget(c) {
   const b = budgetInfo(DB, c.id, TODAY);
   const tops = byClient(DB, "budgets", c.id).sort((a, x) => (normDate(a.date) < normDate(x.date) ? 1 : -1));
+  if (b && b.source === "meta") return `<div class="tiles">${tile("Funds left in the ad account", fmtMoney(b.remaining), "read from Meta on " + fmtDate(c.metaFundsAt), b.daysLeft !== null && b.daysLeft <= S.budgetDaysWarn ? "alert" : "")}${tile("Days left", b.daysLeft === null ? "–" : "~" + Math.floor(b.daysLeft), "at last 7 days' spend")}${tile("Avg daily spend", fmtMoney(b.avgDaily), "last 7 days")}</div><p class="muted small">Read automatically from the Meta ad account (prepaid balance or spend limit) by the daily Meta sync. When it covers ${S.budgetDaysWarn} days or less, the client gets a reminder.</p>`;
   return `<p class="muted">Log each amount the client adds to (or allocates for) their Meta ad account. Remaining budget = all top-ups minus Meta spend since the first top-up. When it drops to ${S.budgetDaysWarn} days of spend or less, the client gets an automatic reminder.</p>
   <div class="tiles">${b ? tile("Remaining", fmtMoney(b.remaining), "", b.daysLeft !== null && b.daysLeft <= S.budgetDaysWarn ? "alert" : "") + tile("Days left", b.daysLeft === null ? "–" : "~" + Math.floor(b.daysLeft), "at last 7 days' spend") + tile("Avg daily spend", fmtMoney(b.avgDaily), "last 7 days") + tile("Total added", fmtMoney(b.total), "since " + fmtDate(b.from)) + tile("Spent since", fmtMoney(b.spent), b.lastData ? "Meta data up to " + fmtDate(b.lastData) : "no Meta data yet") : tile("Remaining", "–", "no top-ups logged")}</div>
   <div class="section"><h2>Top-ups</h2><button class="primary sm" onclick="editBudget('${h(c.id)}')">+ Add top-up</button></div>
