@@ -42,7 +42,7 @@ The diagnosis step classifies the client from the substance of their answers (no
 
 - Readable version (sections, exact question text, field types, required flags): [`docs/onboarding-questionnaire.md`](docs/onboarding-questionnaire.md)
 - **Build the Google Form automatically:** open [script.google.com](https://script.google.com) → New project → paste [`intake/create-google-form.gs`](intake/create-google-form.gs) → run `createFoundationForm` → approve. The log prints the edit link and the link to send clients.
-- In the form's **Responses** tab, link it to a Google Sheet. To start a client: File → Download → CSV, then import it in the app.
+- In the form's **Responses** tab, link it to a Google Sheet. To start a client: File → Download → CSV, then import it in the app. Or connect the form once with [`intake/form-sync.gs`](intake/form-sync.gs) (steps inside the file, and in the tool under Settings → Google Form sync): new responses then appear as clients automatically.
 - The questions live in [`intake/questionnaire.json`](intake/questionnaire.json). After editing it, run `npm run build:form` to regenerate the Markdown and the Apps Script. The in-app form uses the JSON directly. Old CSVs still import fine: answers are stored as question/answer pairs.
 
 ## Run it locally

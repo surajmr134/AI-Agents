@@ -61,7 +61,7 @@ function download(name, data, type) {
 
 // ============================================================ settings (localStorage)
 const SETTINGS_KEY = "fb.settings";
-const DEFAULT_SETTINGS = { apiKey: "", model: "claude-opus-5-5", effort: "high", research: true, fallbacks: true, practice: false };
+const DEFAULT_SETTINGS = { apiKey: "", model: "claude-opus-5-5", effort: "high", research: true, fallbacks: true, practice: false, formSyncUrl: "", formSyncKey: "" };
 function getSettings() {
   try { return { ...DEFAULT_SETTINGS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}") }; }
   catch { return { ...DEFAULT_SETTINGS }; }
@@ -842,6 +842,94 @@ function questionnaireAppsScript(q = QUESTIONNAIRE) {
   return gs;
 }
 
+// ============================================================ Google Form sync (responses flow in automatically)
+const FORM_SYNC_SCRIPT = JSON.parse(document.getElementById("data-form-sync").textContent);
+const SYNC_STATE_KEY = "fb.formSync";
+const syncState = () => { try { return { seen: {}, ...JSON.parse(localStorage.getItem(SYNC_STATE_KEY) || "{}") }; } catch { return { seen: {} }; } };
+const saveSyncState = (st) => { try { localStorage.setItem(SYNC_STATE_KEY, JSON.stringify(st)); } catch { /* private window */ } };
+const formSyncOn = () => { const s = settings(); return !!(s.formSyncUrl && s.formSyncKey); };
+const SECTION_OF = new Map(QUESTIONNAIRE.sections.flatMap((s) => s.questions.map((q) => [norm(q.title), s.title])));
+const withSections = (list) => list.map((a) => { const section = SECTION_OF.get(norm(a.question)); return section ? { question: a.question, answer: a.answer, section } : { question: a.question, answer: a.answer }; });
+const emailOf = (answers) => (answers || []).find((a) => /^email/i.test(a.question))?.answer?.trim().toLowerCase() || "";
+
+async function fetchFormResponses(url, key) {
+  if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) throw new Error("The Web app URL should start with https://script.google.com/macros/s/…");
+  let res;
+  // text/plain keeps this a "simple" request, which Google Apps Script web apps accept from any page.
+  try { res = await fetch(url, { method: "POST", headers: { "content-type": "text/plain;charset=utf-8" }, body: JSON.stringify({ key }), redirect: "follow" }); }
+  catch (e) { throw new Error("Could not reach the Google script. Check the Web app URL, and that the deployment's access is set to Anyone."); }
+  const text = await res.text();
+  let data; try { data = JSON.parse(text); } catch { throw new Error(/<html/i.test(text) ? "Google returned a sign-in or error page. Redeploy the script with Who has access: Anyone, and use the Web app URL ending in /exec." : "The Google script sent back something unexpected."); }
+  if (!data.ok) throw new Error(data.error || "The Google script refused the request.");
+  return data;
+}
+
+let syncing = null; let lastSync = null;
+/** Pulls form responses: new ones become clients, edited ones update that client's intake. */
+async function syncForm({ quiet = false } = {}) {
+  if (!formSyncOn()) return null;
+  if (syncing) return syncing;
+  syncing = (async () => {
+    const s = settings();
+    try {
+      const data = await fetchFormResponses(s.formSyncUrl, s.formSyncKey);
+      const st = syncState();
+      const all = await Store.all();
+      const byResp = new Map(all.filter((p) => p.formResponseId).map((p) => [p.formResponseId, p]));
+      const byEmail = new Map(all.filter((p) => !p.formResponseId && emailOf(p.answers)).map((p) => [emailOf(p.answers), p]));
+      const added = [], updated = [];
+      for (const r of data.responses || []) {
+        if (!r?.id) continue;
+        const answers = withSections(r.answers || []);
+        const existing = byResp.get(r.id);
+        if (existing) {
+          if (existing.formSubmittedAt !== r.submittedAt && !(job && job.projectId === existing.id)) {
+            await updateProject(existing.id, (p) => { p.answers = answers; p.formSubmittedAt = r.submittedAt; p.intakeChangedAt = nowIso(); });
+            updated.push(existing.name);
+          }
+        } else if (st.seen[r.id]) {
+          continue; // imported before and deleted here: don't bring it back
+        } else {
+          const twin = byEmail.get(emailOf(answers) || (r.email || "").toLowerCase());
+          if (twin) { // added earlier by CSV: link it instead of making a duplicate
+            await updateProject(twin.id, (p) => { p.formResponseId = r.id; p.formSubmittedAt = r.submittedAt; });
+            byEmail.delete(emailOf(twin.answers));
+          } else {
+            const now = nowIso();
+            const name = answers.find((a) => /full name/i.test(a.question))?.answer.trim() || r.email || `Form response ${String(r.submittedAt).slice(0, 10)}`;
+            await Store.put({ id: uid(), name, createdAt: now, updatedAt: now, answers, extraNotes: "", steps: {}, formResponseId: r.id, formSubmittedAt: r.submittedAt, fromForm: true });
+            added.push(name);
+          }
+        }
+        st.seen[r.id] = r.submittedAt;
+      }
+      saveSyncState(st);
+      lastSync = { at: nowIso(), ok: true, total: (data.responses || []).length, added, updated };
+    } catch (e) {
+      lastSync = { at: nowIso(), ok: false, error: e.message || String(e) };
+      if (!quiet) throw e;
+    } finally { syncing = null; }
+    return lastSync;
+  })();
+  return syncing;
+}
+function syncSummary() {
+  if (!formSyncOn()) return `<span class="muted">Google Form sync is off. <a href="#/settings">Connect your form</a> so new responses appear here automatically.</span>`;
+  if (!lastSync) return `<span class="muted">Google Form: checking for new responses…</span>`;
+  if (!lastSync.ok) return `<span style="color:var(--err)">Google Form sync failed: ${esc(lastSync.error)}</span> <a href="#/settings">Settings</a>`;
+  const bits = [];
+  if (lastSync.added.length) bits.push(`<b>${lastSync.added.length} new client${lastSync.added.length > 1 ? "s" : ""}</b> (${lastSync.added.map(esc).join(", ")})`);
+  if (lastSync.updated.length) bits.push(`${lastSync.updated.length} updated answer${lastSync.updated.length > 1 ? "s" : ""} (${lastSync.updated.map(esc).join(", ")})`);
+  return `Google Form: last checked ${new Date(lastSync.at).toLocaleTimeString()} · ${lastSync.total} response${lastSync.total === 1 ? "" : "s"} in the form${bits.length ? " · " + bits.join(" · ") : " · nothing new"}`;
+}
+async function autoSync() {
+  if (!formSyncOn()) return;
+  const r = await syncForm({ quiet: true });
+  if (r && /^#?\/?$/.test(location.hash) && !job) route(); // refresh the client list
+  else if (r?.added?.length || r?.updated?.length) { const el = document.getElementById("syncStatus"); if (el) el.innerHTML = syncSummary(); }
+}
+setInterval(autoSync, 5 * 60 * 1000);
+
 // ============================================================ router
 const h = (html) => { $app.innerHTML = html; };
 let viewCleanup = null;
@@ -874,16 +962,23 @@ async function viewHome() {
     <div class="row"><h1>Clients</h1><span class="spacer"></span>
       <button id="importBackup">Restore from backup</button>
       ${list.length ? `<button id="backupAll">Back up all clients</button>` : ""}
+      ${formSyncOn() ? `<button id="syncNow">Check Google Form now</button>` : ""}
       <a class="btn primary" href="#/new">+ New client</a></div>
+    <p class="small" id="syncStatus" style="margin:0 0 12px">${syncSummary()}</p>
     <div class="panel" style="padding:0">
       ${list.length ? `<ul class="list">${list.map((p) => `
-        <li><a href="#/p/${p.id}">${esc(p.name)}</a><span class="muted small">Updated ${fmtDate(p.updatedAt)}</span></li>`).join("")}</ul>`
+        <li><a href="#/p/${p.id}">${esc(p.name)}</a>${p.fromForm && !Object.values(p.steps || {}).some((x) => x?.output) ? ' <span class="badge done">new from form</span>' : ""}${p.intakeChangedAt && Object.values(p.steps || {}).some((x) => x?.output && x.updatedAt < p.intakeChangedAt) ? ' <span class="badge running" title="The client edited their form answers after steps were generated">answers changed</span>' : ""}<span class="muted small">Updated ${fmtDate(p.updatedAt)}</span></li>`).join("")}</ul>`
       : `<p style="padding:20px" class="muted">No clients yet. Create one from a Google Form response, or fill in the questionnaire.</p>`}
     </div>
     <p class="muted small">Clients are saved in this browser only. Use "Back up all clients" regularly, and "Restore from backup" to move them to another computer or browser.</p>
     <input type="file" id="backupFile" accept=".json,application/json" style="display:none">`);
   if ($("backupAll")) $("backupAll").onclick = () => download(`foundation-builder-backup-${nowIso().slice(0, 10)}.json`, JSON.stringify({ app: "foundation-builder", version: 1, projects: list }, null, 2), "application/json");
   $("importBackup").onclick = () => $("backupFile").click();
+  if ($("syncNow")) $("syncNow").onclick = async () => {
+    $("syncNow").disabled = true; $("syncNow").textContent = "Checking…";
+    try { await syncForm(); } catch { /* shown in the status line */ }
+    route();
+  };
   $("backupFile").onchange = async (e) => {
     const f = e.target.files[0]; if (!f) return;
     try {
@@ -1381,8 +1476,40 @@ function viewSettings() {
       </div>
       <div class="row" style="margin-top:16px"><button class="primary" id="saveSettings">Save</button><button id="testKey">Test API key</button><span id="settingsMsg" class="small"></span></div>
     </div>
+    <h2 id="form-sync">Google Form sync</h2>
+    <div class="panel">
+      <p style="margin-top:0">Connect your onboarding Google Form so every new response appears under Clients automatically, with no CSV downloads. If a client edits their response, their answers update here too. The tool checks when it opens and every 5 minutes while it's open.</p>
+      <ol class="small">
+        <li><button type="button" id="dlSync">Download the sync script</button> (it's already set to your form).</li>
+        <li>Open <a href="https://script.google.com" target="_blank" rel="noopener">script.google.com</a> signed in to the account that owns the form → New project → delete the sample code → paste the file.</li>
+        <li>Choose <code>setup</code> in the toolbar → Run → approve. The execution log shows your <b>sync key</b>.</li>
+        <li>Deploy → New deployment → gear icon → Web app. Execute as: <b>Me</b>. Who has access: <b>Anyone</b>. Deploy, then copy the <b>Web app URL</b>.</li>
+        <li>Paste both below and click Save sync.</li>
+      </ol>
+      <div class="kv">
+        <label for="syncUrl"><b>Web app URL</b></label>
+        <input type="text" id="syncUrl" value="${esc(s.formSyncUrl)}" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off">
+        <label for="syncKey"><b>Sync key</b></label>
+        <input type="password" id="syncKey" value="${esc(s.formSyncKey)}" autocomplete="off">
+      </div>
+      <div class="row" style="margin-top:16px"><button class="primary" id="saveSync">Save sync</button>${s.formSyncUrl ? `<button id="stopSync">Turn off</button>` : ""}<span id="syncMsg" class="small"></span></div>
+      <p class="muted small">Only someone with both the URL and the key can read the responses. Keep them private. To cut access, archive the deployment in Apps Script.</p>
+    </div>
     <p class="muted small" style="margin-top:16px">Each step is one request to Claude. Token use is shown under every step. A full foundation typically costs a few US dollars, more with higher effort and more research.</p>`);
-  const read = () => ({ apiKey: $("apiKey").value.trim(), model: $("modelSel").value, effort: $("effortSel").value, research: $("research").checked, practice: $("practice").checked && !$("apiKey").value.trim(), fallbacks: true });
+  $("dlSync").onclick = () => download("form-sync.gs", FORM_SYNC_SCRIPT, "text/plain");
+  $("saveSync").onclick = async () => {
+    const url = $("syncUrl").value.trim(), key = $("syncKey").value.trim();
+    if (!url || !key) { $("syncMsg").textContent = "Paste both the Web app URL and the sync key."; return; }
+    $("syncMsg").textContent = "Connecting…";
+    try {
+      const data = await fetchFormResponses(url, key);
+      saveSettings({ formSyncUrl: url, formSyncKey: key });
+      const r = await syncForm();
+      $("syncMsg").innerHTML = `<span class="ok">Connected to "${esc(data.form)}": ${data.count} response${data.count === 1 ? "" : "s"}. ${r.added.length} new client${r.added.length === 1 ? "" : "s"} added${r.updated.length ? `, ${r.updated.length} updated` : ""}.</span> <a href="#/">See clients</a>`;
+    } catch (e) { $("syncMsg").innerHTML = `<span style="color:var(--err)">${esc(e.message)}</span>`; }
+  };
+  if ($("stopSync")) $("stopSync").onclick = () => { saveSettings({ formSyncUrl: "", formSyncKey: "" }); lastSync = null; viewSettings(); $("syncMsg").textContent = "Sync turned off. Clients already imported stay."; };
+  const read = () => ({ apiKey: $("apiKey").value.trim(), model: $("modelSel").value, effort: $("effortSel").value, research: $("research").checked, practice: $("practice").checked && !$("apiKey").value.trim(), fallbacks: true, formSyncUrl: settings().formSyncUrl, formSyncKey: settings().formSyncKey });
   // Practice mode only makes sense without a key: typing a key switches it off.
   $("apiKey").oninput = () => { if ($("apiKey").value.trim()) $("practice").checked = false; };
   $("practice").onchange = () => { if ($("practice").checked && $("apiKey").value.trim()) { $("practice").checked = false; $("settingsMsg").innerHTML = "Practice mode is only for trying the tool without a key. Clear the key first if you really want it."; } };
@@ -1417,3 +1544,4 @@ function viewSettings() {
 
 // ============================================================ start
 route();
+autoSync();
