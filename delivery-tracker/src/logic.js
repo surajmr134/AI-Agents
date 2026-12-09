@@ -1,0 +1,358 @@
+// Shared logic: used by the web page AND copied into the Google Apps Script backend by build.mjs.
+// Plain JavaScript only (no DOM, no browser APIs), so it runs in both places.
+
+var SCHEMA = {
+  clients: ["id", "name", "business", "email", "phone", "aliases", "plan", "manager", "startDate", "firstLeadDate", "endDate", "contractValue", "adAccountId", "status", "notes", "createdAt"],
+  milestones: ["id", "clientId", "order", "stage", "owner", "assignee", "dueDate", "doneDate", "delayBy", "delayReason", "notes"],
+  calls: ["id", "clientId", "date", "status", "attendees", "discussed", "notes"],
+  actions: ["id", "clientId", "callId", "text", "owner", "dueDate", "done"],
+  payments: ["id", "clientId", "kind", "description", "amount", "dueDate", "paidAmount", "paidDate", "method", "notes"],
+  performance: ["id", "clientId", "weekStart", "adSpend", "leads", "sales", "revenue", "cash", "source", "notes"],
+  meta: ["id", "clientId", "date", "spend", "impressions", "reach", "clicks", "leads", "purchases", "purchaseValue"],
+  budgets: ["id", "clientId", "date", "amount", "note"],
+  sessions: ["id", "type", "date", "title", "source", "meetingId", "participants", "unmatched"],
+  attendance: ["id", "sessionId", "clientId", "date", "type", "minutes", "joinedAs"],
+  reminders: ["id", "sentAt", "type", "clientId", "refId", "to", "subject", "status"],
+  settings: ["id", "json"],
+};
+
+var DEFAULT_SETTINGS = {
+  agencyName: "HT Syndicate",
+  ownerEmail: "",
+  timezone: "Asia/Kolkata",
+  currency: "₹",
+  renewalDays: 15,
+  stuckGraceDays: 2,
+  budgetDaysWarn: 3,
+  repeatDays: 2,
+  newClientDays: 30,
+  metaApiVersion: "v26.0",
+  // termDays: length of the plan. startsAt "first_lead" = the term starts on the client's first lead (VIP); "start" = on the start date.
+  plans: [
+    { name: "HTSyndicate VIP", price: 149999, termDays: 90, startsAt: "first_lead" },
+    { name: "Platinum", price: 0, termDays: 90, startsAt: "start" },
+    { name: "Sales Circle", price: 89999, termDays: 90, startsAt: "start" },
+  ],
+  stages: [
+    { name: "Onboarding form", days: 3, owner: "client" },
+    { name: "Kickoff call", days: 2, owner: "us" },
+    { name: "Foundation (niche, offer, avatar)", days: 7, owner: "us" },
+    { name: "Foundation approval", days: 3, owner: "client" },
+    { name: "Ad scripts", days: 4, owner: "us" },
+    { name: "Ad shoot (client records)", days: 5, owner: "client" },
+    { name: "Landing page & VSL", days: 7, owner: "us" },
+    { name: "Funnel build & tech setup", days: 5, owner: "us" },
+    { name: "Ads live", days: 3, owner: "us" },
+    { name: "Optimisation (ongoing)", days: 0, owner: "us" },
+  ],
+  team: [{ name: "Suraj", email: "" }],
+  // Group sessions whose attendance is tracked. zoomMeetingId: the recurring Zoom meeting; every past instance is pulled daily.
+  sessionTypes: [
+    { key: "live", label: "Live calls (Wed & Fri)", zoomMeetingId: "" },
+    { key: "mock", label: "Mock call rooms (daily)", zoomMeetingId: "" },
+  ],
+  templates: {
+    stuck_client: {
+      subject: "Quick nudge: {{stage}} is waiting on you",
+      body: "Hi {{client}},\n\nWe're ready to move your project forward, but the \"{{stage}}\" step has been waiting on your side for {{days}} days (it was due on {{dueDate}}).\n\nCould you finish it today so we can keep your launch on schedule? Just reply here if you're stuck on anything.\n\nTeam {{agency}}",
+    },
+    stuck_team: {
+      subject: "[Stuck] {{client}}: {{stage}} is {{days}} days overdue",
+      body: "Hi {{assignee}},\n\n{{client}} has been stuck at \"{{stage}}\" for {{days}} days past the due date ({{dueDate}}). This step is ours to deliver.\n\nPlease finish it or update the tracker with the reason for the delay.\n\n{{agency}} Delivery Tracker",
+    },
+    renewal_due: {
+      subject: "Your {{plan}} plan ends on {{endDate}}",
+      body: "Hi {{client}},\n\nYour {{plan}} plan with {{agency}} ends on {{endDate}} ({{days}} days from today).\n\nTo keep your ads, funnel and weekly reviews running without a break, let's lock in your renewal now. If you're ready to scale, this is also the right time to move up to a bigger plan.\n\nReply to this email or book a quick call with {{manager}} and we'll sort it out.\n\nTeam {{agency}}",
+    },
+    term_ended: {
+      subject: "Your {{plan}} plan has ended",
+      body: "Hi {{client}},\n\nYour {{plan}} plan with {{agency}} ended on {{endDate}}.\n\nWe'd love to keep growing your results together. Reply to this email to renew or upgrade, and we'll restart everything right away.\n\nTeam {{agency}}",
+    },
+    budget_low: {
+      subject: "Action needed: your Meta ad budget runs out in about {{daysLeft}} days",
+      body: "Hi {{client}},\n\nYour Meta ad budget has about {{remaining}} left, which at your current spend lasts roughly {{daysLeft}} more days.\n\nPlease add funds today so your ads don't stop and your leads keep coming in.\n\nTeam {{agency}}",
+    },
+    payment_overdue: {
+      subject: "[Payment overdue] {{client}}: {{amount}} was due on {{dueDate}}",
+      body: "{{client}} has {{amount}} outstanding for \"{{description}}\", due on {{dueDate}} ({{days}} days ago).\n\nPlease follow up.\n\n{{agency}} Delivery Tracker",
+    },
+  },
+};
+
+// ---------- dates (ISO yyyy-mm-dd strings, no time zones) ----------
+function d2n(s) { var p = String(s).slice(0, 10).split("-"); return Math.round(Date.UTC(+p[0], +p[1] - 1, +p[2]) / 864e5); }
+function n2d(n) { return new Date(n * 864e5).toISOString().slice(0, 10); }
+function addDays(s, k) { return n2d(d2n(s) + k); }
+function daysBetween(a, b) { return d2n(b) - d2n(a); }
+function addMonths(s, k) {
+  var p = String(s).slice(0, 10).split("-");
+  var d = new Date(Date.UTC(+p[0], +p[1] - 1 + k, +p[2]));
+  return d.toISOString().slice(0, 10);
+}
+function termEnd(start, days) { return addDays(start, (num(days) || 90) - 1); }
+function planOf(S, name) { return (S.plans || []).filter(function (p) { return p.name === name; })[0] || { name: name, price: 0, termDays: 90, startsAt: "start" }; }
+// When the current term starts: the first-lead date for plans counted from the first lead, else the start date. "" = not started yet.
+function termStart(c, S) { var p = planOf(S, c.plan); return p.startsAt === "first_lead" ? normDate(c.firstLeadDate) : normDate(c.startDate); }
+function autoEnd(c, S) { var s = termStart(c, S); return s ? termEnd(s, planOf(S, c.plan).termDays) : ""; }
+function weekStart(s) { var n = d2n(s); var dow = (new Date(n * 864e5).getUTCDay() + 6) % 7; return n2d(n - dow); }
+function isDate(s) { return /^\d{4}-\d{2}-\d{2}/.test(String(s || "")); }
+function normDate(v) {
+  if (!v) return "";
+  if (Object.prototype.toString.call(v) === "[object Date]") {
+    if (isNaN(v)) return "";
+    return new Date(v.getTime() - v.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+  }
+  var s = String(v);
+  return isDate(s) ? s.slice(0, 10) : s;
+}
+
+function periodKey(s, g) { return g === "week" ? weekStart(s) : g === "month" ? String(s).slice(0, 7) : String(s).slice(0, 4); }
+function shiftPeriod(k, g, by) {
+  if (g === "week") return addDays(k, 7 * by);
+  if (g === "month") { var p = k.split("-"); var m = +p[0] * 12 + (+p[1] - 1) + by; return Math.floor(m / 12) + "-" + ("0" + ((m % 12) + 1)).slice(-2); }
+  return String(+k + by);
+}
+function periodLabel(k, g) {
+  var M = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  if (g === "week") { var p = k.split("-"); return "Wk of " + (+p[2]) + " " + M[+p[1] - 1] + (" '" + p[0].slice(2)); }
+  if (g === "month") { var q = k.split("-"); return M[+q[1] - 1] + " " + q[0]; }
+  return k;
+}
+function periodRange(k, g) {
+  if (g === "week") return [k, addDays(k, 6)];
+  if (g === "month") return [k + "-01", addDays(shiftPeriod(k, "month", 1) + "-01", -1)];
+  return [k + "-01-01", k + "-12-31"];
+}
+function inPeriod(date, k, g) { return !!date && periodKey(normDate(date), g) === k; }
+
+function num(v) { var x = parseFloat(v); return isFinite(x) ? x : 0; }
+function blank(v) { return v === "" || v === null || v === undefined; }
+function truthy(v) { return v === true || v === "TRUE" || v === "true" || v === 1 || v === "1"; }
+
+// ---------- settings ----------
+function mergeSettings(saved) {
+  var s = JSON.parse(JSON.stringify(DEFAULT_SETTINGS));
+  if (!saved) return s;
+  for (var k in saved) {
+    if (k === "templates") { for (var t in saved.templates) s.templates[t] = saved.templates[t]; }
+    else s[k] = saved[k];
+  }
+  return s;
+}
+function settingsFrom(db) {
+  var row = (db.settings || []).filter(function (r) { return r.id === "main"; })[0];
+  var saved = null;
+  try { saved = row && row.json ? JSON.parse(row.json) : null; } catch (e) { saved = null; }
+  return mergeSettings(saved);
+}
+
+// ---------- clients ----------
+function byClient(db, table, cid) { return (db[table] || []).filter(function (r) { return r.clientId === cid; }); }
+function lifecycle(c, today, S) {
+  if (c.status === "churned") return "Churned";
+  if (c.status === "paused") return "Paused";
+  if (c.startDate && daysBetween(today, c.startDate) > 0) return "Starting soon";
+  if (c.endDate) {
+    var left = daysBetween(today, c.endDate);
+    if (left < 0) return "Term ended";
+    if (left <= num(S.renewalDays)) return "Renewal due";
+  }
+  if (c.startDate && daysBetween(c.startDate, today) < num(S.newClientDays)) return "New";
+  return "Active";
+}
+function isLive(c, today, S) { var l = lifecycle(c, today, S); return l !== "Churned" && l !== "Term ended"; }
+
+// ---------- milestones ----------
+function clientMilestones(db, cid) {
+  return byClient(db, "milestones", cid).sort(function (a, b) { return num(a.order) - num(b.order); });
+}
+function currentMilestone(ms) { for (var i = 0; i < ms.length; i++) if (!ms[i].doneDate) return ms[i]; return null; }
+function delayDays(m, today) {
+  if (!m.dueDate) return 0;
+  var end = m.doneDate ? normDate(m.doneDate) : today;
+  return Math.max(0, daysBetween(normDate(m.dueDate), end));
+}
+function milestoneStatus(m, today, current) {
+  var late = delayDays(m, today);
+  if (m.doneDate) return late > 0 ? { key: "late", text: "Done " + late + "d late" } : { key: "done", text: "Done on time" };
+  if (current && m.id === current.id) return late > 0 ? { key: "overdue", text: "Overdue " + late + "d" } : { key: "active", text: "In progress" };
+  return { key: "upcoming", text: "Upcoming" };
+}
+function stuckInfo(db, c, today, S) {
+  var cur = currentMilestone(clientMilestones(db, c.id));
+  if (!cur || !cur.dueDate) return null;
+  var d = daysBetween(normDate(cur.dueDate), today);
+  return d > num(S.stuckGraceDays) ? { milestone: cur, days: d } : null;
+}
+// Delay ownership: an open overdue step counts against whoever owns it; a finished late step counts against delayBy (or the owner if not set).
+function delayBreakdown(db, clients, today) {
+  var out = { us: { days: 0, count: 0 }, client: { days: 0, count: 0 } };
+  var ids = {}; clients.forEach(function (c) { ids[c.id] = 1; });
+  (db.milestones || []).forEach(function (m) {
+    if (!ids[m.clientId]) return;
+    var d = delayDays(m, today); if (!d) return;
+    var who = m.delayBy || m.owner || "us"; if (who !== "client") who = "us";
+    out[who].days += d; out[who].count += 1;
+  });
+  return out;
+}
+
+// ---------- attendance ----------
+function normName(s) { return String(s || "").toLowerCase().replace(/^sample:\s*/, "").replace(/\(.*?\)/g, "").replace(/[^a-z0-9@.\s]/g, " ").replace(/\s+/g, " ").trim(); }
+// Index of every way a client can show up in a participant list: email, full name, aliases.
+function clientMatcher(db) {
+  var idx = {};
+  (db.clients || []).forEach(function (c) {
+    var keys = [c.email, c.name].concat(String(c.aliases || "").split(","));
+    keys.forEach(function (k) { k = normName(k); if (k) idx[k] = c.id; });
+  });
+  return function (name, email) {
+    var e = normName(email), n = normName(name);
+    if (e && idx[e]) return idx[e];
+    if (n && idx[n]) return idx[n];
+    for (var k in idx) if (k.indexOf("@") < 0 && k.length > 4 && n && (n.indexOf(k) >= 0 || k.indexOf(n) >= 0) && n.length > 4) return idx[k];
+    return null;
+  };
+}
+// Who was expected at a group session: clients live on that date (started, not ended, not churned/paused).
+function expectedAt(c, date) {
+  if (c.status === "churned" || c.status === "paused") return false;
+  if (c.startDate && normDate(c.startDate) > date) return false;
+  if (c.endDate && normDate(c.endDate) < date) return false;
+  return true;
+}
+function attendanceStats(db, c, type, from, to) {
+  var ses = (db.sessions || []).filter(function (s) { var d = normDate(s.date); return s.type === type && (!from || d >= from) && (!to || d <= to) && expectedAt(c, d); });
+  var ids = {}; ses.forEach(function (s) { ids[s.id] = 1; });
+  var came = {}; (db.attendance || []).forEach(function (a) { if (a.clientId === c.id && ids[a.sessionId]) came[a.sessionId] = 1; });
+  var attended = Object.keys(came).length;
+  var lastSeen = null; ses.forEach(function (s) { if (came[s.id] && (!lastSeen || normDate(s.date) > lastSeen)) lastSeen = normDate(s.date); });
+  return { expected: ses.length, attended: attended, missed: ses.length - attended, pct: ses.length ? attended / ses.length : null, lastSeen: lastSeen, sessions: ses, came: came };
+}
+
+// ---------- budgets ----------
+function budgetInfo(db, cid, today) {
+  var tops = byClient(db, "budgets", cid);
+  if (!tops.length) return null;
+  var total = 0, from = null;
+  tops.forEach(function (t) { total += num(t.amount); var d = normDate(t.date); if (!from || d < from) from = d; });
+  var spent = 0, last7 = 0, lastDate = null;
+  byClient(db, "meta", cid).forEach(function (r) {
+    var d = normDate(r.date);
+    if (d >= from) spent += num(r.spend);
+    var age = daysBetween(d, today);
+    if (age >= 0 && age < 7) last7 += num(r.spend);
+    if (!lastDate || d > lastDate) lastDate = d;
+  });
+  var avg = last7 / 7;
+  var remaining = total - spent;
+  return { total: total, spent: spent, remaining: remaining, avgDaily: avg, daysLeft: avg > 0 ? Math.max(0, remaining / avg) : null, from: from, lastData: lastDate };
+}
+
+// ---------- payments ----------
+function paymentOutstanding(p) { return Math.max(0, num(p.amount) - num(p.paidAmount)); }
+function paymentState(p, today) {
+  var out = paymentOutstanding(p);
+  if (out <= 0) return "Paid";
+  if (num(p.paidAmount) > 0) return p.dueDate && normDate(p.dueDate) < today ? "Part paid, overdue" : "Part paid";
+  if (p.dueDate && normDate(p.dueDate) < today) return "Overdue";
+  return "Due";
+}
+
+// ---------- performance (client results) ----------
+// Weekly rows; ad spend falls back to Meta spend for that week when left blank.
+function effectivePerformance(db, cid) {
+  var rows = cid ? byClient(db, "performance", cid) : (db.performance || []);
+  var metaWeek = {};
+  (db.meta || []).forEach(function (r) {
+    if (cid && r.clientId !== cid) return;
+    var k = r.clientId + "|" + weekStart(normDate(r.date));
+    metaWeek[k] = (metaWeek[k] || 0) + num(r.spend);
+  });
+  return rows.map(function (r) {
+    var o = {}; for (var k in r) o[k] = r[k];
+    o.date = normDate(r.weekStart);
+    if (blank(r.adSpend)) o.adSpend = metaWeek[r.clientId + "|" + o.date] || 0;
+    return o;
+  });
+}
+
+// ---------- reminders ----------
+function fillTemplate(t, vars) { return String(t || "").replace(/\{\{(\w+)\}\}/g, function (_, k) { return vars[k] !== undefined ? vars[k] : ""; }); }
+function money(v, S) { return (S && S.currency || "₹") + Math.round(num(v)).toLocaleString("en-IN"); }
+function teamEmail(S, name) {
+  var t = (S.team || []).filter(function (m) { return m.name && name && m.name.toLowerCase() === String(name).toLowerCase(); })[0];
+  return t && t.email ? t.email : "";
+}
+function lastSent(db, type, clientId, refId) {
+  var last = null;
+  (db.reminders || []).forEach(function (r) {
+    if (r.type === type && r.clientId === clientId && String(r.refId || "") === String(refId || "") && r.status === "sent") {
+      var d = normDate(r.sentAt); if (!last || d > last) last = d;
+    }
+  });
+  return last;
+}
+
+// Everything that should go out today. Each item: {type, clientId, refId, to, cc, subject, body, reason, skip}
+function computeReminders(db, today, S) {
+  var out = [];
+  var repeat = num(S.repeatDays) || 2;
+  function due(type, cid, ref, once) {
+    var l = lastSent(db, type, cid, ref);
+    if (!l) return true;
+    return once ? false : daysBetween(l, today) >= repeat;
+  }
+  function push(type, c, ref, to, cc, vars, reason) {
+    var tpl = S.templates[type] || { subject: type, body: "" };
+    vars.agency = S.agencyName; vars.client = c.name; vars.plan = c.plan || ""; vars.manager = c.manager || S.agencyName;
+    out.push({
+      type: type, clientId: c.id, refId: ref || "", to: to || "", cc: cc || "",
+      subject: fillTemplate(tpl.subject, vars), body: fillTemplate(tpl.body, vars), reason: reason,
+      skip: to ? "" : "No email address",
+    });
+  }
+  (db.clients || []).forEach(function (c) {
+    if (c.status === "churned" || c.status === "paused") return;
+    var mgr = teamEmail(S, c.manager);
+    var internal = [mgr, S.ownerEmail].filter(Boolean).join(",");
+    // 1. stuck at a milestone
+    var st = stuckInfo(db, c, today, S);
+    if (st) {
+      var m = st.milestone;
+      var vars = { stage: m.stage, days: st.days, dueDate: normDate(m.dueDate), assignee: m.assignee || "team" };
+      if (m.owner === "client") {
+        if (due("stuck_client", c.id, m.id)) push("stuck_client", c, m.id, c.email, internal, vars, "Waiting on client for " + st.days + " days at " + m.stage);
+      } else {
+        var who = teamEmail(S, m.assignee) || mgr || S.ownerEmail;
+        if (due("stuck_team", c.id, m.id)) push("stuck_team", c, m.id, who, S.ownerEmail && S.ownerEmail !== who ? S.ownerEmail : "", vars, "Our step overdue " + st.days + " days at " + m.stage);
+      }
+    }
+    // 2. lifecycle: renewal due / term ended
+    if (c.endDate) {
+      var left = daysBetween(today, normDate(c.endDate));
+      var lv = { endDate: normDate(c.endDate), days: Math.abs(left) };
+      if (left >= 0 && left <= num(S.renewalDays) && due("renewal_due", c.id, normDate(c.endDate), true))
+        push("renewal_due", c, normDate(c.endDate), c.email, internal, lv, "Plan ends in " + left + " days");
+      if (left < 0 && left >= -30 && due("term_ended", c.id, normDate(c.endDate), true))
+        push("term_ended", c, normDate(c.endDate), c.email, internal, lv, "Plan ended " + (-left) + " days ago");
+    }
+    // 3. Meta budget running out
+    if (isLive(c, today, S)) {
+      var b = budgetInfo(db, c.id, today);
+      if (b && b.lastData && daysBetween(b.lastData, today) <= 7 && (b.remaining <= 0 || (b.daysLeft !== null && b.daysLeft <= num(S.budgetDaysWarn)))) {
+        if (due("budget_low", c.id, "")) push("budget_low", c, "", c.email, internal, { remaining: money(Math.max(0, b.remaining), S), daysLeft: b.daysLeft === null ? 0 : Math.floor(b.daysLeft) }, "Budget left " + money(b.remaining, S));
+      }
+    }
+    // 4. our invoices overdue (internal only)
+    byClient(db, "payments", c.id).forEach(function (p) {
+      var o = paymentOutstanding(p);
+      if (o > 0 && p.dueDate && normDate(p.dueDate) < today && due("payment_overdue", c.id, p.id)) {
+        push("payment_overdue", c, p.id, internal, "", { amount: money(o, S), dueDate: normDate(p.dueDate), description: p.description || p.kind || "payment", days: daysBetween(normDate(p.dueDate), today) }, "Invoice overdue");
+      }
+    });
+  });
+  return out;
+}
+
+if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom };

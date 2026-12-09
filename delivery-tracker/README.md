@@ -1,0 +1,64 @@
+# Delivery Tracker
+
+One tool for client delivery at HT Syndicate: milestones and delays, weekly review calls, attendance, client results, the Meta Command Centre, Meta budgets, payments, plan lifecycle and automatic reminders. Everything can be viewed across all clients together (macro) or for one client (micro), by week, month or year, with the change against the previous period and the same period last year.
+
+- **The page:** `index.html` (one self-contained file). Open it straight from GitHub Pages: `https://surajmr134.github.io/AI-Agents/delivery-tracker/`
+- **The database:** one Google Sheet, with the Apps Script in `apps-script/Code.gs`. The Sheet also runs the automatic jobs.
+
+Until the Sheet is connected, the page keeps data in your browser only. Use **Load sample data** in Settings to look around.
+
+## What's in it
+
+| Page | What it shows |
+|---|---|
+| Dashboard | Live / new / renewal-due / ended clients, stuck clients, low Meta budgets, overdue payments, our billing and cash, all clients' results and Meta numbers, where clients are in delivery, delays by us vs clients, review-call show rate, a "needs attention" list |
+| Clients | Every client with plan, status, current stage, plan end, Meta budget left, last review call, paid vs contract. Each client has its own tabs: overview, milestones, review calls, attendance, results, Meta ads, Meta budget, payments, reminders. **Renew / upgrade** extends the term and adds the payment |
+| Milestones | The step every live client is on, who it's waiting on (us or the client), days overdue, and which steps run late most often |
+| Meta Command Centre | Spend, impressions, reach, clicks, CTR, CPC, CPM, leads, CPL, purchases, cost per purchase, purchase value, ROAS, by week / month / year, for all clients or one, plus a client-by-client comparison and every client's budget runway |
+| Results | Client's ad spend, leads, CPL, sales, cost per sale, revenue, cash collected, ROAS, by week / month / year |
+| Review calls | Every weekly 1:1, what was discussed, action items, and whether it was held, missed by us, or a client no-show |
+| Attendance | Live calls (Wed & Fri), daily mock call rooms and 1:1s: attended / missed per client. Each client has a printable **Mirror report** with their attendance, action items done, and steps they delayed |
+| Payments | What clients owe HT Syndicate, billed vs collected by period and plan, outstanding and overdue |
+| Reminders | What goes out today and the log of everything sent |
+| Settings | Connection, plans, delivery steps, team, attendance sessions, reminder email wording, backup/restore |
+
+Plans: HTSyndicate VIP (90 days counted from the first lead on the client's calendar, ₹1,49,999), Platinum (not set yet), Sales Circle (90 days, ₹89,999 + GST). Edit them in Settings.
+
+## Set up the Google Sheet (10 minutes, once)
+
+1. Create a new Google Sheet, e.g. "HT Syndicate Delivery Tracker", from the Google account that should send the reminder emails.
+2. **Extensions → Apps Script.** Delete the sample code, paste the whole of [`apps-script/Code.gs`](apps-script/Code.gs), save.
+3. **Project Settings** (gear icon) → Time zone: **(GMT+05:30) India Standard Time**.
+4. Back in the editor, choose the function **`setup`** in the toolbar and click **Run**. Approve the permissions. The log shows the **passcode**. The Sheet now has one tab per table and the daily jobs are scheduled.
+5. **Deploy → New deployment → Web app.** Execute as: **Me**. Who has access: **Anyone**. Deploy and copy the **Web app URL**.
+6. Open the tracker → **Settings → Connection**: paste the URL and the passcode → **Save and connect**. Share the URL of the page and the passcode with the team.
+7. If you'd already entered data in the browser, click **Copy this browser's data to the Sheet** in Settings → Data.
+
+After changing `Code.gs` later: paste the new version, then **Deploy → Manage deployments → Edit → Version: New version → Deploy** (the URL stays the same).
+
+## Automations
+
+They all run inside the Sheet's Apps Script and need keys in **Project Settings → Script properties**. Keys go there and nowhere else, never in the page or in chat.
+
+| What | When | Script properties |
+|---|---|---|
+| Meta ads data per client (account-level, daily rows) | every morning ~7 AM, plus **Sync now** in the page | `META_TOKEN`: a system-user token from the Business Manager that has access to the clients' ad accounts (Business settings → Users → System users → Generate token, with `ads_read`). Put each client's ad account ID on the client. |
+| Zoom attendance for live calls and mock rooms | every 3 hours | `ZOOM_ACCOUNT_ID`, `ZOOM_CLIENT_ID`, `ZOOM_CLIENT_SECRET` from a Zoom **Server-to-Server OAuth** app (scopes to read past meetings and participants). Put each recurring meeting ID in Settings → Attendance. Clients are matched by email or name; add other names they join with on the client. |
+| Reminder emails | every morning ~9 AM, plus **Send today's reminders now** | none (sent from the Sheet owner's Gmail; 100 a day on a free Gmail, 1,500 on Workspace) |
+
+Reminders that go out:
+- **Stuck at a stage:** the current step is more than 2 days past due. If it's the client's step, the client is emailed. If it's ours, the person responsible is. Repeats every 2 days.
+- **Renewal due:** 15 days before the plan ends, the client gets a renew-or-upgrade email (once per term).
+- **Term ended:** once, after the end date.
+- **Meta budget low:** the client's remaining budget covers 3 days of spend or less. Remaining = top-ups logged on the client's Meta budget tab minus Meta spend since.
+- **Payment overdue:** the account manager and you are alerted.
+
+Wording and thresholds are in Settings.
+
+## Changing the tool
+
+Source is in `src/`: `logic.js` (shared by the page and the Apps Script), `app.js` (the page), `server.gs.js` (the Apps Script), `styles.css`, `template.html`. After editing, rebuild both outputs:
+
+```
+node delivery-tracker/build.mjs
+```
