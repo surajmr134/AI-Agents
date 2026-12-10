@@ -36,6 +36,22 @@ Plans: HTSyndicate VIP (90 days counted from the first lead on the client's cale
 
 After changing `Code.gs` later: paste the new version, then **Deploy → Manage deployments → Edit → Version: New version → Deploy** (the URL stays the same).
 
+## One team password (nobody types keys)
+
+Once this is set up, anyone who opens the site enters **one team password** the first time, and everything connects: the Google Sheet, Claude (Foundation Builder), Meta and the onboarding form. The browser remembers it.
+
+The keys never go into the page or into GitHub (this repository is public, and a Claude key found in a public repository is switched off automatically). They stay in the Sheet's **Script properties**, and the Sheet hands them only to someone who has entered the team password.
+
+1. In the Sheet: **Extensions → Apps Script → Project Settings → Script properties**. Add:
+   - `CLAUDE_API_KEY`: the Claude API key (platform.claude.com → API keys)
+   - `META_TOKEN`: the Meta system-user token (as below), if you use the Meta Command Centre
+   - `FORM_SYNC_URL` and `FORM_SYNC_KEY`: the Foundation Builder's Google Form sync link and key, if you use it
+2. Paste the latest `apps-script/Code.gs`, then **Deploy → Manage deployments → Edit → Version: New version → Deploy**.
+3. Put the web app URL in [`team.json`](team.json) (`"sheetUrl": "https://script.google.com/macros/s/…/exec"`) and run `node delivery-tracker/build.mjs`. The URL is safe to publish: it does nothing without the password.
+4. The team password is the Sheet's **passcode** (menu **Delivery Tracker → Show passcode**). Share it only with the team.
+
+To change the password, edit `PASSCODE` in Script properties: every browser is asked for the new one the next time it opens the site. To remove access from one computer: **Settings → Lock this browser**. While `team.json` has no URL, the site works as before (Settings → Connection).
+
 ## Meta Command Centre: live from Meta
 
 The Meta Command Centre reads straight from Meta in the browser. No Google Sheet or script is involved.

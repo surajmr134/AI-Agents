@@ -14,6 +14,9 @@
 //      meeting:read:past_meeting:admin, meeting:read:list_past_participants:admin; plus report:read:list_meetings:admin
 //      if your plan offers it, which also catches instant meetings).
 //   8. Onboarding form: new responses become clients on their own. FORM_ID (script property) defaults to the HT Syndicate form.
+//   9. One team password: add CLAUDE_API_KEY (and optionally FORM_SYNC_URL + FORM_SYNC_KEY) in Script properties. After someone
+//      enters the passcode on the page, the page receives CLAUDE_API_KEY, META_TOKEN and the form sync link from here, so nobody
+//      types keys. Keys stay in Script properties: never in the page, in GitHub or in chat. Change PASSCODE to lock everyone out.
 // Jobs set up by "setup": Meta ~7 AM, Zoom every 3 hours, onboarding form every 15 minutes, reminders + daily team nudge ~9 AM.
 // After pasting a new version of this file, run "setup" once more (it keeps your data and passcode).
 // ===================================================================================
@@ -635,6 +638,13 @@ function patchClients(updates) {
   return n;
 }
 
+// The keys the team's browsers need, handed out only to the team passcode (see "unlock" in doPost).
+function sharedKeys() {
+  var p = props();
+  return { claudeKey: p.getProperty("CLAUDE_API_KEY") || "", metaToken: p.getProperty("META_TOKEN") || "",
+    formSyncUrl: p.getProperty("FORM_SYNC_URL") || "", formSyncKey: p.getProperty("FORM_SYNC_KEY") || "" };
+}
+
 function doGet(e) {
   try {
     checkKey(e.parameter.key);
@@ -648,6 +658,7 @@ function doPost(e) {
     var b = JSON.parse(e.postData.contents);
     var role = checkKey(b.key);
     if (role === "sync" && !(b.action === "metaFunds" || (b.action === "bulk" && b.table === "meta"))) throw new Error("The sync key can only write Meta data");
+    if (b.action === "unlock") { if (role !== "full") throw new Error("Wrong passcode"); return json({ ok: true, keys: sharedKeys() }); }
     lock.waitLock(20000);
     if (b.action === "metaFunds") return json({ ok: true, n: patchClients(b.updates) });
     if (b.action === "upsert") return json({ ok: true, n: upsertMany(b.table, [b.record]) });

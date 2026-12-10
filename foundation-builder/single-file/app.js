@@ -961,7 +961,7 @@ async function viewHome() {
   const list = (await Store.all()).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
   const s = settings();
   h(`
-    ${!s.apiKey && !s.practice ? `<div class="notice">Start in <a href="#/settings">Settings</a>: add your Anthropic API key (or turn on Practice mode to try the tool for free).</div>` : ""}
+    ${!s.apiKey && !s.practice ? `<div class="notice">No Claude key in this browser yet. Open the <a href="../index.html" target="_top">team app</a> and enter the team password: the key is added for you. (Or add a key in <a href="#/settings">Settings</a>.)</div>` : ""}
     <div class="row"><h1>Clients</h1><span class="spacer"></span>
       <button id="importBackup">Restore from backup</button>
       ${list.length ? `<button id="backupAll">Back up all clients</button>` : ""}
