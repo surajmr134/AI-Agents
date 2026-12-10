@@ -160,6 +160,12 @@ function lifecycle(c, today, S) {
   if (c.startDate && daysBetween(c.startDate, today) < num(S.newClientDays)) return "New";
   return "Active";
 }
+// Weekly rows loaded from a Meta pack (id "mcpw_...", dated the Monday) give way to live daily rows for the same client and week.
+function dedupeMeta(rows) {
+  var daily = {};
+  rows.forEach(function (r) { if (String(r.id).indexOf("mcpw_") !== 0) daily[r.clientId + "|" + weekStart(normDate(r.date))] = true; });
+  return rows.filter(function (r) { return String(r.id).indexOf("mcpw_") !== 0 || !daily[r.clientId + "|" + normDate(r.date)]; });
+}
 function isLive(c, today, S) { var l = lifecycle(c, today, S); return l !== "Churned" && l !== "Term ended"; }
 
 // ---------- milestones ----------
