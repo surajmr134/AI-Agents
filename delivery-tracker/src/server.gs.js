@@ -166,6 +166,8 @@ function runReminders() {
   var db = readAll();
   var S = settingsFrom(db);
   var today = todayStr(S);
+  var wa = whatsappCharges(db, S, today);
+  if (wa.length) { upsertMany("payments", wa); db.payments = (db.payments || []).concat(wa); }
   var list = computeReminders(db, today, S);
   var log = [], sent = 0, skipped = 0;
   list.forEach(function (r) {

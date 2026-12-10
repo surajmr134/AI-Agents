@@ -421,6 +421,8 @@ function editClient(id) {
     { k: "endDate", label: "Plan end date", type: "date", help: "Leave blank to work it out from the plan" },
     { k: "contractValue", label: "Contract value (" + cur() + ")", type: "number", help: isNew ? "Leave blank to use the plan price" : "" },
     { k: "adAccountId", label: "Meta ad account ID", help: "e.g. act_1234567890, for the daily Meta sync" },
+    { k: "whatsappSince", label: "WhatsApp automation since", type: "date", help: `Setup ${fmtMoney(num(S.whatsappSetupFee))} is charged that day, then ${fmtMoney(num(S.whatsappMonthlyFee))} every month` },
+    { k: "whatsappUntil", label: "WhatsApp automation stopped on", type: "date", help: "Monthly charges stop after this date" },
     { k: "aliases", label: "Other names / emails they join calls with", help: "Comma separated. Used to match call attendance." },
     { k: "status", label: "Account status", type: "select", options: [["active", "Active"], ["paused", "Paused"], ["churned", "Churned (left)"]], def: "active" },
   ];
@@ -433,6 +435,7 @@ function editClient(id) {
     if (!rec.endDate) rec.endDate = autoEnd(rec, S);
     if (rec.contractValue === "" && isNew) rec.contractValue = num(plan.price) || "";
     await save("clients", rec);
+    addWhatsappCharges();
     if (isNew) {
       await saveRecs("milestones", buildMilestones(rec));
       if (v.invoice && num(rec.contractValue) > 0) await save("payments", { id: uid("p"), clientId: rec.id, kind: "new", description: rec.plan + " plan fee", amount: num(rec.contractValue), dueDate: rec.startDate, paidAmount: "", paidDate: "", method: "", notes: "" });
@@ -710,7 +713,7 @@ function editPayment(cid, id) {
   const x = id ? DB.payments.find((r) => r.id === id) : null;
   openForm(x ? "Edit payment" : "Add payment", [
     { k: "clientId", label: "Client", type: "select", options: clientOptions(), req: 1 },
-    { k: "kind", label: "Type", type: "select", options: [["new", "New client"], ["instalment", "Instalment"], ["renewal", "Renewal"], ["upgrade", "Upgrade"], ["other", "Other"]] },
+    { k: "kind", label: "Type", type: "select", options: [["new", "New client"], ["instalment", "Instalment"], ["renewal", "Renewal"], ["upgrade", "Upgrade"], ["whatsapp", "WhatsApp automation"], ["other", "Other"]] },
     { k: "description", label: "Description", full: 1 },
     { k: "amount", label: "Amount billed (" + cur() + ")", type: "number", req: 1 }, { k: "dueDate", label: "Due date", type: "date", req: 1 },
     { k: "paidAmount", label: "Amount received (" + cur() + ")", type: "number" }, { k: "paidDate", label: "Received on", type: "date" },
@@ -1188,6 +1191,8 @@ function pageSettings() {
     <label><b>Budget warning</b><div class="help">days of Meta spend left</div></label><input type="number" id="s_budgetDaysWarn" value="${h(S.budgetDaysWarn)}">
     <label><b>Repeat reminders every</b><div class="help">days, for stuck / budget / payments</div></label><input type="number" id="s_repeatDays" value="${h(S.repeatDays)}">
     <label><b>"New" client for</b><div class="help">days after start</div></label><input type="number" id="s_newClientDays" value="${h(S.newClientDays)}">
+    <label><b>WhatsApp setup fee</b><div class="help">charged once when a client's WhatsApp automation starts</div></label><input type="number" id="s_whatsappSetupFee" value="${h(S.whatsappSetupFee)}">
+    <label><b>WhatsApp monthly fee</b><div class="help">charged every month after setup</div></label><input type="number" id="s_whatsappMonthlyFee" value="${h(S.whatsappMonthlyFee)}">
     <label><b>Tracker link</b><div class="help">put in the daily email to account managers</div></label><input type="url" id="s_trackerUrl" value="${h(S.trackerUrl || "")}">
   </div>
   <h2>Plans</h2>${rowsEditor("ed_plans", PLAN_COLS, S.plans)}
@@ -1225,7 +1230,7 @@ async function pushLocalToSheet() {
 }
 async function saveSettingsForm() {
   ["agencyName", "ownerEmail", "trackerUrl"].forEach((k) => (S[k] = document.getElementById("s_" + k).value.trim()));
-  ["renewalDays", "stuckGraceDays", "budgetDaysWarn", "repeatDays", "newClientDays"].forEach((k) => (S[k] = num(document.getElementById("s_" + k).value)));
+  ["renewalDays", "stuckGraceDays", "budgetDaysWarn", "repeatDays", "newClientDays", "whatsappSetupFee", "whatsappMonthlyFee"].forEach((k) => (S[k] = num(document.getElementById("s_" + k).value)));
   S.plans = readEditor("ed_plans", PLAN_COLS); S.stages = readEditor("ed_stages", STAGE_COLS); S.team = readEditor("ed_team", TEAM_COLS); S.sessionTypes = readEditor("ed_sessions", SESSION_COLS).map((t) => Object.assign(t, { key: t.key || normName(t.label).replace(/\s+/g, "_").slice(0, 12) }));
   await saveSettings(); toast("Settings saved"); rerender();
 }
@@ -1354,4 +1359,5 @@ async function loadDemo() {
 }
 
 // ====================== start ======================
-(async function start() { await loadAll(); render(); metaAutoPull(); setInterval(metaAutoPull, 15 * 60e3); pullForm(true); setInterval(() => pullForm(true), 5 * 60e3); })();
+async function addWhatsappCharges() { const wa = whatsappCharges(DB, S, TODAY); if (wa.length) { await saveRecs("payments", wa); rerender(); } }
+(async function start() { await loadAll(); render(); addWhatsappCharges(); metaAutoPull(); setInterval(metaAutoPull, 15 * 60e3); pullForm(true); setInterval(() => pullForm(true), 5 * 60e3); })();

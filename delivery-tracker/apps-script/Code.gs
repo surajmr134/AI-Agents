@@ -22,7 +22,7 @@
 // Plain JavaScript only (no DOM, no browser APIs), so it runs in both places.
 
 var SCHEMA = {
-  clients: ["id", "name", "business", "email", "phone", "aliases", "plan", "manager", "startDate", "firstLeadDate", "endDate", "contractValue", "adAccountId", "metaFundsLeft", "metaFundsAt", "status", "notes", "createdAt", "formResponseId"],
+  clients: ["id", "name", "business", "email", "phone", "aliases", "plan", "manager", "startDate", "firstLeadDate", "endDate", "contractValue", "adAccountId", "metaFundsLeft", "metaFundsAt", "status", "notes", "createdAt", "formResponseId", "whatsappSince", "whatsappUntil"],
   milestones: ["id", "clientId", "order", "stage", "owner", "assignee", "dueDate", "doneDate", "doneAt", "delayBy", "delayReason", "notes"],
   calls: ["id", "clientId", "date", "status", "attendees", "discussed", "notes"],
   actions: ["id", "clientId", "callId", "text", "owner", "dueDate", "done"],
@@ -46,6 +46,8 @@ var DEFAULT_SETTINGS = {
   budgetDaysWarn: 3,
   repeatDays: 2,
   newClientDays: 30,
+  whatsappSetupFee: 1000,
+  whatsappMonthlyFee: 2000,
   metaApiVersion: "v26.0",
   // Link put in the daily email to account managers.
   trackerUrl: "https://surajmr134.github.io/AI-Agents/",
@@ -324,6 +326,24 @@ function budgetInfo(db, cid, today) {
 }
 
 // ---------- payments ----------
+// WhatsApp automation: a one-time setup fee on the day it is switched on, then a monthly fee from one month later,
+// every month until "WhatsApp stopped on" is set or the client leaves/pauses. Returns only charges not yet in payments.
+function whatsappCharges(db, S, today) {
+  var have = {}; (db.payments || []).forEach(function (p) { have[p.id] = 1; });
+  var out = [], setup = num(S.whatsappSetupFee), monthly = num(S.whatsappMonthlyFee);
+  (db.clients || []).forEach(function (c) {
+    var since = normDate(c.whatsappSince); if (!since || since > today) return;
+    var until = normDate(c.whatsappUntil) || (c.status === "churned" || c.status === "paused" ? today : "");
+    var add = function (id, desc, amount, due) { if (!have[id] && amount > 0) out.push({ id: id, clientId: c.id, kind: "whatsapp", description: desc, amount: amount, dueDate: due, paidAmount: "", paidDate: "", method: "", notes: "Added automatically" }); };
+    add("p_wa_" + c.id + "_setup", "WhatsApp automation setup", setup, since);
+    for (var k = 1; k < 120; k++) {
+      var due = addMonths(since, k);
+      if (due > today || (until && due > until)) break;
+      add("p_wa_" + c.id + "_" + due.slice(0, 7), "WhatsApp automation · " + due.slice(0, 7), monthly, due);
+    }
+  });
+  return out;
+}
 function paymentOutstanding(p) { return Math.max(0, num(p.amount) - num(p.paidAmount)); }
 function paymentState(p, today) {
   var out = paymentOutstanding(p);
@@ -669,6 +689,8 @@ function runReminders() {
   var db = readAll();
   var S = settingsFrom(db);
   var today = todayStr(S);
+  var wa = whatsappCharges(db, S, today);
+  if (wa.length) { upsertMany("payments", wa); db.payments = (db.payments || []).concat(wa); }
   var list = computeReminders(db, today, S);
   var log = [], sent = 0, skipped = 0;
   list.forEach(function (r) {
