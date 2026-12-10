@@ -1,6 +1,6 @@
 # AI Agents
 
-Internal AI tools for the agency.
+Internal AI tools for the agency. The site's main page (`index.html`, built by `node delivery-tracker/build.mjs`) is the Delivery Tracker; the Foundation Builder opens inside it as the **Build foundation** tab.
 
 | Tool | What it does |
 |---|---|

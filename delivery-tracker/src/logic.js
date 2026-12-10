@@ -2,8 +2,8 @@
 // Plain JavaScript only (no DOM, no browser APIs), so it runs in both places.
 
 var SCHEMA = {
-  clients: ["id", "name", "business", "email", "phone", "aliases", "plan", "manager", "startDate", "firstLeadDate", "endDate", "contractValue", "adAccountId", "metaFundsLeft", "metaFundsAt", "status", "notes", "createdAt"],
-  milestones: ["id", "clientId", "order", "stage", "owner", "assignee", "dueDate", "doneDate", "delayBy", "delayReason", "notes"],
+  clients: ["id", "name", "business", "email", "phone", "aliases", "plan", "manager", "startDate", "firstLeadDate", "endDate", "contractValue", "adAccountId", "metaFundsLeft", "metaFundsAt", "status", "notes", "createdAt", "formResponseId"],
+  milestones: ["id", "clientId", "order", "stage", "owner", "assignee", "dueDate", "doneDate", "doneAt", "delayBy", "delayReason", "notes"],
   calls: ["id", "clientId", "date", "status", "attendees", "discussed", "notes"],
   actions: ["id", "clientId", "callId", "text", "owner", "dueDate", "done"],
   payments: ["id", "clientId", "kind", "description", "amount", "dueDate", "paidAmount", "paidDate", "method", "notes"],
@@ -27,6 +27,8 @@ var DEFAULT_SETTINGS = {
   repeatDays: 2,
   newClientDays: 30,
   metaApiVersion: "v26.0",
+  // Link put in the daily email to account managers.
+  trackerUrl: "https://surajmr134.github.io/AI-Agents/",
   // termDays: length of the plan. startsAt "first_lead" = the term starts on the client's first lead (VIP); "start" = on the start date.
   plans: [
     { name: "HTSyndicate VIP", price: 149999, termDays: 90, startsAt: "first_lead" },
@@ -46,10 +48,13 @@ var DEFAULT_SETTINGS = {
     { name: "Optimisation (ongoing)", days: 0, owner: "us" },
   ],
   team: [{ name: "Suraj", email: "" }],
-  // Group sessions whose attendance is tracked. zoomMeetingId: the recurring Zoom meeting; every past instance is pulled daily.
+  // Sessions whose attendance is tracked. Every past Zoom meeting on the account is checked and sorted into one of these
+  // (first match wins): a fixed meeting ID, a word in the meeting topic, or the day + start time (with at least
+  // minClients clients present). oneToOne: a meeting with exactly one client in it (the weekly 1:1 reviews).
   sessionTypes: [
-    { key: "live", label: "Live calls (Wed & Fri)", zoomMeetingId: "" },
-    { key: "mock", label: "Mock call rooms (daily)", zoomMeetingId: "" },
+    { key: "live", label: "Live calls (Wed & Fri)", zoomMeetingId: "", topic: "", days: "Wed,Fri", time: "18:00", minClients: 3, oneToOne: "" },
+    { key: "mock", label: "Mock call rooms (daily)", zoomMeetingId: "", topic: "mock", days: "", time: "", minClients: 1, oneToOne: "" },
+    { key: "review", label: "1:1 review calls", zoomMeetingId: "", topic: "", days: "", time: "", minClients: 1, oneToOne: "yes" },
   ],
   templates: {
     stuck_client: {
@@ -71,6 +76,10 @@ var DEFAULT_SETTINGS = {
     budget_low: {
       subject: "Action needed: your Meta ad budget runs out in about {{daysLeft}} days",
       body: "Hi {{client}},\n\nYour Meta ad budget has about {{remaining}} left, which at your current spend lasts roughly {{daysLeft}} more days.\n\nPlease add funds today so your ads don't stop and your leads keep coming in.\n\nTeam {{agency}}",
+    },
+    daily_log: {
+      subject: "Today's tracker update: {{count}} clients",
+      body: "Hi {{member}},\n\nPlease update the delivery tracker for your clients today ({{date}}):\n\n{{list}}\n\nTick each milestone that is finished, log today's review calls and their action items, and add this week's results.\n\nOpen the tracker: {{url}}\n\n{{agency}} Delivery Tracker",
     },
     payment_overdue: {
       subject: "[Payment overdue] {{client}}: {{amount}} was due on {{dueDate}}",
@@ -137,6 +146,16 @@ function mergeSettings(saved) {
     if (k === "templates") { for (var t in saved.templates) s.templates[t] = saved.templates[t]; }
     else s[k] = saved[k];
   }
+  // settings saved before the Zoom rules existed: fill in the new fields from the defaults, add the 1:1 type
+  var defs = DEFAULT_SETTINGS.sessionTypes;
+  s.sessionTypes = (s.sessionTypes || []).map(function (t) {
+    var d = defs.filter(function (x) { return x.key === t.key; })[0] || {}, o = {};
+    for (var k in d) o[k] = d[k];
+    var old = !("days" in t);
+    for (k in t) if (t[k] !== undefined && !(old && t[k] === "" && k in d)) o[k] = t[k];
+    return o;
+  });
+  if (!s.sessionTypes.some(function (t) { return truthyStr(t.oneToOne); })) s.sessionTypes.push(JSON.parse(JSON.stringify(defs[2])));
   return s;
 }
 function settingsFrom(db) {
@@ -291,6 +310,80 @@ function effectivePerformance(db, cid) {
   });
 }
 
+// ---------- milestones for a new client ----------
+function buildMilestonesFor(c, S, makeId) {
+  var due = normDate(c.startDate);
+  return (S.stages || []).map(function (st, i) {
+    due = due ? addDays(due, num(st.days) || 0) : "";
+    return { id: makeId("m", i), clientId: c.id, order: i + 1, stage: st.name, owner: st.owner || "us", assignee: st.owner === "client" ? "Client" : c.manager || "", dueDate: num(st.days) && due ? due : "", doneDate: "", doneAt: "", delayBy: "", delayReason: "", notes: "" };
+  });
+}
+// Ticking a milestone: done now, and if it is past due, the delay goes to whoever owned the step.
+function tickedMilestone(m, date, stamp) {
+  var late = m.dueDate ? daysBetween(normDate(m.dueDate), date) : 0;
+  var o = {}; for (var k in m) o[k] = m[k];
+  o.doneDate = date; o.doneAt = stamp; o.delayBy = late > 0 ? (m.delayBy || m.owner || "us") : "";
+  return o;
+}
+
+// ---------- onboarding form → clients ----------
+// responses: [{id, submittedAt, email, answers:[{question, answer}]}]. Returns new clients, their milestones (with the
+// onboarding-form step ticked at the submission time) and ticks for clients that already existed.
+function formAnswer(r, re) { var a = (r.answers || []).filter(function (x) { return re.test(x.question); })[0]; return a ? String(a.answer).trim() : ""; }
+function formIntake(db, responses, S, skip, makeId) {
+  var out = { clients: [], milestones: [], ids: [] };
+  var byEmail = {}, byName = {}, byForm = {};
+  (db.clients || []).forEach(function (c) { if (c.email) byEmail[String(c.email).toLowerCase()] = c; byName[normName(c.name)] = c; if (c.formResponseId) byForm[c.formResponseId] = c; });
+  (responses || []).forEach(function (r) {
+    if (!r || !r.id || byForm[r.id] || (skip && skip[r.id])) return;
+    var name = formAnswer(r, /full name|your name|^name$/i);
+    var email = (formAnswer(r, /e-?mail/i) || r.email || "").toLowerCase();
+    if (!name && !email) return;
+    // localAt ("yyyy-MM-dd HH:mm" in the agency's time zone) is filled in by the caller; submittedAt is UTC.
+    var at = String(r.localAt || r.submittedAt || ""), date = normDate(at.slice(0, 10)) || "", stamp = at ? at.slice(0, 16).replace("T", " ") : "";
+    var c = (email && byEmail[email]) || (name && byName[normName(name)]);
+    var isNew = !c;
+    if (isNew) {
+      c = { id: makeId("c", r.id), name: name || email, business: formAnswer(r, /brand|business name/i), email: email, phone: formAnswer(r, /whatsapp|phone|mobile/i), aliases: "", plan: "", manager: "", startDate: date, firstLeadDate: "", endDate: "", contractValue: "", adAccountId: "", status: "active", notes: "Added automatically from the onboarding form.", createdAt: date, formResponseId: r.id };
+      out.clients.push(c); byEmail[email] = c; byName[normName(c.name)] = c;
+    } else if (!c.formResponseId) {
+      var u = {}; for (var k in c) u[k] = c[k];
+      u.formResponseId = r.id; if (!u.email) u.email = email; if (!u.phone) u.phone = formAnswer(r, /whatsapp|phone|mobile/i);
+      out.clients.push(u);
+    }
+    var ms = isNew ? buildMilestonesFor(c, S, function (p, i) { return makeId(p, r.id + "_" + i); }) : byClient(db, "milestones", c.id);
+    var step = ms.filter(function (m) { return /onboarding|form/i.test(m.stage) && !m.doneDate; })[0];
+    if (isNew) out.milestones = out.milestones.concat(ms.map(function (m) { return m === step ? tickedMilestone(m, date, stamp) : m; }));
+    else if (step) out.milestones.push(tickedMilestone(step, date, stamp));
+    out.ids.push(r.id);
+  });
+  return out;
+}
+
+// ---------- Zoom meetings → which session type ----------
+// m: {meetingId, topic, date, time "HH:MM" (local), clients: number of clients matched in the meeting}
+var DOW = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
+function classifyMeeting(S, m) {
+  var dow = DOW[new Date(d2n(m.date) * 864e5).getUTCDay()];
+  var mins = function (t) { var p = String(t || "").split(":"); return +p[0] * 60 + (+p[1] || 0); };
+  var types = S.sessionTypes || [];
+  for (var i = 0; i < types.length; i++) {
+    var t = types[i], id = String(t.zoomMeetingId || "").replace(/\D/g, "");
+    if (id && id === String(m.meetingId)) return t.key;
+  }
+  for (i = 0; i < types.length; i++) {
+    t = types[i];
+    if (m.clients < (num(t.minClients) || 1)) continue;
+    if (t.topic && String(m.topic || "").toLowerCase().indexOf(String(t.topic).toLowerCase()) >= 0) return t.key;
+    var days = String(t.days || "").toLowerCase();
+    var dayOk = days === "daily" || (days && days.indexOf(dow) >= 0);
+    if (dayOk && t.time && Math.abs(mins(m.time) - mins(t.time)) <= 90) return t.key;
+  }
+  for (i = 0; i < types.length; i++) if (truthyStr(types[i].oneToOne) && m.clients === 1) return types[i].key;
+  return "";
+}
+function truthyStr(v) { return v === true || /^(y|yes|true|1)$/i.test(String(v || "")); }
+
 // ---------- reminders ----------
 function fillTemplate(t, vars) { return String(t || "").replace(/\{\{(\w+)\}\}/g, function (_, k) { return vars[k] !== undefined ? vars[k] : ""; }); }
 function money(v, S) { return (S && S.currency || "₹") + Math.round(num(v)).toLocaleString("en-IN"); }
@@ -366,7 +459,25 @@ function computeReminders(db, today, S) {
       }
     });
   });
+  // 5. daily nudge to each account manager to update the tracker (clients with no manager go to the owner)
+  var groups = {};
+  (db.clients || []).filter(function (c) { return isLive(c, today, S); }).forEach(function (c) {
+    var who = (S.team || []).filter(function (m) { return m.name && c.manager && m.name.toLowerCase() === String(c.manager).toLowerCase(); })[0];
+    var key = who ? who.name : "";
+    (groups[key] = groups[key] || []).push(c);
+  });
+  Object.keys(groups).forEach(function (name) {
+    var to = name ? teamEmail(S, name) : S.ownerEmail;
+    var ref = "team:" + (name || "owner");
+    if (!due("daily_log", ref, today, true)) return;
+    var list = groups[name].map(function (c) {
+      var m = currentMilestone(clientMilestones(db, c.id)), st = stuckInfo(db, c, today, S);
+      var lastCall = byClient(db, "calls", c.id).map(function (x) { return normDate(x.date); }).sort().pop();
+      return "- " + c.name + ": " + (m ? "at \"" + m.stage + "\"" + (st ? ", " + st.days + " days overdue" : "") : "all steps done") + (lastCall ? "; last review call " + lastCall : "; no review call logged yet");
+    }).join("\n");
+    push("daily_log", { id: ref, name: name || S.agencyName }, today, to, "", { member: name || "team", count: groups[name].length, date: today, list: list, url: S.trackerUrl || "" }, "Daily update for " + (name || "unassigned clients"));
+  });
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom };
+if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta };

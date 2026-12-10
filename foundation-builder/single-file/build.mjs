@@ -31,7 +31,6 @@ const out = readFileSync(join(here, "template.html"), "utf8")
   .replace("/*__APP__*/", () => safeJs(readFileSync(join(here, "app.js"), "utf8")))
   .replaceAll("__LOGO_ICON__", () => `data:image/jpeg;base64,${readFileSync(join(here, "assets", "logo-icon.jpg")).toString("base64")}`);
 
+// The site's main page (repo root index.html) is the Delivery Tracker, which shows this tool in its "Build foundation" tab.
 writeFileSync(join(root, "index.html"), out);
-// Same file at the top of the repository, so the GitHub Pages address opens the tool directly.
-writeFileSync(join(root, "..", "index.html"), out);
 console.log(`Wrote index.html (${Math.round(out.length / 1024)} KB)`);
