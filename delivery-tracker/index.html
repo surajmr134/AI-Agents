@@ -1336,6 +1336,88 @@ function pageMilestones() {
   <div class="tbl-wrap"><table class="t"><thead><tr><th>Step</th><th class="n">Finished</th><th class="n">Late</th><th class="n">Avg days late</th><th class="n">Late by us</th><th class="n">Late by client</th></tr></thead><tbody>${perStage.map((s) => `<tr><td>${h(s.name)}</td><td class="n">${s.done}</td><td class="n">${s.late}</td><td class="n">${s.avgLate ? s.avgLate.toFixed(1) : "–"}</td><td class="n">${s.us}</td><td class="n">${s.client}</td></tr>`).join("")}</tbody></table></div>`;
 }
 
+
+// ====================== Meta live connection (straight from Meta, in the browser) ======================
+// A Meta access token is kept in this browser only. The Meta Command Centre reads every ad account it can see
+// and pulls daily numbers for each client's linked ad account. No Google Sheet needed for this.
+const META_API = "https://graph.facebook.com/v26.0";
+let META_ACCOUNTS = JSON.parse(localStorage.getItem("dt_meta_accounts") || "[]");
+const metaToken = () => localStorage.getItem("dt_meta_token") || "";
+const metaLastPull = () => localStorage.getItem("dt_meta_pulled") || "";
+async function graph(path, params) {
+  const u = new URL(META_API + path);
+  Object.entries(Object.assign({ access_token: metaToken() }, params || {})).forEach(([k, v]) => u.searchParams.set(k, v));
+  let out = [], url = u.toString();
+  while (url) {
+    const j = await (await fetch(url)).json();
+    if (j.error) throw new Error(j.error.message);
+    if (!Array.isArray(j.data)) return j;
+    out = out.concat(j.data); url = j.paging && j.paging.next ? j.paging.next : null;
+  }
+  return out;
+}
+const LEAD_T = ["lead", "onsite_conversion.lead_grouped", "offsite_conversion.fb_pixel_lead", "onsite_web_lead"];
+const PUR_T = ["purchase", "omni_purchase", "offsite_conversion.fb_pixel_purchase", "onsite_web_purchase"];
+function act(list, types) { for (const t of types) { const x = (list || []).find((a) => a.action_type === t); if (x) return num(x.value); } return 0; }
+async function metaPull(opts) {
+  opts = opts || {};
+  if (!metaToken()) { if (!opts.quiet) toast("Connect Meta first: Settings → Meta", true); return; }
+  if (metaPull.busy) return; metaPull.busy = true;
+  if (!opts.quiet) toast("Pulling from Meta…");
+  try {
+    META_ACCOUNTS = (await graph("/me/adaccounts", { fields: "id,name,account_status,currency,amount_spent,spend_cap,business{name}", limit: 200 })).map((a) => ({ id: a.id, name: a.name, status: a.account_status, spent: num(a.amount_spent), cap: num(a.spend_cap), biz: a.business ? a.business.name : "" }));
+    localStorage.setItem("dt_meta_accounts", JSON.stringify(META_ACCOUNTS));
+    const linked = DB.clients.filter((c) => c.adAccountId && c.status !== "churned");
+    const rows = [], clientUpd = [], errors = [];
+    const until = addDays(TODAY, -1);
+    await Promise.all(linked.map(async (c, i) => {
+      await new Promise((r) => setTimeout(r, i * 150));
+      const acct = "act_" + String(c.adAccountId).replace(/^act_/, "");
+      const have = byClient(DB, "meta", c.id).map((r) => normDate(r.date)).sort().pop();
+      const since = have && !opts.full ? addDays(have, -3) : addDays(TODAY, -(opts.days || 180));
+      try {
+        const data = await graph("/" + acct + "/insights", { level: "account", time_increment: 1, fields: "spend,impressions,reach,clicks,actions,action_values", time_range: JSON.stringify({ since, until }), limit: 500 });
+        data.forEach((d) => rows.push({ id: "meta_" + c.id + "_" + d.date_start, clientId: c.id, date: d.date_start, spend: num(d.spend), impressions: num(d.impressions), reach: num(d.reach), clicks: num(d.clicks), leads: act(d.actions, LEAD_T), purchases: act(d.actions, PUR_T), purchaseValue: act(d.action_values, PUR_T) }));
+        const a = META_ACCOUNTS.find((x) => x.id === acct);
+        if (a && a.cap > 0) clientUpd.push(Object.assign({}, c, { metaFundsLeft: Math.max(0, (a.cap - a.spent) / 100), metaFundsAt: TODAY }));
+      } catch (e) { errors.push(c.name + ": " + e.message); }
+    }));
+    if (rows.length) await saveRecs("meta", rows);
+    if (clientUpd.length) await saveRecs("clients", clientUpd);
+    localStorage.setItem("dt_meta_pulled", new Date().toISOString());
+    if (!opts.quiet || errors.length) toast(`Meta: ${rows.length} days updated for ${linked.length} clients${errors.length ? ". Problems: " + errors.join("; ") : ""}`, !!errors.length);
+  } catch (e) { toast("Meta: " + e.message, true); }
+  finally { metaPull.busy = false; if (route().name === "meta" || route().name === "client") rerender(); }
+}
+// pull automatically when the tracker opens, at most every 3 hours
+function metaAutoPull() { if (metaToken() && (!metaLastPull() || Date.now() - Date.parse(metaLastPull()) > 3 * 3600e3)) metaPull({ quiet: true }); }
+function normAcctName(s) { return normName(s).replace(/\b(ad|ads|account|new|read only|the|x|ht syndicate|hts)\b/g, " ").replace(/\s+/g, " ").trim(); }
+function suggestAccount(c) {
+  const n = normAcctName(c.name + " " + (c.business || ""));
+  let best = null, score = 0;
+  META_ACCOUNTS.forEach((a) => { const words = (normAcctName(a.name) + " " + normAcctName(a.biz)).split(" ").filter((w) => w.length > 2); const hit = words.filter((w) => n.includes(w)).length; if (hit > score) { score = hit; best = a; } });
+  return score ? best : null;
+}
+async function linkAccount(cid, acct) { const c = clientById(cid); await save("clients", Object.assign({}, c, { adAccountId: acct })); if (acct) await metaPull({ quiet: true }); rerender(); }
+function metaLinkTable() {
+  if (!META_ACCOUNTS.length) return "";
+  const cl = DB.clients.filter((c) => c.status !== "churned").sort((a, b) => a.name.localeCompare(b.name));
+  return `<details ${cl.some((c) => !c.adAccountId) ? "open" : ""}><summary><b>Link clients to their Meta ad accounts</b> (${cl.filter((c) => c.adAccountId).length} of ${cl.length} linked · ${META_ACCOUNTS.length} ad accounts visible)</summary>
+  <div class="tbl-wrap" style="margin-top:10px"><table class="t"><thead><tr><th>Client</th><th>Ad account</th><th>Suggested</th></tr></thead><tbody>${cl.map((c) => { const sug = !c.adAccountId && suggestAccount(c); return `<tr><td><b>${h(c.name)}</b></td><td><select style="width:auto;max-width:420px" onchange="linkAccount('${h(c.id)}',this.value)"><option value="">(not linked)</option>${META_ACCOUNTS.map((a) => `<option value="${h(a.id)}" ${"act_" + String(c.adAccountId).replace(/^act_/, "") === a.id ? "selected" : ""}>${h(a.name)}${a.biz ? " · " + h(a.biz) : ""}</option>`).join("")}</select></td><td>${sug ? `<button class="sm" onclick="linkAccount('${h(c.id)}','${h(sug.id)}')">Use “${h(sug.name)}”</button>` : ""}</td></tr>`; }).join("")}</tbody></table></div></details>`;
+}
+function metaStatusLine() {
+  if (!metaToken()) return `<div class="notice warn">Meta isn't connected yet. <a href="#/settings">Connect Meta in Settings</a> to pull every client's ad numbers here automatically.</div>`;
+  const t = metaLastPull();
+  return `<div class="notice">Live from Meta · last pulled ${t ? new Date(t).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "never"} · refreshes on its own every 3 hours while the tracker is open <button class="sm" onclick="metaPull()">Pull now</button> <button class="sm" onclick="metaPull({full:true,days:400})">Reload last 13 months</button></div>`;
+}
+async function saveMetaToken() {
+  const t = document.getElementById("m_token").value.trim();
+  if (!t) { localStorage.removeItem("dt_meta_token"); toast("Meta disconnected"); return rerender(); }
+  localStorage.setItem("dt_meta_token", t);
+  try { const me = await graph("/me", { fields: "name" }); toast("Connected to Meta as " + me.name); await metaPull({ full: true }); location.hash = "#/meta"; }
+  catch (e) { localStorage.removeItem("dt_meta_token"); toast("Meta didn't accept that token: " + e.message, true); }
+}
+
 // ====================== Meta Command Centre ======================
 function scopeSelect(key) {
   const v = UI.filters[key] || "";
@@ -1346,7 +1428,7 @@ function pageMeta() {
   const rows = scope ? byClient(DB, "meta", scope) : DB.meta;
   const last = DB.meta.map((r) => normDate(r.date)).sort().pop();
   const budgets = liveClients().map((c) => ({ c, b: budgetInfo(DB, c.id, TODAY) })).filter((x) => x.b).sort((a, b) => (a.b.daysLeft === null ? 1e9 : a.b.daysLeft) - (b.b.daysLeft === null ? 1e9 : b.b.daysLeft));
-  return `<div class="head"><div><h1>Meta Command Centre</h1><p class="sub">Ad performance across all clients or one client, by week, month or year. ${last ? "Latest data: " + fmtDate(last) + "." : ""} ${isSheet() ? (META_TOKEN ? "Synced from Meta every morning." : "Add META_TOKEN in the Apps Script to sync automatically.") : ""}</p></div>
+  return `${metaStatusLine()}${metaLinkTable()}<div class="head" style="margin-top:16px"><div><h1>Meta Command Centre</h1><p class="sub">Ad performance across all clients or one client, by week, month or year. ${last ? "Latest data: " + fmtDate(last) + "." : ""} </p></div>
   <div class="row">${scopeSelect("metaScope")}${scope ? `<button class="sm" onclick="editMeta('${h(scope)}')">+ Add day</button><button class="sm" onclick="importMetaCsv('${h(scope)}')">Import CSV</button>` : ""}${isSheet() && META_TOKEN ? `<button class="sm" onclick="syncMetaNow()">Sync now</button>` : ""}</div></div>
   ${periodControls()}${metricTiles(rows, META_METRICS)}
   ${trendBlock(rows, META_METRICS, UI.metaMetric, "UI.metaMetric", { perClient: !scope })}
@@ -1528,7 +1610,11 @@ function pageSettings() {
   const tk = UI.filters.tpl || "stuck_client";
   const t = S.templates[tk] || { subject: "", body: "" };
   return `<h1>Settings</h1><p class="sub">Saved for the whole team once the Google Sheet is connected.</p>
-  <div class="panel"><h2 style="margin-top:0">Connection to the Google Sheet</h2>
+  <div class="panel"><h2 style="margin-top:0">Meta (live ad data)</h2>
+    <p class="muted small">Status: ${metaToken() ? '<b class="ok">Connected</b> in this browser' : "<b>Not connected</b>"}. Paste a Meta access token with <code>ads_read</code> for the Business Manager that has your clients' ad accounts. It's saved in this browser only and is only ever sent to Meta. Steps are in the README.</p>
+    <div class="kv"><label><b>Meta access token</b></label><input type="password" id="m_token" value="${h(metaToken())}" placeholder="EAAG…"></div>
+    <div class="row" style="margin-top:14px"><button class="primary" onclick="saveMetaToken()">Save and pull data</button></div></div>
+  <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">Connection to the Google Sheet</h2>
     <p class="muted small">Status: ${isSheet() ? '<b class="ok">Connected</b>' : "<b>Not connected</b>, data is in this browser only"}. Set-up steps are in the <a href="https://github.com/surajmr134/AI-Agents/tree/main/delivery-tracker#readme" target="_blank">README</a>: create a Sheet, paste the Apps Script, run setup, deploy as a web app.</p>
     <div class="kv"><label><b>Web app URL</b></label><input type="url" id="c_url" value="${h(CONN.url || "")}" placeholder="https://script.google.com/macros/s/…/exec">
     <label><b>Passcode</b></label><input type="password" id="c_key" value="${h(CONN.key || "")}" placeholder="shown when you run setup"></div>
@@ -1668,7 +1754,7 @@ async function loadDemo() {
 }
 
 // ====================== start ======================
-(async function start() { await loadAll(); render(); })();
+(async function start() { await loadAll(); render(); metaAutoPull(); setInterval(metaAutoPull, 15 * 60e3); })();
 
 </script>
 </body>
