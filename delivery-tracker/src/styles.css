@@ -172,3 +172,12 @@ input[type=number], input[type=date], input[type=url], input[type=search] { font
 @media (max-width: 960px) { .cols2, .cols3, .fgrid { grid-template-columns: 1fr; } .hbar { grid-template-columns: 130px 1fr 32px; } .topbar { flex-wrap: wrap; gap: 8px 16px; padding: 10px 16px; } .topbar nav { flex-wrap: wrap; flex-basis: 100%; order: 3; } main { padding: 20px 14px 56px; } }
 table.t td:first-child { min-width: 130px; }
 @media print { .topbar, .no-print, #toast, #tip { display: none !important; } main { padding: 0; } .tile, .tbl-wrap { box-shadow: none; } }
+
+/* one team password */
+body.locked #nav, body.locked #conn { display: none; }
+.unlock { max-width: 420px; margin: 56px auto; text-align: center; }
+.unlock img { width: 64px; height: 76px; object-fit: contain; background: var(--navy); border-radius: 14px; padding: 8px; }
+.unlock h1 { margin: 18px 0 6px; }
+.unlock form { text-align: left; margin-top: 22px; display: grid; gap: 10px; }
+.unlock form button { width: 100%; padding: 12px; font-size: 15.5px; }
+.unlock-err { color: var(--err); font-size: 14px; min-height: 1em; }

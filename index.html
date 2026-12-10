@@ -181,6 +181,15 @@ input[type=number], input[type=date], input[type=url], input[type=search] { font
 table.t td:first-child { min-width: 130px; }
 @media print { .topbar, .no-print, #toast, #tip { display: none !important; } main { padding: 0; } .tile, .tbl-wrap { box-shadow: none; } }
 
+/* one team password */
+body.locked #nav, body.locked #conn { display: none; }
+.unlock { max-width: 420px; margin: 56px auto; text-align: center; }
+.unlock img { width: 64px; height: 76px; object-fit: contain; background: var(--navy); border-radius: 14px; padding: 8px; }
+.unlock h1 { margin: 18px 0 6px; }
+.unlock form { text-align: left; margin-top: 22px; display: grid; gap: 10px; }
+.unlock form button { width: 100%; padding: 12px; font-size: 15.5px; }
+.unlock-err { color: var(--err); font-size: 14px; min-height: 1em; }
+
 </style>
 </head>
 <body>
@@ -721,6 +730,10 @@ const TABLE_NAMES = Object.keys(SCHEMA);
 let DB = emptyDb();
 let S = mergeSettings(null);
 let CONN = JSON.parse(localStorage.getItem("dt_conn") || "{}"); // {url, key}
+// One team password: the team's Sheet link is built into the page (delivery-tracker/team.json). The first time, the page asks for the
+// team password; the Sheet then hands over the Claude key, Meta token and form link (kept in its Script properties, not in the page).
+const TEAM_SHEET_URL = "";
+const teamUrl = () => (/^https:\/\//.test(TEAM_SHEET_URL) ? TEAM_SHEET_URL : "");
 let META_TOKEN = false, ZOOM = false;
 const UI = { gran: "month", period: null, metaMetric: "spend", perfMetric: "revenue", payMetric: "cash", clientTab: "overview", filters: {} };
 
@@ -789,6 +802,7 @@ async function loadAll() {
       DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom;
       persistLocal();
     } catch (e) {
+      if (/Wrong passcode/.test(e.message) && teamUrl()) { lockBrowser(true); return; } // the team password was changed
       DB = Object.assign(emptyDb(), JSON.parse(localStorage.getItem("dt_cache") || "{}"));
       setTimeout(() => toast("Couldn't reach the Google Sheet (" + e.message + "). Showing the last saved copy.", true), 300);
     }
@@ -820,6 +834,7 @@ const ROUTES = {
 };
 function route() { const p = location.hash.replace(/^#\/?/, "").split("/"); return { name: p[0] || "", arg: decodeURIComponent(p[1] || "") }; }
 function render() {
+  if (document.body.classList.contains("locked")) return; // the unlock screen is showing
   TODAY = todayStr();
   const r = route();
   document.querySelectorAll("#nav a").forEach((a) => { const n = a.getAttribute("href").replace(/^#\/?/, ""); a.classList.toggle("on", n === r.name || (n === "clients" && r.name === "client")); });
@@ -1892,7 +1907,7 @@ function pageSettings() {
     <p class="muted small">Status: ${isSheet() ? '<b class="ok">Connected</b>' : "<b>Not connected</b>, data is in this browser only"}. Set-up steps are in the <a href="https://github.com/surajmr134/AI-Agents/tree/main/delivery-tracker#readme" target="_blank">README</a>: create a Sheet, paste the Apps Script, run setup, deploy as a web app.</p>
     <div class="kv"><label><b>Web app URL</b></label><input type="url" id="c_url" value="${h(CONN.url || "")}" placeholder="https://script.google.com/macros/s/…/exec">
     <label><b>Passcode</b></label><input type="password" id="c_key" value="${h(CONN.key || "")}" placeholder="shown when you run setup"></div>
-    <div class="row" style="margin-top:14px"><button class="primary" onclick="connectSheet()">Save and connect</button>${isSheet() ? `<button onclick="disconnectSheet()">Disconnect</button>` : ""}${!isSheet() && DB.clients.length ? `<span class="muted small">After connecting, use "Copy this browser's data to the Sheet" below to move what you've entered.</span>` : ""}</div></div>
+    ${teamUrl() ? `<p class="muted small">This page has the team's Google Sheet built in: people only enter the team password. The Claude key, Meta token and form link come from the Sheet's Script properties.</p>` : ""}<div class="row" style="margin-top:14px"><button class="primary" onclick="connectSheet()">Save and connect</button>${isSheet() ? `<button onclick="disconnectSheet()">Disconnect</button>` : ""}${isSheet() && teamUrl() ? `<button class="danger" onclick="lockBrowser()">Lock this browser</button>` : ""}${!isSheet() && DB.clients.length ? `<span class="muted small">After connecting, use "Copy this browser's data to the Sheet" below to move what you've entered.</span>` : ""}</div></div>
 
   <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">General</h2><div class="kv">
     <label><b>Agency name</b></label><input type="text" id="s_agencyName" value="${h(S.agencyName)}">
@@ -1929,6 +1944,57 @@ async function connectSheet() {
   CONN = { url, key }; localStorage.setItem("dt_conn", JSON.stringify(CONN));
   await loadAll(); render(); toast("Connected to the Google Sheet");
 }
+// ---- one team password ----
+function applySharedKeys(k) {
+  if (!k) return;
+  if (k.metaToken) localStorage.setItem("dt_meta_token", k.metaToken);
+  let fb = {}; try { fb = JSON.parse(localStorage.getItem("fb.settings") || "{}"); } catch (e) {}
+  if (k.claudeKey) { fb.apiKey = k.claudeKey; fb.practice = false; }
+  if (k.formSyncUrl && k.formSyncKey) { fb.formSyncUrl = k.formSyncUrl; fb.formSyncKey = k.formSyncKey; }
+  localStorage.setItem("fb.settings", JSON.stringify(fb));
+}
+// Asks the Sheet for the team's keys. Quietly does nothing if the Sheet still runs a script without "unlock".
+async function fetchSharedKeys() {
+  try { const r = await api({ action: "unlock" }); applySharedKeys(r.keys); return r.keys; }
+  catch (e) { if (/Wrong passcode/.test(e.message)) throw e; return null; }
+}
+function pageUnlock(msg) {
+  document.body.classList.add("locked");
+  $app.innerHTML = `<div class="unlock"><img src="${document.querySelector(".brand img").src}" alt="HT Syndicate">
+    <h1>HT Syndicate team</h1><p class="sub">Enter the team password to open the tracker and the Foundation Builder.</p>
+    <form onsubmit="event.preventDefault(); unlockWith(this)" class="panel">
+      <label for="u_pw"><b>Team password</b></label>
+      <input type="password" id="u_pw" autocomplete="current-password" required autofocus>
+      <div class="unlock-err" id="u_err">${h(msg || "")}</div>
+      <button class="primary" type="submit" id="u_btn">Unlock</button>
+      <p class="muted small">You only need to do this once on this browser. Ask your admin for the password.</p>
+    </form></div>`;
+  setTimeout(() => document.getElementById("u_pw") && document.getElementById("u_pw").focus(), 50);
+}
+async function unlockWith(form) {
+  const pw = form.querySelector("#u_pw").value.trim(), btn = form.querySelector("#u_btn"), err = form.querySelector("#u_err");
+  if (!pw) return;
+  btn.disabled = true; btn.textContent = "Checking…"; err.textContent = "";
+  try {
+    const r = await fetch(teamUrl() + "?key=" + encodeURIComponent(pw)); const j = await r.json();
+    if (!j.ok) throw new Error(/Wrong passcode/.test(j.error) ? "That password is not right. Check it and try again." : j.error);
+    CONN = { url: teamUrl(), key: pw }; localStorage.setItem("dt_conn", JSON.stringify(CONN));
+    await fetchSharedKeys();
+    location.reload(); // start again, now connected
+  } catch (e) {
+    err.textContent = /Failed to fetch|NetworkError/.test(e.message) ? "Couldn't reach the Google Sheet. Check your internet and try again." : e.message;
+    btn.disabled = false; btn.textContent = "Unlock";
+  }
+}
+// Removes the team password and every key from this browser.
+function lockBrowser(silent) {
+  if (!silent && !confirm("Lock this browser? The team password, Claude key and Meta token are removed from it. Data stays in the Google Sheet.")) return;
+  CONN = {}; ["dt_conn", "dt_cache", "dt_meta_token", "dt_meta_accounts", "dt_meta_pulled"].forEach((k) => localStorage.removeItem(k));
+  try { const fb = JSON.parse(localStorage.getItem("fb.settings") || "{}"); delete fb.apiKey; delete fb.formSyncUrl; delete fb.formSyncKey; localStorage.setItem("fb.settings", JSON.stringify(fb)); } catch (e) {}
+  DB = emptyDb(); normalise();
+  pageUnlock(silent ? "The team password has changed. Enter the new one." : "");
+}
+
 function disconnectSheet() { if (!confirm("Disconnect? The page will go back to data saved in this browser.")) return; CONN = {}; localStorage.removeItem("dt_conn"); loadAll().then(render); }
 async function pushLocalToSheet() {
   const local = JSON.parse(localStorage.getItem("dt_db") || "{}");
@@ -2068,7 +2134,11 @@ async function loadDemo() {
 }
 
 // ====================== start ======================
-(async function start() { await loadAll(); render(); metaAutoPull(); setInterval(metaAutoPull, 15 * 60e3); pullForm(true); setInterval(() => pullForm(true), 5 * 60e3); })();
+(async function start() {
+  if (!isSheet() && teamUrl()) return pageUnlock();
+  if (isSheet()) { try { await fetchSharedKeys(); } catch (e) { if (teamUrl()) return lockBrowser(true); } }
+  await loadAll(); if (document.body.classList.contains("locked")) return;
+  render(); metaAutoPull(); setInterval(metaAutoPull, 15 * 60e3); pullForm(true); setInterval(() => pullForm(true), 5 * 60e3); })();
 
 </script>
 </body>
