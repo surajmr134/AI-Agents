@@ -741,6 +741,14 @@ const TABLE_NAMES = Object.keys(SCHEMA);
 let DB = emptyDb();
 let S = mergeSettings(null);
 let CONN = JSON.parse(localStorage.getItem("dt_conn") || "{}"); // {url, key}
+// Team link: ...#join=<web app URL>. Saves the Sheet's address in this browser; the person then only types the team password.
+(function joinFromLink() {
+  const m = location.hash.match(/^#join=(.+)$/); if (!m) return;
+  const url = decodeURIComponent(m[1]);
+  if (/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) { CONN = { url, key: CONN.url === url ? CONN.key : "" }; localStorage.setItem("dt_conn", JSON.stringify(CONN)); }
+  history.replaceState(null, "", location.pathname + "#/");
+})();
+function needsLogin() { return !!(CONN.url && !CONN.key); }
 let META_TOKEN = false, ZOOM = false;
 const UI = { gran: "month", period: null, metaMetric: "spend", perfMetric: "revenue", payMetric: "cash", clientTab: "overview", filters: {} };
 
@@ -809,6 +817,7 @@ async function loadAll() {
       DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom;
       persistLocal();
     } catch (e) {
+      if (/wrong passcode/i.test(e.message)) { CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); localStorage.removeItem("dt_cache"); DB = emptyDb(); setTimeout(() => toast("The team password has changed. Enter the new one.", true), 300); return; }
       DB = Object.assign(emptyDb(), JSON.parse(localStorage.getItem("dt_cache") || "{}"));
       setTimeout(() => toast("Couldn't reach the Google Sheet (" + e.message + "). Showing the last saved copy.", true), 300);
     }
@@ -848,6 +857,8 @@ function render() {
   conn.className = isSheet() ? "" : "local";
   conn.onclick = () => (location.hash = "#/settings");
   const y = scrollY;
+  if (needsLogin()) { document.getElementById("nav").style.visibility = "hidden"; $app.innerHTML = pageLogin(); setTimeout(() => { const i = document.getElementById("team_pw"); if (i) i.focus(); }); return; }
+  document.getElementById("nav").style.visibility = "";
   try { $app.innerHTML = (ROUTES[r.name] || pageDashboard)(r.arg); }
   catch (e) { console.error(e); $app.innerHTML = `<div class="error">Something went wrong on this page: ${h(e.message)}</div>`; }
   if (render.keepScroll) scrollTo(0, y); else scrollTo(0, 0);
@@ -1561,7 +1572,7 @@ async function metaPull(opts) {
   finally { metaPull.busy = false; if (route().name === "meta" || route().name === "client") rerender(); }
 }
 // pull automatically when the tracker opens, at most every 3 hours
-function metaAutoPull() { if (metaToken() && (!metaLastPull() || Date.now() - Date.parse(metaLastPull()) > 3 * 3600e3)) metaPull({ quiet: true }); }
+function metaAutoPull() { if (needsLogin()) return; if (metaToken() && (!metaLastPull() || Date.now() - Date.parse(metaLastPull()) > 3 * 3600e3)) metaPull({ quiet: true }); }
 function normAcctName(s) { return normName(s).replace(/\b(ad|ads|account|new|read only|the|x|ht syndicate|hts)\b/g, " ").replace(/\s+/g, " ").trim(); }
 function suggestAccount(c) {
   const n = normAcctName(c.name + " " + (c.business || ""));
@@ -1911,10 +1922,16 @@ function pageSettings() {
     <div class="kv"><label><b>Form sync web app URL</b></label><input type="url" id="f_url" value="${h(formSync().url)}" placeholder="https://script.google.com/macros/s/…/exec">
     <label><b>Sync key</b></label><input type="password" id="f_key" value="${h(formSync().key)}"></div>
     <div class="row" style="margin-top:14px"><button class="primary" onclick="saveFormSync()">Save and check now</button>${isSheet() ? `<button onclick="syncFormServer()">Ask the Sheet to check now</button>` : ""}</div></div>
+  ${isSheet() ? `<div class="panel" style="margin-top:18px"><h2 style="margin-top:0">Team access</h2>
+    <p class="muted small">Your team opens the tracker with the <b>team link</b> and types the <b>team password</b> once. No web app URL, passcode or tokens needed. Everyone sees the same live data from the Google Sheet.</p>
+    <div class="row"><button class="primary" onclick="copyTeamLink()">Copy team link</button><button onclick="logout()">Log out on this browser</button></div>
+    <div class="kv" style="margin-top:14px"><label><b>New team password</b><div class="help">at least 6 characters</div></label><input type="password" id="tp_new" autocomplete="new-password">
+    <label><b>Type it again</b></label><input type="password" id="tp_new2" autocomplete="new-password"></div>
+    <div class="row" style="margin-top:10px"><button onclick="changeTeamPassword()">Change team password</button></div></div>` : ""}
   <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">Connection to the Google Sheet</h2>
     <p class="muted small">Status: ${isSheet() ? '<b class="ok">Connected</b>' : "<b>Not connected</b>, data is in this browser only"}. Set-up steps are in the <a href="https://github.com/surajmr134/AI-Agents/tree/main/delivery-tracker#readme" target="_blank">README</a>: create a Sheet, paste the Apps Script, run setup, deploy as a web app.</p>
     <div class="kv"><label><b>Web app URL</b></label><input type="url" id="c_url" value="${h(CONN.url || "")}" placeholder="https://script.google.com/macros/s/…/exec">
-    <label><b>Passcode</b></label><input type="password" id="c_key" value="${h(CONN.key || "")}" placeholder="shown when you run setup"></div>
+    <label><b>Team password</b></label><input type="password" id="c_key" value="${h(CONN.key || "")}" placeholder="shown when you run setup"></div>
     <div class="row" style="margin-top:14px"><button class="primary" onclick="connectSheet()">Save and connect</button>${isSheet() ? `<button onclick="disconnectSheet()">Disconnect</button>` : ""}${!isSheet() && DB.clients.length ? `<span class="muted small">After connecting, use "Copy this browser's data to the Sheet" below to move what you've entered.</span>` : ""}</div></div>
 
   <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">General</h2><div class="kv">
@@ -1946,6 +1963,30 @@ function pageSettings() {
     ${isSheet() && localStorage.getItem("dt_db") ? `<button onclick="pushLocalToSheet()">Copy this browser's data to the Sheet</button>` : ""}
     <button onclick="loadDemo()">Load sample data</button>${!isSheet() ? `<button class="danger" onclick="if(confirm('Delete all data in this browser?')){localStorage.removeItem('dt_db');DB=emptyDb();normalise();render()}">Clear this browser's data</button>` : ""}</div></div>`;
 }
+function pageLogin() {
+  return `<div class="panel" style="max-width:420px;margin:60px auto"><h1 style="margin-top:0">Team login</h1><p class="muted">Enter the team password to open the HT Syndicate Delivery Tracker. You only need to do this once on this browser.</p>
+  <form onsubmit="event.preventDefault();teamLogin()"><input type="password" id="team_pw" placeholder="Team password" autocomplete="current-password" style="width:100%">
+  <div class="row" style="margin-top:14px"><button class="primary" type="submit">Open the tracker</button></div></form>
+  <p class="small muted" style="margin-top:18px">Don't have the password? Ask Suraj.</p></div>`;
+}
+async function teamLogin() {
+  const key = document.getElementById("team_pw").value.trim(); if (!key) return;
+  try { const r = await fetch(CONN.url + "?key=" + encodeURIComponent(key)); const j = await r.json(); if (!j.ok) throw new Error(j.error); }
+  catch (e) { return toast(/wrong passcode/i.test(e.message) ? "That password isn't right" : "Couldn't reach the tracker: " + e.message, true); }
+  CONN.key = key; localStorage.setItem("dt_conn", JSON.stringify(CONN));
+  await loadAll(); render(); addWhatsappCharges(); toast("Welcome in");
+}
+function teamLink() { return location.origin + location.pathname + "#join=" + encodeURIComponent(CONN.url); }
+async function copyTeamLink() { try { await navigator.clipboard.writeText(teamLink()); toast("Team link copied. Send it to your team with the password."); } catch (e) { prompt("Copy this link:", teamLink()); } }
+async function changeTeamPassword() {
+  const a = document.getElementById("tp_new").value.trim(), b = document.getElementById("tp_new2").value.trim();
+  if (a.length < 6) return toast("Use at least 6 characters", true);
+  if (a !== b) return toast("The two passwords don't match", true);
+  if (!confirm("Change the team password? Everyone else will be asked for the new one next time they open the tracker.")) return;
+  try { await api({ action: "setPasscode", passcode: a }); } catch (e) { return toast(/unknown action/i.test(e.message) ? "The Sheet is running the old script. Paste the new Code.gs and deploy a new version first." : e.message, true); }
+  CONN.key = a; localStorage.setItem("dt_conn", JSON.stringify(CONN)); toast("Team password changed"); rerender();
+}
+function logout() { if (!confirm("Log out of the tracker on this browser?")) return; CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); localStorage.removeItem("dt_cache"); DB = emptyDb(); normalise(); render(); }
 async function connectSheet() {
   const url = document.getElementById("c_url").value.trim(), key = document.getElementById("c_key").value.trim();
   if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) return toast("That doesn't look like an Apps Script web app URL", true);
@@ -1985,6 +2026,7 @@ function formSync() {
   try { const fb = JSON.parse(localStorage.getItem("fb.settings") || "{}"); return { url: fb.formSyncUrl || "", key: fb.formSyncKey || "" }; } catch (e) { return { url: "", key: "" }; }
 }
 async function pullForm(quiet) {
+  if (needsLogin()) return;
   const f = formSync(); if (!f.url || !f.key || pullForm.busy) return;
   pullForm.busy = true;
   try {
@@ -2094,7 +2136,7 @@ async function loadDemo() {
 
 // ====================== start ======================
 async function addWhatsappCharges() { const wa = whatsappCharges(DB, S, TODAY); if (wa.length) { await saveRecs("payments", wa); rerender(); } }
-(async function start() { await loadAll(); render(); addWhatsappCharges(); metaAutoPull(); setInterval(metaAutoPull, 15 * 60e3); pullForm(true); setInterval(() => pullForm(true), 5 * 60e3); })();
+(async function start() { await loadAll(); render(); if (!needsLogin()) addWhatsappCharges(); metaAutoPull(); setInterval(metaAutoPull, 15 * 60e3); pullForm(true); setInterval(() => pullForm(true), 5 * 60e3); })();
 
 </script>
 </body>

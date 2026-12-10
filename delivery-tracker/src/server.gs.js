@@ -146,6 +146,11 @@ function doPost(e) {
     var role = checkKey(b.key);
     if (role === "sync" && !(b.action === "metaFunds" || (b.action === "bulk" && b.table === "meta"))) throw new Error("The sync key can only write Meta data");
     lock.waitLock(20000);
+    if (b.action === "setPasscode") {
+      if (role !== "full") throw new Error("Not allowed");
+      var np = String(b.passcode || "").trim(); if (np.length < 6) throw new Error("Use at least 6 characters");
+      props().setProperty("PASSCODE", np); return json({ ok: true });
+    }
     if (b.action === "metaFunds") return json({ ok: true, n: patchClients(b.updates) });
     if (b.action === "upsert") return json({ ok: true, n: upsertMany(b.table, [b.record]) });
     if (b.action === "bulk") return json({ ok: true, n: upsertMany(b.table, b.records || []) });
