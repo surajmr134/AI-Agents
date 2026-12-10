@@ -175,6 +175,12 @@ function lifecycle(c, today, S) {
   if (c.startDate && daysBetween(c.startDate, today) < num(S.newClientDays)) return "New";
   return "Active";
 }
+// Weekly rows loaded from a Meta pack (id "mcpw_...", dated the Monday) give way to live daily rows for the same client and week.
+function dedupeMeta(rows) {
+  var daily = {};
+  rows.forEach(function (r) { if (String(r.id).indexOf("mcpw_") !== 0) daily[r.clientId + "|" + weekStart(normDate(r.date))] = true; });
+  return rows.filter(function (r) { return String(r.id).indexOf("mcpw_") !== 0 || !daily[r.clientId + "|" + normDate(r.date)]; });
+}
 function isLive(c, today, S) { var l = lifecycle(c, today, S); return l !== "Churned" && l !== "Term ended"; }
 
 // ---------- milestones ----------
@@ -440,7 +446,7 @@ function readTable(t) {
     var o = {}; h.forEach(function (k, i) { o[k] = r[i] instanceof Date ? normDate(r[i]) : r[i]; }); return o;
   });
 }
-function readAll() { var db = {}; TABLES.forEach(function (t) { db[t] = readTable(t); }); return db; }
+function readAll() { var db = {}; TABLES.forEach(function (t) { db[t] = readTable(t); }); db.meta = dedupeMeta(db.meta); return db; }
 function toRow(h, rec) { return h.map(function (k) { var v = rec[k]; if (v === undefined || v === null) return ""; if (typeof v === "object") return JSON.stringify(v); return v; }); }
 
 function upsertMany(t, recs) {

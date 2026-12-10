@@ -57,6 +57,7 @@ function isSheet() { return !!(CONN.url && CONN.key); }
 function persistLocal() { try { localStorage.setItem(isSheet() ? "dt_cache" : "dt_db", JSON.stringify(DB)); } catch (e) { toast("Browser storage is full: connect the Google Sheet in Settings.", true); } }
 function normalise() {
   TABLE_NAMES.forEach((t) => { DB[t] = (DB[t] || []).map((r) => { const o = {}; for (const k in r) o[k] = typeof r[k] === "string" || typeof r[k] === "number" || typeof r[k] === "boolean" ? r[k] : r[k] === null ? "" : String(r[k]); o.id = String(o.id); return o; }); });
+  DB.meta = dedupeMeta(DB.meta);
   S = settingsFrom(DB);
 }
 async function api(body) {
@@ -83,6 +84,7 @@ async function loadAll() {
 async function saveRecs(table, recs) {
   recs.forEach((rec) => { const i = DB[table].findIndex((r) => r.id === rec.id); if (i >= 0) DB[table][i] = rec; else DB[table].push(rec); });
   if (table === "settings") S = settingsFrom(DB);
+  if (table === "meta") DB.meta = dedupeMeta(DB.meta);
   persistLocal();
   if (isSheet()) {
     try { for (let i = 0; i < recs.length; i += 400) await api({ action: "bulk", table, records: recs.slice(i, i + 400) }); }
@@ -830,10 +832,51 @@ function metaLinkTable() {
   return `<details ${cl.some((c) => !c.adAccountId) ? "open" : ""}><summary><b>Link clients to their Meta ad accounts</b> (${cl.filter((c) => c.adAccountId).length} of ${cl.length} linked · ${META_ACCOUNTS.length} ad accounts visible)</summary>
   <div class="tbl-wrap" style="margin-top:10px"><table class="t"><thead><tr><th>Client</th><th>Ad account</th><th>Suggested</th></tr></thead><tbody>${cl.map((c) => { const sug = !c.adAccountId && suggestAccount(c); return `<tr><td><b>${h(c.name)}</b></td><td><select style="width:auto;max-width:420px" onchange="linkAccount('${h(c.id)}',this.value)"><option value="">(not linked)</option>${META_ACCOUNTS.map((a) => `<option value="${h(a.id)}" ${"act_" + String(c.adAccountId).replace(/^act_/, "") === a.id ? "selected" : ""}>${h(a.name)}${a.biz ? " · " + h(a.biz) : ""}</option>`).join("")}</select></td><td>${sug ? `<button class="sm" onclick="linkAccount('${h(c.id)}','${h(sug.id)}')">Use “${h(sug.name)}”</button>` : ""}</td></tr>`; }).join("")}</tbody></table></div></details>`;
 }
+// ---- Meta pack: weekly numbers pulled for us through the Meta MCP, loaded from a file (no token needed) ----
+// Rows get ids "mcpw_<client>_<monday>". Once live daily rows exist for a week, the logic layer hides the weekly row (dedupeMeta).
+function importMetaPack() {
+  const inp = document.createElement("input"); inp.type = "file"; inp.accept = ".json,application/json";
+  inp.onchange = async () => {
+    let pack; try { pack = JSON.parse(await inp.files[0].text()); } catch (e) { return toast("That isn't a Meta pack file", true); }
+    if (!pack || pack.kind !== "dt-meta-pack" || !Array.isArray(pack.accounts)) return toast("That isn't a Meta pack file", true);
+    const known = {}; META_ACCOUNTS.forEach((a) => (known[a.id] = a));
+    pack.accounts.forEach((a) => { if (!known[a.id]) META_ACCOUNTS.push({ id: a.id, name: a.name, biz: a.biz || "", status: 1, spent: 0, cap: 0 }); });
+    localStorage.setItem("dt_meta_accounts", JSON.stringify(META_ACCOUNTS));
+    const cl = DB.clients.filter((c) => c.status !== "churned");
+    const recent = addDays(TODAY, -45);
+    const taken = {};
+    const fields = pack.accounts.map((a) => {
+      const spend = a.weeks.reduce((t, w) => t + num(w[1]), 0);
+      const linked = cl.find((c) => c.adAccountId && "act_" + String(c.adAccountId).replace(/^act_/, "") === a.id);
+      let def = linked ? linked.id : "";
+      if (!def) { const n = (normAcctName(a.name) + " " + normAcctName(a.biz)).split(" ").filter((w) => w.length > 2); let best = 0; cl.filter((c) => !c.adAccountId && !taken[c.id]).forEach((c) => { const cn = normAcctName(c.name + " " + (c.business || "")).split(" "); const hit = n.filter((w) => cn.includes(w)).length; if (hit > best) { best = hit; def = c.id; } }); }
+      if (def) taken[def] = true;
+      if (!def && a.weeks.some((w) => w[0] >= recent && num(w[1]) > 0)) def = "__new";
+      return { k: a.id, label: a.name + (a.biz && a.biz !== a.name ? " · " + a.biz : ""), type: "select", def, help: `${fmtMoney(spend)} spent in ${a.weeks.length} weeks with ads`, options: [["", "Skip"], ["__new", "Add as a new client"]].concat(cl.map((c) => [c.id, c.name])) };
+    });
+    openForm("Load Meta numbers", fields, {}, async (out) => {
+      const newClients = [], upd = [], rows = [];
+      for (const a of pack.accounts) {
+        const choice = out[a.id]; if (!choice) continue;
+        let c;
+        if (choice === "__new" && (c = newClients.find((x) => x.name === (a.biz || a.name)))) { /* same business, second ad account: same client */ }
+        else if (choice === "__new") { c = { id: uid("c"), name: a.biz || a.name, business: a.name, email: "", phone: "", plan: "", manager: "", startDate: "", firstLeadDate: "", endDate: "", contractValue: 0, adAccountId: a.id, status: "active", notes: "Added from the Meta pack. Fill in plan and start date.", createdAt: TODAY }; newClients.push(c); }
+        else { c = clientById(choice); if (!c.adAccountId) upd.push(Object.assign({}, c, { adAccountId: a.id })); }
+        a.weeks.forEach((w) => rows.push({ id: "mcpw_" + c.id + "_" + w[0], clientId: c.id, date: w[0], spend: num(w[1]), impressions: num(w[2]), reach: num(w[3]), clicks: num(w[4]), leads: num(w[5]), purchases: num(w[6]), purchaseValue: num(w[7]) }));
+      }
+      if (newClients.length) await saveRecs("clients", newClients);
+      if (upd.length) await saveRecs("clients", upd);
+      if (rows.length) await saveRecs("meta", rows);
+      toast(`Loaded ${rows.length} weeks of Meta numbers${newClients.length ? ", added " + newClients.length + " clients" : ""}${upd.length ? ", linked " + upd.length + " ad accounts" : ""}`);
+      location.hash = "#/meta"; rerender();
+    }, { saveLabel: "Load numbers", intro: `Pulled from Meta on ${h(fmtDate(pack.generatedAt))} (${h(fmtDate(pack.since))} to ${h(fmtDate(pack.until))}, one row per week). Pick the client for each ad account. Once Meta is connected with a token, live daily numbers replace these weeks on their own.` });
+  };
+  inp.click();
+}
 function metaStatusLine() {
-  if (!metaToken()) return `<div class="notice warn">Meta isn't connected yet. <a href="#/settings">Connect Meta in Settings</a> to pull every client's ad numbers here automatically.</div>`;
+  if (!metaToken()) return `<div class="notice warn">Meta isn't connected yet. <a href="#/settings">Connect Meta in Settings</a> to pull every client's ad numbers here automatically. Got a Meta pack file? <button class="sm" onclick="importMetaPack()">Load Meta pack file</button></div>`;
   const t = metaLastPull();
-  return `<div class="notice">Live from Meta · last pulled ${t ? new Date(t).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "never"} · refreshes on its own every 3 hours while the tracker is open <button class="sm" onclick="metaPull()">Pull now</button> <button class="sm" onclick="metaPull({full:true,days:400})">Reload last 13 months</button></div>`;
+  return `<div class="notice">Live from Meta · last pulled ${t ? new Date(t).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "never"} · refreshes on its own every 3 hours while the tracker is open <button class="sm" onclick="metaPull()">Pull now</button> <button class="sm" onclick="importMetaPack()">Load Meta pack file</button> <button class="sm" onclick="metaPull({full:true,days:400})">Reload last 13 months</button></div>`;
 }
 async function saveMetaToken() {
   const t = document.getElementById("m_token").value.trim();

@@ -75,7 +75,7 @@ function readTable(t) {
     var o = {}; h.forEach(function (k, i) { o[k] = r[i] instanceof Date ? normDate(r[i]) : r[i]; }); return o;
   });
 }
-function readAll() { var db = {}; TABLES.forEach(function (t) { db[t] = readTable(t); }); return db; }
+function readAll() { var db = {}; TABLES.forEach(function (t) { db[t] = readTable(t); }); db.meta = dedupeMeta(db.meta); return db; }
 function toRow(h, rec) { return h.map(function (k) { var v = rec[k]; if (v === undefined || v === null) return ""; if (typeof v === "object") return JSON.stringify(v); return v; }); }
 
 function upsertMany(t, recs) {

@@ -46,6 +46,10 @@ The Meta Command Centre reads straight from Meta in the browser. No Google Sheet
 
 The tracker pulls the last 6 months the first time. After that it refreshes by itself when it's opened and every 3 hours while it stays open. Daily rows are saved with the rest of the tracker's data, so the weekly, monthly and yearly comparisons keep working. If the ad account has a spending limit, the funds left on it feed the low-budget reminders.
 
+### Meta pack file (no token needed)
+
+A Meta pack is a JSON file of weekly numbers per ad account (spend, impressions, reach, clicks, leads, purchases, purchase value), pulled for you through the Meta MCP connector. In the Meta Command Centre, click **Load Meta pack file** and pick the file. Each ad account is matched to a client, or you can add it as a new client or skip it. Weekly rows are stored with ids `mcpw_<client>_<monday>`. Once live daily numbers arrive for the same client and week (token pull or the Sheet's daily sync), the weekly row is hidden, so nothing is counted twice. Pack files hold client ad data: keep them out of this repository.
+
 ## Automations
 
 They all run inside the Sheet's Apps Script and need keys in **Project Settings → Script properties**. Keys go there and nowhere else, never in the page or in chat.
