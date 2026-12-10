@@ -15,6 +15,8 @@ let CONN = JSON.parse(localStorage.getItem("dt_conn") || "{}"); // {url, key}
   history.replaceState(null, "", location.pathname + "#/");
 })();
 function needsLogin() { return !!(CONN.url && !CONN.key); }
+// Someone who opened the plain address (not the team link) on a fresh browser: show how to get in instead of an empty demo.
+function needsTeamLink() { return !CONN.url && !localStorage.getItem("dt_db") && !localStorage.getItem("dt_local_ok"); }
 let META_TOKEN = false, ZOOM = false;
 const UI = { gran: "month", period: null, metaMetric: "spend", perfMetric: "revenue", payMetric: "cash", clientTab: "overview", filters: {} };
 
@@ -123,6 +125,7 @@ function render() {
   conn.className = isSheet() ? "" : "local";
   conn.onclick = () => (location.hash = "#/settings");
   const y = scrollY;
+  if (!needsLogin() && needsTeamLink() && r.name !== "settings") { document.getElementById("nav").style.visibility = "hidden"; $app.innerHTML = pageNoLink(); return; }
   if (needsLogin()) { document.getElementById("nav").style.visibility = "hidden"; $app.innerHTML = pageLogin(); setTimeout(() => { const i = document.getElementById("team_pw"); if (i) i.focus(); }); return; }
   document.getElementById("nav").style.visibility = "";
   try { $app.innerHTML = (ROUTES[r.name] || pageDashboard)(r.arg); }
@@ -1233,12 +1236,18 @@ function pageLogin() {
   return `<div class="panel" style="max-width:420px;margin:60px auto"><h1 style="margin-top:0">Team login</h1><p class="muted">Enter the team password to open the HT Syndicate Delivery Tracker. You only need to do this once on this browser.</p>
   <form onsubmit="event.preventDefault();teamLogin()"><input type="password" id="team_pw" placeholder="Team password" autocomplete="current-password" style="width:100%">
   <div class="row" style="margin-top:14px"><button class="primary" type="submit">Open the tracker</button></div></form>
+  <p id="login_err" class="down" style="margin-top:12px"></p>
   <p class="small muted" style="margin-top:18px">Don't have the password? Ask Suraj.</p></div>`;
+}
+function pageNoLink() {
+  return `<div class="panel" style="max-width:460px;margin:60px auto"><h1 style="margin-top:0">Open the team link</h1><p class="muted">To see the team's tracker, open the <b>team link</b> Suraj sent you (it ends in <code>#join=…</code>), then type the team password.</p>
+  <p class="small muted">Suraj: get the link in Settings → Team access → Copy team link.</p>
+  <div class="row" style="margin-top:14px"><button onclick="localStorage.setItem('dt_local_ok','1');render()">Use the tracker on this browser only</button><a class="btn" href="#/settings">Settings</a></div></div>`;
 }
 async function teamLogin() {
   const key = document.getElementById("team_pw").value.trim(); if (!key) return;
   try { const r = await fetch(CONN.url + "?key=" + encodeURIComponent(key)); const j = await r.json(); if (!j.ok) throw new Error(j.error); }
-  catch (e) { return toast(/wrong passcode/i.test(e.message) ? "That password isn't right" : "Couldn't reach the tracker: " + e.message, true); }
+  catch (e) { const msg = /wrong passcode/i.test(e.message) ? "That password isn't right. Check it with Suraj (it's case-sensitive)." : "Couldn't reach the tracker's Google Sheet (" + e.message + "). Ask Suraj to check the Apps Script is deployed with access set to “Anyone”."; const el = document.getElementById("login_err"); if (el) el.textContent = msg; return toast(msg, true); }
   CONN.key = key; localStorage.setItem("dt_conn", JSON.stringify(CONN));
   await loadAll(); render(); addWhatsappCharges(); toast("Welcome in");
 }
