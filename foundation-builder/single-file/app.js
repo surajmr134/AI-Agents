@@ -612,6 +612,7 @@ function emitJob(type, data) { if (job) for (const l of job.listeners) l(type, d
 
 async function startJob(projectId, steps, feedback) {
   if (job) throw new Error("A step is already running. Wait for it or stop it first.");
+  if (clientJob) throw new Error("The client document is being written. Wait for it or stop it first.");
   job = { projectId, step: steps[0], queue: [...steps], text: "", thinking: "", status: "Starting…", abort: new AbortController(), listeners: new Set() };
   const j = job;
   (async () => {
@@ -661,7 +662,7 @@ async function startJob(projectId, steps, feedback) {
 }
 
 function stopJob() { if (job) { job.queue = []; job.abort.abort(); } }
-window.addEventListener("beforeunload", (e) => { if (job) { e.preventDefault(); e.returnValue = ""; } });
+window.addEventListener("beforeunload", (e) => { if (job || clientJob) { e.preventDefault(); e.returnValue = ""; } });
 
 // ============================================================ export: Markdown and .docx (built in the browser, no library)
 function projectToMarkdown(p, only) {
@@ -946,6 +947,7 @@ async function route() {
     if (parts[0] === "intel") return await viewIntel();
     if (parts[0] === "frameworks") return await viewFrameworks(parts[1]);
     if (parts[0] === "p" && parts[2] === "intake") return await viewIntake(parts[1]);
+    if (parts[0] === "p" && parts[2] === "client") return await viewClientDoc(parts[1]);
     if (parts[0] === "p") return await viewProject(parts[1], parts[2]);
     return await viewHome();
   } catch (e) {
@@ -1209,6 +1211,7 @@ async function viewProject(id, stepId) {
       <button id="exportDocx">Export .docx</button>
       <button id="exportMd">Export .md</button>
       <button id="backupOne" title="Save this client to a file you can restore later">Back up</button>
+      <a class="btn primary" href="#/p/${id}/client" title="One clean PDF for the client: final decisions, why, outcome and next steps">Client PDF</a>
     </div>
     <div class="project">
       <div class="panel steps">
@@ -1450,6 +1453,217 @@ async function viewProject(id, stepId) {
     const prev = viewCleanup;
     viewCleanup = async () => { running.listeners.delete(listener); await prev?.(); };
     if (isRunningHere) paint();
+  }
+}
+
+// ============================================================ client document (clean, client-facing PDF of the whole foundation)
+const CLIENT_STEPS = STEPS.filter((s) => s.id !== "diagnosis"); // the diagnosis is internal
+const CLIENT_TITLES = { niche: "Your micro-niche", positioning: "Your positioning", avatar: "Your ideal client", offer: "Your offer", ads: "Your ad scripts", landing: "Your landing page", vsl1: "Your VSL 1 (before the call)", vsl2: "Your VSL 2 (after booking)" };
+const hashStr = (t) => { let h = 5381; for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
+const sectionSource = (st) => hashStr(`${st?.output || ""}\u0000${st?.notes || ""}`);
+const clientDocOf = (p) => p.clientDoc || { sections: {}, summary: null };
+function clientDocState(p) {
+  const cd = clientDocOf(p);
+  const missing = CLIENT_STEPS.filter((s) => !hasOutput(p.steps[s.id]));
+  const rows = CLIENT_STEPS.map((s) => {
+    const sec = cd.sections[s.id];
+    return { step: s, sec, state: !sec?.text ? "missing" : sec.basedOn !== sectionSource(p.steps[s.id]) ? "stale" : "ok" };
+  });
+  const summaryBasis = hashStr(rows.map((r) => r.sec?.text || "").join("\u0000"));
+  const summaryState = !cd.summary?.text ? "missing" : cd.summary.basedOn !== summaryBasis ? "stale" : "ok";
+  return { cd, missing, rows, summaryBasis, summaryState };
+}
+async function clientPromptContext(p) {
+  // The same context for every section, so it is cached after the first call.
+  let context = `# Client: ${p.name}\n\n## Onboarding answers\n\n${intakeToMarkdown(p.answers, "")}\n\n---\n\n# The agency's internal foundation document\n\nWhere the owner has written decisions or corrections for a step, they override that step's recommendations.\n`;
+  for (const s of CLIENT_STEPS) {
+    const st = p.steps[s.id];
+    context += `\n\n<step id="${s.id}" name="${s.title}">\n`;
+    if (st?.notes?.trim()) context += `<owner_decisions>\n${st.notes.trim()}\n</owner_decisions>\n`;
+    context += `<internal_output>\n${(st?.output || "").trim()}\n</internal_output>\n</step>`;
+  }
+  return context;
+}
+
+let clientJob = null; // { projectId, current, status, abort, listeners }
+async function buildClientDoc(id, { only } = {}) {
+  if (job) throw new Error("A step is still generating. Wait for it to finish first.");
+  if (clientJob) throw new Error("The client document is already being written.");
+  const j = clientJob = { projectId: id, current: "", status: "Starting…", abort: new AbortController(), listeners: new Set() };
+  const emit = (t, d) => { for (const l of j.listeners) l(t, d); };
+  (async () => {
+    try {
+      let p = await Store.get(id);
+      const st0 = clientDocState(p);
+      if (st0.missing.length) throw new Error("Generate these steps first: " + st0.missing.map((s) => s.title).join(", "));
+      const system = `${await frameworkText("00-core.md")}\n\n---\n\n${await frameworkText("10-client-document.md")}`;
+      const context = await clientPromptContext(p);
+      const todo = st0.rows.filter((r) => (only ? only.includes(r.step.id) : r.state !== "ok"));
+      for (const r of todo) {
+        if (j.abort.signal.aborted) break;
+        j.current = r.step.id; j.status = `Writing “${CLIENT_TITLES[r.step.id]}”…`; emit("status", j.status);
+        const source = sectionSource(p.steps[r.step.id]);
+        const result = await runClaude({ system, context, instruction: `# Your task now: ${CLIENT_TITLES[r.step.id]}\n\nWrite the client-facing version of the internal step "${r.step.title}" (step id ${r.step.id}) following the client document format. Use "${CLIENT_TITLES[r.step.id]}" as the top heading. Apply the owner's decisions for this step. Reproduce every script, page section and message in full.\n\nOutput only the finished Markdown section, starting with its top-level heading.` }, 0, {
+          signal: j.abort.signal,
+          onStatus: (m) => { j.status = `${CLIENT_TITLES[r.step.id]}: ${m}`; emit("status", j.status); },
+          onText: () => {}, onThinking: () => {}, onReset: () => {},
+        });
+        if (!result.text.trim()) throw new Error("Claude returned an empty answer. Try again.");
+        p = await updateProject(id, (x) => { x.clientDoc ??= { sections: {}, summary: null }; x.clientDoc.sections[r.step.id] = { text: result.text, basedOn: source, at: nowIso(), edited: false }; });
+        emit("section", r.step.id);
+      }
+      const st1 = clientDocState(p);
+      if (!j.abort.signal.aborted && !only?.length && st1.rows.every((r) => r.sec?.text) && st1.summaryState !== "ok") {
+        j.current = "summary"; j.status = "Writing the summary and 30-day action plan…"; emit("status", j.status);
+        const sections = st1.rows.map((r) => r.sec.text).join("\n\n---\n\n");
+        const result = await runClaude({ system, context: `# Client: ${p.name}\n\n# The client-facing foundation sections\n\n${sections}`, instruction: `# Your task now: Your foundation at a glance\n\nWrite the opening section of the client's foundation document, using only the sections above. Use exactly these headings:\n\n# Your foundation at a glance\n## Who you serve\n## What makes you the only choice\n## Your offer (name, price, guarantee, in brief)\n## How clients will find and buy from you (ad → landing page → VSL 1 → call → VSL 2, one line each)\n## Your 30-day action plan (week by week, concrete)\n## Everything we need from you (every open request from the sections, merged and de-duplicated; omit if none)\n\nKeep it to about one to two pages. Warm, direct, "you" and "we". No new facts beyond the sections.\n\nOutput only the finished Markdown section, starting with its top-level heading.` }, 0, {
+          signal: j.abort.signal, onStatus: (m) => { j.status = `Summary: ${m}`; emit("status", j.status); }, onText: () => {}, onThinking: () => {}, onReset: () => {},
+        });
+        await updateProject(id, (x) => { x.clientDoc.summary = { text: result.text, basedOn: st1.summaryBasis, at: nowIso() }; });
+        emit("section", "summary");
+      }
+      emit("done", null);
+    } catch (e) {
+      emit("error", j.abort.signal.aborted ? "Stopped." : (e?.message || String(e)));
+    } finally {
+      clientJob = null;
+      for (const l of j.listeners) l("idle", null);
+    }
+  })();
+}
+
+function clientDocMarkdown(p) {
+  const { cd, rows } = clientDocState(p);
+  const parts = [];
+  if (cd.summary?.text) parts.push(cd.summary.text.trim());
+  for (const r of rows) if (r.sec?.text) parts.push(r.sec.text.trim());
+  return `# ${p.name}: Your Marketing Foundation\n\n_Prepared by HT Syndicate · ${new Date().toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" })}_\n\n${parts.map((x) => x.replace(/^(#{1,5}) /gm, "#$1 ")).join("\n\n---\n\n")}\n`;
+}
+
+/** Opens the client document as a print-ready page; the browser's "Save as PDF" makes the file. */
+function printClientDoc(p) {
+  const { cd, rows } = clientDocState(p);
+  const date = new Date().toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" });
+  const secs = [cd.summary?.text, ...rows.map((r) => r.sec?.text)].filter(Boolean);
+  const titleOf = (t) => (/^#\s+(.+)$/m.exec(t)?.[1] || "").trim();
+  const title = `${p.name} - Marketing Foundation`;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>
+    @page { size: A4; margin: 18mm 16mm 20mm; }
+    * { box-sizing: border-box; }
+    body { font: 11pt/1.55 Georgia, "Times New Roman", serif; color: #171a33; margin: 0; }
+    h1, h2, h3, h4, .cover, .toc { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #12142a; }
+    .cover { height: 250mm; display: flex; flex-direction: column; justify-content: center; border-left: 6px solid #c9a45c; padding-left: 14mm; page-break-after: always; }
+    .cover small { letter-spacing: .25em; color: #a8853f; font-weight: 700; font-size: 10pt; }
+    .cover h1 { font-size: 34pt; line-height: 1.1; margin: 10px 0 6px; }
+    .cover p { font-size: 13pt; color: #555a78; margin: 4px 0; }
+    .toc { page-break-after: always; } .toc h2 { font-size: 18pt; } .toc ol { font-size: 12pt; line-height: 2; }
+    section { page-break-before: always; } section:first-of-type { page-break-before: auto; }
+    h1 { font-size: 22pt; border-bottom: 2px solid #c9a45c; padding-bottom: 6px; margin: 0 0 14px; }
+    h2 { font-size: 14pt; margin: 20px 0 6px; } h3 { font-size: 12pt; margin: 16px 0 4px; }
+    h2, h3, h4 { page-break-after: avoid; } p, li { orphans: 3; widows: 3; }
+    table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 10pt; page-break-inside: avoid; }
+    th, td { border: 1px solid #d4d7e3; padding: 6px 8px; text-align: left; vertical-align: top; } th { background: #f6f7fb; }
+    blockquote { margin: 10px 0; padding: 6px 12px; border-left: 3px solid #c9a45c; background: #fbf5e8; }
+    code, pre { font-family: Consolas, monospace; font-size: 9.5pt; white-space: pre-wrap; }
+    a { color: #12142a; }
+    .bar { position: sticky; top: 0; background: #14172f; color: #fff; padding: 10px 16px; font: 14px system-ui, sans-serif; display: flex; gap: 12px; align-items: center; }
+    .bar button { font: inherit; padding: 6px 14px; border-radius: 8px; border: 0; background: #c9a45c; color: #14172f; font-weight: 700; cursor: pointer; }
+    .page { max-width: 180mm; margin: 0 auto; padding: 10mm 0; }
+    @media print { .bar { display: none; } .page { padding: 0; max-width: none; } }
+  </style></head><body>
+  <div class="bar"><button onclick="print()">Save as PDF</button><span>In the print window, choose <b>Save as PDF</b> as the destination.</span></div>
+  <div class="page">
+    <div class="cover"><small>HT SYNDICATE</small><h1>${esc(p.name)}</h1><p>Your Marketing Foundation</p><p>${esc(date)}</p></div>
+    <div class="toc"><h2>Contents</h2><ol>${secs.map((t) => `<li>${esc(titleOf(t))}</li>`).join("")}</ol></div>
+    ${secs.map((t) => `<section>${md(t)}</section>`).join("\n")}
+  </div></body></html>`;
+  const w = window.open("", "_blank");
+  if (w) {
+    w.document.open(); w.document.write(html); w.document.close();
+    setTimeout(() => { try { w.focus(); w.print(); } catch { /* the page has its own button */ } }, 400);
+    return;
+  }
+  // Pop-ups blocked: print from a hidden frame instead.
+  const f = document.createElement("iframe");
+  f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0";
+  document.body.appendChild(f);
+  f.contentDocument.open(); f.contentDocument.write(html); f.contentDocument.close();
+  setTimeout(() => { f.contentWindow.focus(); f.contentWindow.print(); setTimeout(() => f.remove(), 60000); }, 400);
+}
+
+async function viewClientDoc(id) {
+  const p = await Store.get(id);
+  if (!p) return h(`<div class="error">Client not found. <a href="#/">Back to clients</a></div>`);
+  const { cd, missing, rows, summaryState } = clientDocState(p);
+  const running = clientJob && clientJob.projectId === id ? clientJob : null;
+  const busyElsewhere = (clientJob && !running) || job;
+  const todo = rows.filter((r) => r.state !== "ok").length + (summaryState !== "ok" ? 1 : 0);
+  const any = rows.some((r) => r.sec?.text);
+  const complete = rows.every((r) => r.sec?.text) && cd.summary?.text;
+  const badge = (state, edited) => state === "missing" ? '<span class="badge">not written</span>' : state === "stale" ? '<span class="badge running" title="The step or your decisions changed after this was written">out of date</span>' : edited ? '<span class="badge approved">edited by you</span>' : '<span class="badge approved">ready</span>';
+  h(`
+    <div class="row" style="margin-bottom:6px"><a href="#/p/${id}">← ${esc(p.name)}</a></div>
+    <div class="row" style="margin-bottom:12px">
+      <h1 style="margin:0">Client document</h1><span class="spacer"></span>
+      ${running ? `<button class="danger" id="stopCd">Stop</button>` : `<button class="${complete && !todo ? "" : "primary"}" id="buildCd" ${missing.length || busyElsewhere || !todo ? "disabled" : ""}>${!any ? "Write client document" : todo ? `Update ${todo} part${todo > 1 ? "s" : ""}` : "Up to date"}</button>`}
+      <button class="${complete && !todo ? "primary" : ""}" id="pdfCd" ${any ? "" : "disabled"}>Download PDF</button>
+      <button id="docxCd" ${any ? "" : "disabled"}>Download Word</button>
+    </div>
+    <p class="muted" style="margin-top:0">One clean document for the client: for each step, only the final decision, why we chose it, what it means for them, the full deliverable (scripts and copy), and their next steps. Options you didn't pick, scoring of rejected ideas, the diagnosis and the "Working with us" answers are left out. Your decisions on each step are applied.</p>
+    ${missing.length ? `<div class="notice warn">Finish the foundation first. Still to generate: ${missing.map((s) => `<a href="#/p/${id}/${s.id}">${esc(s.title)}</a>`).join(", ")}.</div>` : ""}
+    ${busyElsewhere && !running ? `<div class="status">Something else is generating right now. You can write the client document when it finishes.</div>` : ""}
+    ${running ? `<div class="status" id="cdStatus">${esc(running.status)}</div>` : ""}
+    <div id="cdError"></div>
+    ${!any && !running && !missing.length ? `<div class="panel"><p style="margin:0">Click <b>Write client document</b>. Claude rewrites each of the ${CLIENT_STEPS.length} steps into its client version, then writes a one-page summary with a 30-day action plan. It takes a few minutes; keep this tab open.</p></div>` : ""}
+    ${any ? `
+    <div class="panel" style="margin-bottom:16px">
+      <div class="row"><h2 style="margin:0">Your foundation at a glance</h2>${badge(summaryState)}<span class="spacer"></span></div>
+      ${cd.summary?.text ? `<div class="doc">${md(cd.summary.text)}</div>` : `<p class="muted">Written after all sections are ready.</p>`}
+    </div>
+    ${rows.map((r) => `
+    <div class="panel" style="margin-bottom:16px" id="sec-${r.step.id}">
+      <div class="row"><h2 style="margin:0">${esc(CLIENT_TITLES[r.step.id])}</h2>${badge(r.state, r.sec?.edited)}<span class="spacer"></span>
+        ${r.sec?.text ? `<button data-edit="${r.step.id}">Edit</button>` : ""}
+        ${!running && !busyElsewhere && !missing.length ? `<button data-redo="${r.step.id}">${r.sec?.text ? "Rewrite" : "Write"}</button>` : ""}</div>
+      ${r.sec?.text ? `<div class="doc" data-view="${r.step.id}">${md(r.sec.text)}</div>
+        <div data-editor="${r.step.id}" style="display:none"><textarea class="code" style="min-height:420px">${esc(r.sec.text)}</textarea>
+          <div class="row" style="margin-top:8px"><button class="primary" data-save="${r.step.id}">Save</button><button data-cancel="${r.step.id}">Cancel</button></div></div>` : `<p class="muted">Not written yet.</p>`}
+    </div>`).join("")}` : ""}`);
+
+  if ($("buildCd")) $("buildCd").onclick = async () => {
+    const edited = rows.filter((r) => r.state === "stale" && r.sec?.edited);
+    if (edited.length && !confirm(`Your hand edits to ${edited.map((r) => CLIENT_TITLES[r.step.id]).join(", ")} will be replaced because the step changed. Continue?`)) return;
+    try { await buildClientDoc(id); route(); } catch (e) { alert(e.message); }
+  };
+  if ($("stopCd")) $("stopCd").onclick = () => { clientJob?.abort.abort(); $("stopCd").disabled = true; $("stopCd").textContent = "Stopping…"; };
+  $("pdfCd").onclick = async () => {
+    const fresh = await Store.get(id); const st = clientDocState(fresh);
+    const gaps = st.rows.filter((r) => r.state !== "ok").length + (st.summaryState !== "ok" ? 1 : 0);
+    if (gaps && !confirm(`${gaps} part${gaps > 1 ? "s are" : " is"} not written or out of date. Download the PDF anyway?`)) return;
+    printClientDoc(fresh);
+  };
+  $("docxCd").onclick = async () => { const fresh = await Store.get(id); download(`${safeName(fresh.name)}-marketing-foundation.docx`, markdownToDocx(clientDocMarkdown(fresh))); };
+  document.querySelectorAll("[data-redo]").forEach((b) => b.onclick = async () => {
+    const sid = b.dataset.redo; const sec = cd.sections[sid];
+    if (sec?.edited && !confirm("Replace your hand edits to this section?")) return;
+    try { await buildClientDoc(id, { only: [sid] }); route(); } catch (e) { alert(e.message); }
+  });
+  document.querySelectorAll("[data-edit]").forEach((b) => b.onclick = () => { const sid = b.dataset.edit; document.querySelector(`[data-view="${sid}"]`).style.display = "none"; document.querySelector(`[data-editor="${sid}"]`).style.display = ""; });
+  document.querySelectorAll("[data-cancel]").forEach((b) => b.onclick = () => route());
+  document.querySelectorAll("[data-save]").forEach((b) => b.onclick = async () => {
+    const sid = b.dataset.save; const text = document.querySelector(`[data-editor="${sid}"] textarea`).value;
+    await updateProject(id, (x) => { Object.assign(x.clientDoc.sections[sid], { text, edited: true }); });
+    route();
+  });
+  if (running) {
+    const listener = (type, data) => {
+      if (type === "status") { const el = $("cdStatus"); if (el) el.textContent = data; }
+      else if (type === "error") { const el = $("cdError"); if (el) el.innerHTML = `<div class="error">${esc(data)}</div>`; }
+      else if (type === "idle") { const err = $("cdError")?.innerHTML; route().then(() => { if (err && $("cdError")) $("cdError").innerHTML = err; }); }
+      else if (type === "section") route();
+    };
+    running.listeners.add(listener);
+    viewCleanup = async () => { running.listeners.delete(listener); };
   }
 }
 
