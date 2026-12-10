@@ -36,13 +36,23 @@ Plans: HTSyndicate VIP (90 days counted from the first lead on the client's cale
 
 After changing `Code.gs` later: paste the new version, then **Deploy → Manage deployments → Edit → Version: New version → Deploy** (the URL stays the same).
 
+## Meta Command Centre: live from Meta
+
+The Meta Command Centre reads straight from Meta in the browser. No Google Sheet or script is involved.
+
+1. Get a Meta access token with `ads_read`. The token needs access to every client ad account. For a token that doesn't expire, use **Meta Business Settings → Users → System users → Add**. Make the system user an admin, assign it all client ad accounts, then click **Generate token** with `ads_read` and expiry set to never.
+2. In the tracker, go to **Settings → Meta**. Paste the token, then click **Save and pull data**. The token is saved in that browser only and is sent only to Meta.
+3. In the **Meta Command Centre**, link each client to their ad account. The page suggests matches by name.
+
+The tracker pulls the last 6 months the first time. After that it refreshes by itself when it's opened and every 3 hours while it stays open. Daily rows are saved with the rest of the tracker's data, so the weekly, monthly and yearly comparisons keep working. If the ad account has a spending limit, the funds left on it feed the low-budget reminders.
+
 ## Automations
 
 They all run inside the Sheet's Apps Script and need keys in **Project Settings → Script properties**. Keys go there and nowhere else, never in the page or in chat.
 
 | What | When | Script properties |
 |---|---|---|
-| Meta ads data per client (account-level, daily rows) | every morning ~7 AM, plus **Sync now** in the page | `META_TOKEN`: a system-user token from the Business Manager that has access to the clients' ad accounts (Business settings → Users → System users → Generate token, with `ads_read`). Put each client's ad account ID on the client. |
+| Meta ads data per client (optional: only if you also want the Sheet to pull Meta without the page open) | every morning ~7 AM | `META_TOKEN`: a system-user token from the Business Manager that has access to the clients' ad accounts (Business settings → Users → System users → Generate token, with `ads_read`). Put each client's ad account ID on the client. |
 | Zoom attendance for live calls and mock rooms | every 3 hours | `ZOOM_ACCOUNT_ID`, `ZOOM_CLIENT_ID`, `ZOOM_CLIENT_SECRET` from a Zoom **Server-to-Server OAuth** app (scopes to read past meetings and participants). Put each recurring meeting ID in Settings → Attendance. Clients are matched by email or name; add other names they join with on the client. |
 | Reminder emails | every morning ~9 AM, plus **Send today's reminders now** | none (sent from the Sheet owner's Gmail; 100 a day on a free Gmail, 1,500 on Workspace) |
 

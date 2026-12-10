@@ -103,7 +103,24 @@ function deleteRow(t, id) {
 
 // ---------- web API ----------
 function json(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
-function checkKey(k) { var p = props().getProperty("PASSCODE"); if (!p || String(k) !== p) throw new Error("Wrong passcode"); }
+// Returns "full" for the team passcode, "sync" for the optional SYNC_KEY (used by the scheduled Meta sync: read + Meta writes only).
+function checkKey(k) {
+  var p = props().getProperty("PASSCODE"), sk = props().getProperty("SYNC_KEY");
+  if (p && String(k) === p) return "full";
+  if (sk && String(k) === sk) return "sync";
+  throw new Error("Wrong passcode");
+}
+function patchClients(updates) {
+  var sh = sheetFor("clients"), h = headers(sh), last = sh.getLastRow(); if (last < 2) return 0;
+  var ids = sh.getRange(2, 1, last - 1, 1).getValues().map(function (r) { return String(r[0]); });
+  var n = 0;
+  (updates || []).forEach(function (u) {
+    var row = ids.indexOf(String(u.id)); if (row < 0) return;
+    ["metaFundsLeft", "metaFundsAt"].forEach(function (k) { var col = h.indexOf(k); if (col >= 0 && u[k] !== undefined) sh.getRange(row + 2, col + 1).setValue(u[k]); });
+    n++;
+  });
+  return n;
+}
 
 function doGet(e) {
   try {
@@ -116,8 +133,10 @@ function doPost(e) {
   var lock = LockService.getScriptLock();
   try {
     var b = JSON.parse(e.postData.contents);
-    checkKey(b.key);
+    var role = checkKey(b.key);
+    if (role === "sync" && !(b.action === "metaFunds" || (b.action === "bulk" && b.table === "meta"))) throw new Error("The sync key can only write Meta data");
     lock.waitLock(20000);
+    if (b.action === "metaFunds") return json({ ok: true, n: patchClients(b.updates) });
     if (b.action === "upsert") return json({ ok: true, n: upsertMany(b.table, [b.record]) });
     if (b.action === "bulk") return json({ ok: true, n: upsertMany(b.table, b.records || []) });
     if (b.action === "delete") { deleteRow(b.table, b.id); return json({ ok: true }); }
@@ -176,10 +195,14 @@ function syncMeta(days) {
   var today = todayStr(S);
   var back = num(days) || 7;
   var since = addDays(today, -back), until = addDays(today, -1);
-  var rows = [], errors = [];
+  var rows = [], errors = [], funds = [];
   (db.clients || []).forEach(function (c) {
     if (!c.adAccountId || c.status === "churned") return;
     var acct = String(c.adAccountId).replace(/^act_/, "");
+    try { // funds left = account spending limit minus amount spent (Meta returns these in paise)
+      var a = JSON.parse(UrlFetchApp.fetch("https://graph.facebook.com/" + (S.metaApiVersion || "v26.0") + "/act_" + acct + "?fields=spend_cap,amount_spent&access_token=" + encodeURIComponent(token), { muteHttpExceptions: true }).getContentText());
+      if (num(a.spend_cap) > 0) funds.push({ id: c.id, metaFundsLeft: Math.max(0, (num(a.spend_cap) - num(a.amount_spent)) / 100), metaFundsAt: today });
+    } catch (e) {}
     var url = "https://graph.facebook.com/" + (S.metaApiVersion || "v26.0") + "/act_" + acct + "/insights" +
       "?level=account&time_increment=1&fields=spend,impressions,reach,clicks,actions,action_values" +
       "&time_range=" + encodeURIComponent(JSON.stringify({ since: since, until: until })) +
@@ -201,6 +224,7 @@ function syncMeta(days) {
     } catch (e) { errors.push(c.name + ": " + e.message); }
   });
   upsertMany("meta", rows);
+  patchClients(funds);
   return { rows: rows.length, errors: errors };
 }
 
