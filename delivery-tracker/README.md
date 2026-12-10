@@ -50,6 +50,15 @@ The tracker pulls the last 6 months the first time. After that it refreshes by i
 
 A Meta pack is a JSON file of weekly numbers per ad account (spend, impressions, reach, clicks, leads, purchases, purchase value), pulled for you through the Meta MCP connector. In the Meta Command Centre, click **Load Meta pack file** and pick the file. Each ad account is matched to a client, or you can add it as a new client or skip it. Weekly rows are stored with ids `mcpw_<client>_<monday>`. Once live daily numbers arrive for the same client and week (token pull or the Sheet's daily sync), the weekly row is hidden, so nothing is counted twice. Pack files hold client ad data: keep them out of this repository.
 
+## Flow automations
+
+- **Onboarding form → client.** The Sheet's script reads the onboarding Google Form every 15 minutes (script property `FORM_ID`, defaults to the HT Syndicate form) and adds each new response as a client, with the "Onboarding form" step ticked at the submission time. A response from someone already in the tracker (same email or name) just ticks their step. The page also checks the form while open, through the Foundation Builder's form-sync link (Settings → Onboarding form).
+- **Milestones are tick boxes.** Milestones page → "Tick off steps", or the client's Milestones tab. Ticking records today's date and time; if the step was late, the delay is put on whoever owned the step (change it under Edit).
+- **Daily 9 AM email to each account manager** (Settings → Team) listing their live clients, where each one is, and the last review call. Clients with no manager go to your email.
+- **Zoom attendance without logging sessions.** Every past meeting on the Zoom account is read every 3 hours and sorted by Settings → Attendance rules: a fixed meeting ID, a word in the topic, or day + start time with a minimum number of clients present. A meeting with exactly one client is that client's 1:1 and is logged as a held review call. Unmatched names on the Attendance page can be assigned to a client in one click. The Zoom app needs these scopes: `user:read:list_users:admin`, `meeting:read:list_meetings:admin`, `meeting:read:list_past_participants:admin`, `report:read:list_meetings:admin`, `report:read:list_meeting_participants:admin`.
+
+After pasting a new `Code.gs`, run **setup** once more: it keeps your data and passcode and adds the new jobs and columns.
+
 ## Automations
 
 They all run inside the Sheet's Apps Script and need keys in **Project Settings → Script properties**. Keys go there and nowhere else, never in the page or in chat.

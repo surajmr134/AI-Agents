@@ -9,8 +9,12 @@
 //   4. Deploy > New deployment > Web app. Execute as: Me. Who has access: Anyone. Copy the Web app URL.
 //   5. Open the tracker, go to Settings > Connection, paste the URL and the passcode.
 //   6. Optional, Meta ads: Project Settings > Script properties > add META_TOKEN = your Meta system-user token.
-//   7. Optional, Zoom attendance: add ZOOM_ACCOUNT_ID, ZOOM_CLIENT_ID, ZOOM_CLIENT_SECRET (a Server-to-Server OAuth app).
-// The daily job (set up by "setup") pulls Meta data at ~7 AM, Zoom attendance at ~8 AM (and every 3 hours), and sends reminders at ~9 AM.
+//   7. Optional, Zoom attendance: add ZOOM_ACCOUNT_ID, ZOOM_CLIENT_ID, ZOOM_CLIENT_SECRET (a Server-to-Server OAuth app with the
+//      scopes user:read:list_users:admin, meeting:read:list_meetings:admin, meeting:read:list_past_participants:admin,
+//      report:read:list_meetings:admin and report:read:list_meeting_participants:admin).
+//   8. Onboarding form: new responses become clients on their own. FORM_ID (script property) defaults to the HT Syndicate form.
+// Jobs set up by "setup": Meta ~7 AM, Zoom every 3 hours, onboarding form every 15 minutes, reminders + daily team nudge ~9 AM.
+// After pasting a new version of this file, run "setup" once more (it keeps your data and passcode).
 // ===================================================================================
 
 /*__LOGIC__*/
@@ -28,6 +32,7 @@ function onOpen() {
     .addItem("Set up / repair", "setup")
     .addItem("Pull Meta ads data now", "syncMeta")
     .addItem("Pull Zoom attendance now", "syncZoom")
+    .addItem("Pull onboarding form now", "syncForm")
     .addItem("Send due reminders now", "runReminders")
     .addItem("Show passcode", "showPasscode")
     .addToUi();
@@ -51,6 +56,7 @@ function setup() {
   ScriptApp.newTrigger("syncMeta").timeBased().everyDays(1).atHour(7).create();
   ScriptApp.newTrigger("syncZoom").timeBased().everyHours(3).create();
   ScriptApp.newTrigger("runReminders").timeBased().everyDays(1).atHour(9).create();
+  ScriptApp.newTrigger("syncForm").timeBased().everyMinutes(15).create();
   ScriptApp.newTrigger("onOpen").forSpreadsheet(book).onOpen().create();
   Logger.log("Setup done. Passcode: " + props().getProperty("PASSCODE"));
   try { SpreadsheetApp.getUi().alert("Setup done.\n\nPasscode for the tracker: " + props().getProperty("PASSCODE") + "\n\nNext: Deploy > New deployment > Web app (Execute as Me, Anyone)."); } catch (e) {}
@@ -82,6 +88,8 @@ function upsertMany(t, recs) {
   if (!recs.length) return 0;
   var sh = sheetFor(t);
   var h = headers(sh);
+  var missing = SCHEMA[t].filter(function (c) { return h.indexOf(c) < 0; });
+  if (missing.length) { sh.getRange(1, h.length + 1, 1, missing.length).setValues([missing]).setFontWeight("bold").setBackground("#14172f").setFontColor("#ffffff"); h = h.concat(missing); }
   var last = sh.getLastRow();
   var ids = last > 1 ? sh.getRange(2, 1, last - 1, 1).getValues().map(function (r) { return String(r[0]); }) : [];
   var index = {}; ids.forEach(function (id, i) { index[id] = i + 2; });
@@ -142,6 +150,7 @@ function doPost(e) {
     if (b.action === "delete") { deleteRow(b.table, b.id); return json({ ok: true }); }
     if (b.action === "sendReminders") { lock.releaseLock(); return json({ ok: true, result: runReminders() }); }
     if (b.action === "syncZoom") { lock.releaseLock(); return json({ ok: true, result: syncZoom() }); }
+    if (b.action === "syncForm") { lock.releaseLock(); return json({ ok: true, result: syncForm() }); }
     if (b.action === "syncMeta") { lock.releaseLock(); return json({ ok: true, result: syncMeta(b.days) }); }
     throw new Error("Unknown action " + b.action);
   } catch (err) { return json({ ok: false, error: String(err.message || err) }); }
@@ -229,8 +238,8 @@ function syncMeta(days) {
 }
 
 // ---------- Zoom attendance (every 3 hours) ----------
-// For each tracked group session (Settings > Attendance) with a recurring Zoom meeting ID, pulls every past
-// occurrence and its participant list, and records which clients joined. Clients who didn't join count as missed.
+// Reads every past meeting on the Zoom account (and any fixed meeting IDs in Settings), sorts each one into a session
+// type by the rules in Settings > Attendance, and records which clients joined. Clients who didn't join count as missed.
 function zoomToken() {
   var p = props();
   var res = UrlFetchApp.fetch("https://zoom.us/oauth/token?grant_type=account_credentials&account_id=" + encodeURIComponent(p.getProperty("ZOOM_ACCOUNT_ID")), {
@@ -249,42 +258,106 @@ function zoomGet(token, path) {
 }
 function zoomUuid(u) { return /^\/|\/\//.test(u) ? encodeURIComponent(encodeURIComponent(u)) : encodeURIComponent(u); }
 
-function syncZoom() {
+function syncZoom(days) {
   if (!props().getProperty("ZOOM_CLIENT_ID")) return { error: "Zoom keys not set in Script properties" };
   var db = readAll();
   var S = settingsFrom(db);
+  var tz = S.timezone || "Asia/Kolkata";
   var token = zoomToken();
   var match = clientMatcher(db);
-  var have = {}; (db.sessions || []).forEach(function (s) { have[s.id] = 1; });
-  var sessions = [], att = [], errors = [];
-  (S.sessionTypes || []).forEach(function (t) {
-    var mid = String(t.zoomMeetingId || "").replace(/\D/g, "");
-    if (!mid) return;
+  var have = {}; (db.sessions || []).forEach(function (x) { have[x.id] = 1; });
+  var callOn = {}; (db.calls || []).forEach(function (c) { callOn[c.clientId + "|" + normDate(c.date)] = 1; });
+  var lookback = num(days) || ((db.sessions || []).some(function (x) { return x.source === "zoom"; }) ? 7 : 30);
+  var to = new Date(), from = new Date(to.getTime() - lookback * 864e5);
+  var fmt = function (d) { return Utilities.formatDate(d, "UTC", "yyyy-MM-dd"); };
+  var sessions = [], att = [], calls = [], errors = [], skipped = 0;
+  // Every past meeting on the account: Wed/Fri live calls are often instant meetings with a new ID each time,
+  // so we look at all of them and sort them by Settings > Attendance rules.
+  var meetings = [];
+  var users = [];
+  try { users = zoomGet(token, "/users?status=active&page_size=300").users || []; } catch (e) { errors.push("List users: " + e.message); }
+  users.forEach(function (u) {
     try {
-      var inst = zoomGet(token, "/past_meetings/" + mid + "/instances").meetings || [];
-      inst.forEach(function (m) {
-        var sid = "zoom_" + Utilities.base64EncodeWebSafe(m.uuid).replace(/=+$/, "");
-        if (have[sid]) return;
-        var date = Utilities.formatDate(new Date(m.start_time), S.timezone || "Asia/Kolkata", "yyyy-MM-dd");
-        var people = [], next = "";
-        do {
-          var page = zoomGet(token, "/past_meetings/" + zoomUuid(m.uuid) + "/participants?page_size=300" + (next ? "&next_page_token=" + next : ""));
-          people = people.concat(page.participants || []);
-          next = page.next_page_token || "";
-        } while (next);
-        var mins = {}, as = {}, unmatched = [];
-        people.forEach(function (p) {
-          var cid = match(p.name, p.user_email);
-          if (!cid) { if (unmatched.indexOf(p.name) < 0) unmatched.push(p.name); return; }
-          mins[cid] = (mins[cid] || 0) + Math.round(num(p.duration) / 60);
-          as[cid] = p.name;
-        });
-        sessions.push({ id: sid, type: t.key, date: date, title: t.label, source: "zoom", meetingId: mid, participants: people.length, unmatched: unmatched.join(", ") });
-        Object.keys(mins).forEach(function (cid) { att.push({ id: "att_" + sid + "_" + cid, sessionId: sid, clientId: cid, date: date, type: t.key, minutes: mins[cid], joinedAs: as[cid] }); });
-      });
-    } catch (e) { errors.push(t.label + ": " + e.message); }
+      var next = "";
+      do {
+        var page = zoomGet(token, "/report/users/" + encodeURIComponent(u.id) + "/meetings?type=past&page_size=300&from=" + fmt(from) + "&to=" + fmt(to) + (next ? "&next_page_token=" + next : ""));
+        meetings = meetings.concat(page.meetings || []); next = page.next_page_token || "";
+      } while (next);
+    } catch (e) {
+      try { meetings = meetings.concat((zoomGet(token, "/users/" + encodeURIComponent(u.id) + "/meetings?type=previous_meetings&page_size=300").meetings || []).filter(function (m) { return m.start_time && new Date(m.start_time) >= from; })); }
+      catch (e2) { errors.push((u.email || u.id) + ": " + e.message); }
+    }
+  });
+  // also any fixed meeting IDs from Settings (recurring rooms hosted elsewhere)
+  (S.sessionTypes || []).forEach(function (t) {
+    var mid = String(t.zoomMeetingId || "").replace(/\D/g, ""); if (!mid) return;
+    try { (zoomGet(token, "/past_meetings/" + mid + "/instances").meetings || []).forEach(function (m) { if (new Date(m.start_time) >= from) meetings.push({ uuid: m.uuid, id: mid, topic: t.label, start_time: m.start_time }); }); }
+    catch (e) { errors.push(t.label + ": " + e.message); }
+  });
+  var seenUuid = {};
+  meetings.forEach(function (m) {
+    if (!m.uuid || seenUuid[m.uuid]) return; seenUuid[m.uuid] = 1;
+    var sid = "zoom_" + Utilities.base64EncodeWebSafe(m.uuid).replace(/=+$/, "");
+    if (have[sid]) return;
+    var start = new Date(m.start_time);
+    var date = Utilities.formatDate(start, tz, "yyyy-MM-dd"), time = Utilities.formatDate(start, tz, "HH:mm");
+    var people = [];
+    try {
+      var next = "";
+      do {
+        var page;
+        try { page = zoomGet(token, "/report/meetings/" + zoomUuid(m.uuid) + "/participants?page_size=300" + (next ? "&next_page_token=" + next : "")); }
+        catch (e) { page = zoomGet(token, "/past_meetings/" + zoomUuid(m.uuid) + "/participants?page_size=300" + (next ? "&next_page_token=" + next : "")); }
+        people = people.concat(page.participants || []); next = page.next_page_token || "";
+      } while (next);
+    } catch (e) { errors.push((m.topic || m.id) + " " + date + ": " + e.message); return; }
+    var mins = {}, as = {}, unmatched = [];
+    people.forEach(function (p) {
+      var cid = match(p.name, p.user_email);
+      if (!cid) { if (p.name && unmatched.indexOf(p.name) < 0) unmatched.push(p.name); return; }
+      mins[cid] = (mins[cid] || 0) + Math.round(num(p.duration) / 60);
+      as[cid] = p.name;
+    });
+    var cids = Object.keys(mins);
+    var type = classifyMeeting(S, { meetingId: String(m.id || ""), topic: m.topic, date: date, time: time, clients: cids.length });
+    if (!type) { skipped++; return; }
+    var label = (S.sessionTypes.filter(function (t) { return t.key === type; })[0] || {}).label || type;
+    sessions.push({ id: sid, type: type, date: date, title: (m.topic || label) + " · " + time, source: "zoom", meetingId: String(m.id || ""), participants: people.length, unmatched: unmatched.join(", ") });
+    cids.forEach(function (cid) {
+      att.push({ id: "att_" + sid + "_" + cid, sessionId: sid, clientId: cid, date: date, type: type, minutes: mins[cid], joinedAs: as[cid] });
+      // a 1:1 that happened is a held review call: log it so the team only adds what was discussed
+      var t = S.sessionTypes.filter(function (x) { return x.key === type; })[0];
+      if (t && truthyStr(t.oneToOne) && !callOn[cid + "|" + date]) {
+        callOn[cid + "|" + date] = 1;
+        calls.push({ id: "zcall_" + sid, clientId: cid, date: date, status: "held", attendees: people.map(function (p) { return p.name; }).filter(function (n, i, a) { return n && a.indexOf(n) === i; }).join(", "), discussed: "", notes: "Logged automatically from Zoom (" + mins[cid] + " min)." });
+      }
+    });
   });
   upsertMany("sessions", sessions);
   upsertMany("attendance", att);
-  return { sessions: sessions.length, attendance: att.length, errors: errors };
+  upsertMany("calls", calls);
+  return { meetings: Object.keys(seenUuid).length, sessions: sessions.length, attendance: att.length, calls: calls.length, notTracked: skipped, errors: errors };
+}
+
+// ---------- Onboarding form → new clients (every 15 minutes) ----------
+var DEFAULT_FORM_ID = "1aHr-2uq5Kg5PwIAkzPhSMADptyX8_NYzAoDDSftogl4";
+function syncForm() {
+  var formId = props().getProperty("FORM_ID") || DEFAULT_FORM_ID;
+  var form;
+  try { form = FormApp.openById(formId); } catch (e) { return { error: "Can't open the onboarding form (" + e.message + "). Set FORM_ID in Script properties." }; }
+  var db = readAll();
+  var S = settingsFrom(db);
+  var tz = S.timezone || "Asia/Kolkata";
+  var done = JSON.parse(props().getProperty("FORM_DONE") || "{}");
+  var responses = form.getResponses().map(function (r) {
+    return { id: r.getId(), submittedAt: r.getTimestamp().toISOString(), localAt: Utilities.formatDate(r.getTimestamp(), tz, "yyyy-MM-dd HH:mm"), email: r.getRespondentEmail() || "",
+      answers: r.getItemResponses().map(function (ir) { var v = ir.getResponse(); return { question: ir.getItem().getTitle(), answer: Array.isArray(v) ? v.join(", ") : String(v || "") }; }) };
+  });
+  var r = formIntake(db, responses, S, done, function (p, k) { return p + "_f" + String(k).replace(/[^A-Za-z0-9_]/g, "").slice(-24); });
+  upsertMany("clients", r.clients);
+  upsertMany("milestones", r.milestones);
+  r.ids.forEach(function (id) { done[id] = 1; });
+  var keep = {}; Object.keys(done).slice(-400).forEach(function (k) { keep[k] = 1; });
+  props().setProperty("FORM_DONE", JSON.stringify(keep));
+  return { responses: responses.length, clients: r.clients.length };
 }

@@ -43,7 +43,7 @@ function change(curV, prevV, lowerBetter) {
 }
 function toast(msg, err) { const t = document.getElementById("toast"); t.textContent = msg; t.className = err ? "err" : ""; t.style.display = "block"; clearTimeout(toast.t); toast.t = setTimeout(() => (t.style.display = "none"), err ? 6000 : 2200); }
 function clientById(id) { return DB.clients.find((c) => c.id === id); }
-function clientName(id) { const c = clientById(id); return c ? c.name : "(deleted client)"; }
+function clientName(id) { const c = clientById(id); return c ? c.name : String(id || "").startsWith("team:") ? "Team: " + String(id).slice(5) : "(deleted client)"; }
 function liveClients() { return DB.clients.filter((c) => isLive(c, TODAY, S)); }
 function sum(arr, f) { return arr.reduce((a, r) => a + num(typeof f === "function" ? f(r) : r[f]), 0); }
 
@@ -102,7 +102,7 @@ async function saveSettings() { await save("settings", { id: "main", json: JSON.
 // ====================== router ======================
 const ROUTES = {
   "": pageDashboard, clients: pageClients, client: pageClient, milestones: pageMilestones, meta: pageMeta, results: pageResults,
-  calls: pageCalls, attendance: pageAttendance, mirror: pageMirror, payments: pagePayments, reminders: pageReminders, settings: pageSettings,
+  calls: pageCalls, attendance: pageAttendance, foundation: pageFoundation, mirror: pageMirror, payments: pagePayments, reminders: pageReminders, settings: pageSettings,
 };
 function route() { const p = location.hash.replace(/^#\/?/, "").split("/"); return { name: p[0] || "", arg: decodeURIComponent(p[1] || "") }; }
 function render() {
@@ -441,10 +441,7 @@ function editClient(id) {
     toast("Saved");
   }, isNew ? {} : { danger: "Delete client", onDelete: () => deleteClient(c.id) });
 }
-function buildMilestones(c) {
-  let due = c.startDate;
-  return (S.stages || []).map((s, i) => { due = addDays(due, num(s.days) || 0); return { id: uid("m"), clientId: c.id, order: i + 1, stage: s.name, owner: s.owner || "us", assignee: s.owner === "client" ? "Client" : c.manager || "", dueDate: num(s.days) ? due : "", doneDate: "", delayBy: "", delayReason: "", notes: "" }; });
-}
+function buildMilestones(c) { return buildMilestonesFor(c, S, (p) => uid(p)); }
 async function deleteClient(id) {
   for (const t of ["milestones", "calls", "actions", "payments", "performance", "meta", "budgets"]) for (const r of byClient(DB, t, id)) await remove(t, r.id);
   await remove("clients", id);
@@ -499,8 +496,8 @@ function clientMilestonesTab(c) {
     const badge = { done: "green", late: "amber", active: "gold", overdue: "red", upcoming: "" }[s.key];
     const who = x.delayBy || (s.key === "overdue" ? x.owner : "");
     return `<li><div class="dot ${dotCls}">${x.doneDate ? "✓" : i + 1}</div><div><b>${h(x.stage)}</b> <span class="badge ${badge}">${h(s.text)}</span>${who && (s.key === "late" || s.key === "overdue") ? ` <span class="small muted">delay by ${who === "client" ? "client" : "us"}</span>` : ""}
-      <div class="small muted">${x.owner === "client" ? "Client's step" : "Our step"}${x.assignee ? " · " + h(x.assignee) : ""}${x.dueDate ? " · due " + fmtDate(x.dueDate) : " · ongoing"}${x.doneDate ? " · done " + fmtDate(x.doneDate) : ""}</div>${x.delayReason ? `<div class="small">Reason: ${h(x.delayReason)}</div>` : ""}${x.notes ? `<div class="small muted">${h(x.notes)}</div>` : ""}</div>
-      <div class="row">${!x.doneDate && m && x.id === m.id ? `<button class="sm primary" onclick="completeMilestone('${h(x.id)}')">Mark done</button>` : ""}<button class="sm" onclick="editMilestone('${h(x.id)}')">Edit</button></div></li>`;
+      <div class="small muted">${x.owner === "client" ? "Client's step" : "Our step"}${x.assignee ? " · " + h(x.assignee) : ""}${x.dueDate ? " · due " + fmtDate(x.dueDate) : " · ongoing"}${x.doneDate ? " · done " + fmtDate(x.doneDate) + (x.doneAt && String(x.doneAt).length > 10 ? " at " + h(String(x.doneAt).slice(11, 16)) : "") : ""}</div>${x.delayReason ? `<div class="small">Reason: ${h(x.delayReason)}</div>` : ""}${x.notes ? `<div class="small muted">${h(x.notes)}</div>` : ""}</div>
+      <div class="row"><label class="chk" title="Tick when done: today's date and time are recorded"><input type="checkbox" ${x.doneDate ? "checked" : ""} onchange="tickMilestone('${h(x.id)}',this.checked)"> Done</label><button class="sm" onclick="editMilestone('${h(x.id)}')">Edit</button></div></li>`;
   }).join("") || '<li><span></span><span class="muted">No steps yet.</span></li>'}</ul></div>`;
 }
 function milestoneFields() {
@@ -530,6 +527,14 @@ function addMilestone(cid) {
   openForm("Add step", milestoneFields(), { owner: "us", dueDate: TODAY }, async (v) => {
     await save("milestones", Object.assign({ id: uid("m"), clientId: cid, order: ms.length ? num(ms[ms.length - 1].order) + 1 : 1 }, v));
   });
+}
+function nowStamp() { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16).replace("T", " "); }
+async function tickMilestone(id, on) {
+  const x = DB.milestones.find((r) => r.id === id); if (!x) return;
+  const rec = on ? tickedMilestone(x, TODAY, nowStamp()) : Object.assign({}, x, { doneDate: "", doneAt: "", delayBy: "" });
+  await save("milestones", rec);
+  toast(on ? `${x.stage}: done ${fmtDate(TODAY)} at ${nowStamp().slice(11)}` + (rec.delayBy ? ` (${daysBetween(normDate(x.dueDate), TODAY)} days late, delay by ${rec.delayBy === "client" ? "client" : "us"}: change it under Edit)` : "") : `${x.stage}: not done`);
+  rerender();
 }
 function completeMilestone(id) {
   const x = DB.milestones.find((r) => r.id === id);
@@ -759,6 +764,8 @@ function pageMilestones() {
     const m = currentMilestone(clientMilestones(DB, c.id)); const dd = delayBreakdown(DB, [c], TODAY);
     return `<tr class="click" onclick="UI.clientTab='milestones';location.hash='#/client/${h(c.id)}'"><td><b>${h(c.name)}</b><div class="small muted">${h(c.plan)}</div></td><td style="min-width:240px">${stageCell(c)}</td><td>${m ? (m.owner === "client" ? '<span class="badge amber">Client</span>' : `<span class="badge">${h(m.assignee || "Team")}</span>`) : "–"}</td><td>${m ? fmtDate(m.dueDate) : "–"}</td><td class="n">${dd.us.days}d / ${dd.client.days}d</td></tr>`;
   }).join("") || '<tr><td colspan="5" class="empty">No live clients.</td></tr>'}</tbody></table></div>
+  <div class="section"><h2>Tick off steps</h2><span class="muted small">tick a box when a step is done: the date and time are recorded</span></div>
+  <div class="tbl-wrap"><table class="t tickgrid"><thead><tr><th>Client</th>${(S.stages || []).map((st) => `<th class="c" style="min-width:76px;font-size:11px;line-height:1.25">${h(st.name)}</th>`).join("")}</tr></thead><tbody>${live.map((c) => { const ms = clientMilestones(DB, c.id); return `<tr><td><a href="#/client/${h(c.id)}" onclick="UI.clientTab='milestones'"><b>${h(c.name)}</b></a></td>${(S.stages || []).map((st) => { const x = ms.find((m) => m.stage === st.name); if (!x) return '<td class="c muted">–</td>'; const late = !x.doneDate && x.dueDate && normDate(x.dueDate) < TODAY; return `<td class="c" title="${h(x.doneDate ? "Done " + (x.doneAt || x.doneDate) : x.dueDate ? "Due " + fmtDate(x.dueDate) : "Ongoing")}"><input type="checkbox" ${x.doneDate ? "checked" : ""} onchange="tickMilestone('${h(x.id)}',this.checked)">${x.doneDate ? `<div class="small muted">${h(fmtDate(x.doneDate).replace(/ \d{4}$/, ""))}</div>` : late ? '<div class="small down">late</div>' : ""}</td>`; }).join("")}</tr>`; }).join("") || `<tr><td colspan="${(S.stages || []).length + 1}" class="empty">No live clients.</td></tr>`}</tbody></table></div>
   <div class="section"><h2>Which steps run late</h2><span class="muted small">finished steps, all clients</span></div>
   <div class="tbl-wrap"><table class="t"><thead><tr><th>Step</th><th class="n">Finished</th><th class="n">Late</th><th class="n">Avg days late</th><th class="n">Late by us</th><th class="n">Late by client</th></tr></thead><tbody>${perStage.map((s) => `<tr><td>${h(s.name)}</td><td class="n">${s.done}</td><td class="n">${s.late}</td><td class="n">${s.avgLate ? s.avgLate.toFixed(1) : "–"}</td><td class="n">${s.us}</td><td class="n">${s.client}</td></tr>`).join("")}</tbody></table></div>`;
 }
@@ -940,27 +947,35 @@ function pageCalls() {
 }
 
 // ====================== Attendance ======================
+const groupTypes = () => (S.sessionTypes || []).filter((t) => !truthyStr(t.oneToOne));
 function typeLabel(k) { const t = (S.sessionTypes || []).find((x) => x.key === k); return t ? t.label : k; }
 function pctCell(st) { if (!st.expected) return '<span class="muted">–</span>'; const p = Math.round(st.pct * 100); return `<b class="${p < 50 ? "down" : p >= 80 ? "up" : ""}">${p}%</b> <span class="muted small">${st.attended}/${st.expected}</span>`; }
 function pageAttendance() {
   const g = UI.gran, sel = selectedPeriod(); const [from, to] = periodRange(sel, g);
-  const types = S.sessionTypes || [];
+  const types = groupTypes();
   const live = DB.clients.filter((c) => c.status !== "churned");
   const rows = live.map((c) => { const o = { c }; types.forEach((t) => (o[t.key] = attendanceStats(DB, c, t.key, from, to))); const calls = byClient(DB, "calls", c.id).filter((x) => normDate(x.date) >= from && normDate(x.date) <= to); o.rev = { held: calls.filter((x) => x.status === "held").length, ns: calls.filter((x) => x.status === "noshow_client").length, us: calls.filter((x) => x.status === "missed_us").length }; return o; })
     .filter((o) => types.some((t) => o[t.key].expected) || o.rev.held + o.rev.ns + o.rev.us)
     .sort((a, b) => num(a[types[0] && types[0].key] && a[types[0].key].pct) - num(b[types[0] && types[0].key] && b[types[0].key].pct));
   const ses = DB.sessions.filter((x) => normDate(x.date) >= from && normDate(x.date) <= to).sort((a, b) => (normDate(a.date) < normDate(b.date) ? 1 : -1));
   const teamNames = (S.team || []).map((t) => normName(t.name));
-  return `<div class="head"><div><h1>Attendance</h1><p class="sub">Who turns up to the live calls, mock call rooms and weekly 1:1s. ${isSheet() ? (ZOOM ? "Pulled from Zoom every 3 hours." : "Add the Zoom keys to the Apps Script to pull this automatically.") : "Connect the Google Sheet to pull this from Zoom automatically."}</p></div><div class="row">${isSheet() && ZOOM ? `<button class="sm" onclick="syncZoomNow()">Pull from Zoom now</button>` : ""}<button class="sm" onclick="editSession()">+ Log a session</button></div></div>
+  return `<div class="head"><div><h1>Attendance</h1><p class="sub">Who turns up to the live calls, mock call rooms and weekly 1:1s. ${isSheet() ? (ZOOM ? "Pulled from Zoom every 3 hours: every meeting on the account is checked and sorted by the rules in Settings → Attendance. 1:1s show up as held review calls." : "Add the Zoom keys to the Apps Script to pull this automatically.") : "Connect the Google Sheet to pull this from Zoom automatically."}</p></div><div class="row">${isSheet() && ZOOM ? `<button class="sm" onclick="syncZoomNow()">Pull from Zoom now</button>` : ""}<button class="sm" onclick="editSession()">+ Log a session by hand</button></div></div>
   ${periodControls()}
   <div class="tiles">${types.map((t) => { const s2 = ses.filter((x) => x.type === t.key); const exp = sum(rows, (o) => o[t.key].expected), att = sum(rows, (o) => o[t.key].attended); return tile(h(t.label) + ": sessions", s2.length, exp ? `${Math.round((att / exp) * 100)}% average attendance` : "no sessions"); }).join("")}${tile("Weekly 1:1s held", sum(rows, (o) => o.rev.held), `${sum(rows, (o) => o.rev.ns)} client no-shows · ${sum(rows, (o) => o.rev.us)} missed by us`)}</div>
   <div class="section"><h2>By client · ${h(periodLabel(sel, g))}</h2><span class="muted small">lowest attendance first</span></div>
   <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th>${types.map((t) => `<th class="n">${h(t.label)}</th><th class="n">Missed</th>`).join("")}<th class="n">1:1s held</th><th class="n">1:1 no-shows</th><th></th></tr></thead><tbody>${rows.map((o) => `<tr class="click" onclick="UI.clientTab='attendance';location.hash='#/client/${h(o.c.id)}'"><td><b>${h(o.c.name)}</b><div class="small muted">${h(o.c.plan)}</div></td>${types.map((t) => `<td class="n">${pctCell(o[t.key])}</td><td class="n ${o[t.key].missed ? "down" : ""}">${o[t.key].expected ? o[t.key].missed : "–"}</td>`).join("")}<td class="n">${o.rev.held}</td><td class="n ${o.rev.ns ? "down" : ""}">${o.rev.ns}</td><td><a class="btn sm" href="#/mirror/${h(o.c.id)}" onclick="event.stopPropagation()">Mirror</a></td></tr>`).join("") || `<tr><td colspan="${types.length * 2 + 4}" class="empty">No sessions in this period.</td></tr>`}</tbody></table></div>
   <div class="section"><h2>Sessions · ${h(periodLabel(sel, g))}</h2></div>
-  <div class="tbl-wrap"><table class="t"><thead><tr><th>Date</th><th>Session</th><th class="n">Clients present</th><th class="n">Expected</th><th>Not matched to a client</th><th></th></tr></thead><tbody>${ses.map((x) => { const present = DB.attendance.filter((a) => a.sessionId === x.id).length; const exp = DB.clients.filter((c) => expectedAt(c, normDate(x.date))).length; const un = String(x.unmatched || "").split(",").map((u) => u.trim()).filter((u) => u && !teamNames.includes(normName(u))); return `<tr><td>${fmtDate(x.date)}</td><td>${h(typeLabel(x.type))}<div class="small muted">${h(x.source || "")}</div></td><td class="n">${present}</td><td class="n">${exp}</td><td class="small">${un.length ? h(un.join(", ")) + '<div class="muted">add these as a client\'s "other names" to match them</div>' : '<span class="muted">–</span>'}</td><td><button class="sm" onclick="editSession('${h(x.id)}')">Edit</button></td></tr>`; }).join("") || '<tr><td colspan="6" class="empty">No sessions in this period.</td></tr>'}</tbody></table></div>`;
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Date</th><th>Session</th><th class="n">Clients present</th><th class="n">Expected</th><th>Not matched to a client</th><th></th></tr></thead><tbody>${ses.map((x) => { const present = DB.attendance.filter((a) => a.sessionId === x.id).length; const exp = groupTypes().some((t) => t.key === x.type) ? DB.clients.filter((c) => expectedAt(c, normDate(x.date))).length : present; const un = String(x.unmatched || "").split(",").map((u) => u.trim()).filter((u) => u && !teamNames.includes(normName(u))); return `<tr><td>${fmtDate(x.date)}</td><td>${h(typeLabel(x.type))}<div class="small muted">${h(x.source || "")}</div></td><td class="n">${present}</td><td class="n">${exp}</td><td class="small">${un.length ? un.map((u) => `<div>${h(u)} <select class="sm" style="width:auto;padding:2px 4px;font-size:12px" onchange="addAlias(this.value,'${h(u.replace(/'/g, ""))}')"><option value="">is which client?</option>${clientOptions().map(([id, n]) => `<option value="${h(id)}">${h(n)}</option>`).join("")}</select></div>`).join("") + '<div class="muted">Pick the client once; from the next Zoom pull this name counts for them.</div>' : '<span class="muted">–</span>'}</td><td><button class="sm" onclick="editSession('${h(x.id)}')">Edit</button></td></tr>`; }).join("") || '<tr><td colspan="6" class="empty">No sessions in this period.</td></tr>'}</tbody></table></div>`;
+}
+async function addAlias(cid, name) {
+  const c = clientById(cid); if (!c || !name) return;
+  const list = String(c.aliases || "").split(",").map((x) => x.trim()).filter(Boolean);
+  if (!list.includes(name)) list.push(name);
+  await save("clients", Object.assign({}, c, { aliases: list.join(", ") }));
+  toast(`"${name}" now counts as ${c.name}`); rerender();
 }
 function clientAttendance(c) {
-  const types = S.sessionTypes || [];
+  const types = groupTypes();
   const g = UI.gran, sel = selectedPeriod(); const [from, to] = periodRange(sel, g);
   const all = types.map((t) => ({ t, st: attendanceStats(DB, c, t.key, null, null), per: attendanceStats(DB, c, t.key, from, to) }));
   const calls = byClient(DB, "calls", c.id);
@@ -990,13 +1005,13 @@ function editSession(id) {
     toast("Session saved");
   }, x ? { danger: "Delete session", onDelete: async () => { for (const a of DB.attendance.filter((a) => a.sessionId === x.id)) await remove("attendance", a.id); await remove("sessions", x.id); } } : {});
 }
-async function syncZoomNow() { toast("Pulling attendance from Zoom…"); try { const r = await api({ action: "syncZoom" }); await loadAll(); rerender(); toast(r.result.error || `Added ${r.result.sessions} sessions${(r.result.errors || []).length ? ". Errors: " + r.result.errors.join("; ") : ""}`, !!(r.result.error || (r.result.errors || []).length)); } catch (e) { toast(e.message, true); } }
+async function syncZoomNow() { toast("Pulling attendance from Zoom…"); try { const r = await api({ action: "syncZoom" }); await loadAll(); rerender(); toast(r.result.error || `Checked ${r.result.meetings} Zoom meetings: ${r.result.sessions} sessions, ${r.result.attendance} attendances, ${r.result.calls} 1:1s logged${(r.result.errors || []).length ? ". Errors: " + r.result.errors.join("; ") : ""}`, !!(r.result.error || (r.result.errors || []).length)); } catch (e) { toast(e.message, true); } }
 
 // "Mirror" report: the client's own engagement, for when they question results. Printable.
 function pageMirror(id) {
   const c = clientById(id);
   if (!c) return '<div class="error">Client not found.</div>';
-  const types = S.sessionTypes || [];
+  const types = groupTypes();
   const calls = byClient(DB, "calls", c.id);
   const ms = clientMilestones(DB, c.id);
   const clientLate = ms.filter((m) => delayDays(m, TODAY) > 0 && (m.delayBy || m.owner) === "client");
@@ -1042,7 +1057,7 @@ function pagePayments() {
 }
 
 // ====================== Reminders ======================
-const REM_LABEL = { stuck_client: "Stuck: waiting on client", stuck_team: "Stuck: our step", renewal_due: "Renewal due", term_ended: "Term ended", budget_low: "Meta budget low", payment_overdue: "Payment overdue" };
+const REM_LABEL = { stuck_client: "Stuck: waiting on client", stuck_team: "Stuck: our step", renewal_due: "Renewal due", term_ended: "Term ended", budget_low: "Meta budget low", payment_overdue: "Payment overdue", daily_log: "Daily update to account managers" };
 function reminderList(list, showClient) {
   return `<div class="tbl-wrap"><table class="t"><thead><tr><th>Type</th>${showClient ? "<th>Client</th>" : ""}<th>Why</th><th>To</th><th>Email</th></tr></thead><tbody>${list.length ? list.map((r) => `<tr><td><span class="badge ${r.type.startsWith("stuck") || r.type === "budget_low" ? "red" : "amber"}">${REM_LABEL[r.type] || r.type}</span></td>${showClient ? `<td><a href="#/client/${h(r.clientId)}">${h(clientName(r.clientId))}</a></td>` : ""}<td class="small">${h(r.reason)}</td><td class="small">${r.to ? h(r.to) : '<span class="down">no email set</span>'}${r.cc ? `<div class="muted">cc ${h(r.cc)}</div>` : ""}</td><td class="small"><details><summary>${h(r.subject)}</summary><div class="pre">${h(r.body)}</div></details></td></tr>`).join("") : `<tr><td colspan="${showClient ? 5 : 4}" class="empty">Nothing due today.</td></tr>`}</tbody></table></div>`;
 }
@@ -1072,7 +1087,7 @@ function addEditorRow(id) { const tb = document.querySelector("#" + id + " tbody
 function readEditor(id, cols) { return [...document.querySelectorAll("#" + id + " tbody tr")].map((tr) => { const o = {}; cols.forEach((c) => { const el = tr.querySelector(`[data-k="${c.k}"]`); o[c.k] = c.type === "number" ? num(el.value) : el.value.trim(); }); return o; }).filter((o) => o[cols[0].k]); }
 const PLAN_COLS = [{ k: "name", label: "Plan" }, { k: "price", label: "Price (₹)", type: "number" }, { k: "termDays", label: "Term (days)", type: "number", w: "100px" }, { k: "startsAt", label: "Term starts", options: [["start", "On the start date"], ["first_lead", "At the first lead"]] }];
 const STAGE_COLS = [{ k: "name", label: "Step" }, { k: "days", label: "Days to finish", type: "number", w: "110px" }, { k: "owner", label: "Whose step", options: [["us", "Ours"], ["client", "Client's"]] }];
-const SESSION_COLS = [{ k: "label", label: "Session" }, { k: "key", label: "Short code", w: "90px" }, { k: "zoomMeetingId", label: "Recurring Zoom meeting ID" }];
+const SESSION_COLS = [{ k: "label", label: "Session" }, { k: "key", label: "Short code", w: "80px" }, { k: "days", label: "Days (e.g. Wed,Fri or daily)", w: "130px" }, { k: "time", label: "Start time", w: "80px" }, { k: "topic", label: "Topic contains", w: "110px" }, { k: "minClients", label: "Min clients", type: "number", w: "80px" }, { k: "oneToOne", label: "1:1 (one client)", options: [["", "No"], ["yes", "Yes"]], w: "90px" }, { k: "zoomMeetingId", label: "Fixed Zoom meeting ID (optional)" }];
 const TEAM_COLS = [{ k: "name", label: "Name" }, { k: "email", label: "Email", type: "email" }];
 function pageSettings() {
   const tk = UI.filters.tpl || "stuck_client";
@@ -1082,6 +1097,11 @@ function pageSettings() {
     <p class="muted small">Status: ${metaToken() ? '<b class="ok">Connected</b> in this browser' : "<b>Not connected</b>"}. Paste a Meta access token with <code>ads_read</code> for the Business Manager that has your clients' ad accounts. It's saved in this browser only and is only ever sent to Meta. Steps are in the README.</p>
     <div class="kv"><label><b>Meta access token</b></label><input type="password" id="m_token" value="${h(metaToken())}" placeholder="EAAG…"></div>
     <div class="row" style="margin-top:14px"><button class="primary" onclick="saveMetaToken()">Save and pull data</button></div></div>
+  <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">Onboarding form → new clients</h2>
+    <p class="muted small">${isSheet() ? "The Google Sheet's script checks the onboarding form every 15 minutes and adds each new response as a client, with the Onboarding form step ticked at the time they submitted. " : ""}This page also checks the form while it is open, using the same link as the Foundation Builder's Google Form sync. ${formSync().url ? `<b class="ok">Connected</b>. Last checked: ${h(localStorage.getItem("dt_form_checked") ? new Date(localStorage.getItem("dt_form_checked")).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "never")}.` : "<b>Not connected in this browser.</b>"}</p>
+    <div class="kv"><label><b>Form sync web app URL</b></label><input type="url" id="f_url" value="${h(formSync().url)}" placeholder="https://script.google.com/macros/s/…/exec">
+    <label><b>Sync key</b></label><input type="password" id="f_key" value="${h(formSync().key)}"></div>
+    <div class="row" style="margin-top:14px"><button class="primary" onclick="saveFormSync()">Save and check now</button>${isSheet() ? `<button onclick="syncFormServer()">Ask the Sheet to check now</button>` : ""}</div></div>
   <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">Connection to the Google Sheet</h2>
     <p class="muted small">Status: ${isSheet() ? '<b class="ok">Connected</b>' : "<b>Not connected</b>, data is in this browser only"}. Set-up steps are in the <a href="https://github.com/surajmr134/AI-Agents/tree/main/delivery-tracker#readme" target="_blank">README</a>: create a Sheet, paste the Apps Script, run setup, deploy as a web app.</p>
     <div class="kv"><label><b>Web app URL</b></label><input type="url" id="c_url" value="${h(CONN.url || "")}" placeholder="https://script.google.com/macros/s/…/exec">
@@ -1096,11 +1116,12 @@ function pageSettings() {
     <label><b>Budget warning</b><div class="help">days of Meta spend left</div></label><input type="number" id="s_budgetDaysWarn" value="${h(S.budgetDaysWarn)}">
     <label><b>Repeat reminders every</b><div class="help">days, for stuck / budget / payments</div></label><input type="number" id="s_repeatDays" value="${h(S.repeatDays)}">
     <label><b>"New" client for</b><div class="help">days after start</div></label><input type="number" id="s_newClientDays" value="${h(S.newClientDays)}">
+    <label><b>Tracker link</b><div class="help">put in the daily email to account managers</div></label><input type="url" id="s_trackerUrl" value="${h(S.trackerUrl || "")}">
   </div>
   <h2>Plans</h2>${rowsEditor("ed_plans", PLAN_COLS, S.plans)}
   <h2>Delivery steps</h2><p class="help">The same for every client. Due dates add up from the start date; 0 days = ongoing, no deadline. Existing clients keep their own steps (edit them on the client's Milestones tab).</p>${rowsEditor("ed_stages", STAGE_COLS, S.stages)}
-  <h2>Team</h2><p class="help">Account managers and people responsible for steps. Their email gets the "stuck" reminders for our steps.</p>${rowsEditor("ed_team", TEAM_COLS, S.team)}
-  <h2>Attendance: group sessions</h2><p class="help">Each recurring session whose attendance is tracked. With a Zoom meeting ID (and the Zoom keys in the Apps Script), every past session and who joined is pulled automatically.</p>${rowsEditor("ed_sessions", SESSION_COLS, S.sessionTypes || [])}
+  <h2>Team</h2><p class="help">Account managers and people responsible for steps. Each one gets a daily 9 AM email listing their clients to update, plus the "stuck" reminders for our steps. Clients with no account manager go to your email.</p>${rowsEditor("ed_team", TEAM_COLS, S.team)}
+  <h2>Attendance: how Zoom meetings are sorted</h2><p class="help">Every past meeting on your Zoom account is checked every 3 hours (Zoom keys in the Apps Script). A meeting counts as a session when it has the fixed meeting ID, or its topic contains the word, or it starts on one of the days within 90 minutes of the start time with at least "Min clients" clients in it. A meeting with exactly one client counts as that client's 1:1 review call and is logged as held. Meetings that match nothing (sales calls) are ignored.</p>${rowsEditor("ed_sessions", SESSION_COLS, S.sessionTypes || [])}
   <div class="row" style="margin-top:20px"><button class="primary" onclick="saveSettingsForm()">Save settings</button></div></div>
 
   <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">Reminder emails</h2>
@@ -1131,7 +1152,7 @@ async function pushLocalToSheet() {
   localStorage.removeItem("dt_db"); await loadAll(); render(); toast("Copied to the Sheet");
 }
 async function saveSettingsForm() {
-  ["agencyName", "ownerEmail"].forEach((k) => (S[k] = document.getElementById("s_" + k).value.trim()));
+  ["agencyName", "ownerEmail", "trackerUrl"].forEach((k) => (S[k] = document.getElementById("s_" + k).value.trim()));
   ["renewalDays", "stuckGraceDays", "budgetDaysWarn", "repeatDays", "newClientDays"].forEach((k) => (S[k] = num(document.getElementById("s_" + k).value)));
   S.plans = readEditor("ed_plans", PLAN_COLS); S.stages = readEditor("ed_stages", STAGE_COLS); S.team = readEditor("ed_team", TEAM_COLS); S.sessionTypes = readEditor("ed_sessions", SESSION_COLS).map((t) => Object.assign(t, { key: t.key || normName(t.label).replace(/\s+/g, "_").slice(0, 12) }));
   await saveSettings(); toast("Settings saved"); rerender();
@@ -1143,6 +1164,45 @@ function importJson() {
   const inp = document.createElement("input"); inp.type = "file"; inp.accept = ".json";
   inp.onchange = async () => { const d = JSON.parse(await inp.files[0].text()); if (!confirm("Restore this backup? Records with the same id are replaced.")) return; for (const t of TABLE_NAMES) if ((d[t] || []).length) await saveRecs(t, d[t]); normalise(); render(); toast("Restored"); };
   inp.click();
+}
+
+// ====================== onboarding form → clients (in the browser) ======================
+// Uses the Foundation Builder's form-sync web app (same link and key), so new responses become clients here too.
+function formSync() {
+  const own = JSON.parse(localStorage.getItem("dt_form") || "{}");
+  if (own.url) return own;
+  try { const fb = JSON.parse(localStorage.getItem("fb.settings") || "{}"); return { url: fb.formSyncUrl || "", key: fb.formSyncKey || "" }; } catch (e) { return { url: "", key: "" }; }
+}
+async function pullForm(quiet) {
+  const f = formSync(); if (!f.url || !f.key || pullForm.busy) return;
+  pullForm.busy = true;
+  try {
+    const r = await fetch(f.url, { method: "POST", headers: { "content-type": "text/plain;charset=utf-8" }, body: JSON.stringify({ key: f.key }), redirect: "follow" });
+    const data = JSON.parse(await r.text()); if (!data.ok) throw new Error(data.error || "refused");
+    const done = JSON.parse(localStorage.getItem("dt_form_done") || "{}");
+    const res = (data.responses || []).map((x) => { const d = new Date(x.submittedAt); return Object.assign({}, x, { localAt: isNaN(d) ? "" : new Date(d.getTime() - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 16).replace("T", " ") }); });
+    const out = formIntake(DB, res, S, done, (p, k) => p + "_f" + String(k).replace(/[^A-Za-z0-9_]/g, "").slice(-24));
+    if (out.clients.length) await saveRecs("clients", out.clients);
+    if (out.milestones.length) await saveRecs("milestones", out.milestones);
+    out.ids.forEach((id) => (done[id] = 1)); localStorage.setItem("dt_form_done", JSON.stringify(done));
+    localStorage.setItem("dt_form_checked", new Date().toISOString());
+    if (out.ids.length) { toast(`Onboarding form: ${out.ids.length} new response${out.ids.length > 1 ? "s" : ""} added to the tracker`); rerender(); }
+    else if (!quiet) toast("Onboarding form checked: nothing new");
+  } catch (e) { if (!quiet) toast("Onboarding form: " + e.message, true); }
+  finally { pullForm.busy = false; }
+}
+async function saveFormSync() {
+  const url = document.getElementById("f_url").value.trim(), key = document.getElementById("f_key").value.trim();
+  if (url && !/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) return toast("That doesn't look like an Apps Script web app URL", true);
+  localStorage.setItem("dt_form", JSON.stringify({ url, key })); await pullForm(false); rerender();
+}
+async function syncFormServer() { toast("Checking the onboarding form…"); try { const r = await api({ action: "syncForm" }); await loadAll(); rerender(); toast(r.result.error || `Checked ${r.result.responses} responses: ${r.result.clients} clients added or updated`, !!r.result.error); } catch (e) { toast(e.message, true); } }
+
+// ====================== Build foundation (the Foundation Builder, inside the tracker) ======================
+const FOUNDATION_URL = "__FOUNDATION_URL__";
+function pageFoundation() {
+  return `<div class="head" style="margin-bottom:10px"><div><h1>Build foundation</h1><p class="sub">The Foundation Builder: niche, offer, avatar, ad scripts, landing page and VSLs for each client. <a href="${FOUNDATION_URL}" target="_blank">Open in its own tab</a></p></div></div>
+  <iframe src="${FOUNDATION_URL}" title="Foundation Builder" style="width:100%;height:calc(100vh - 170px);min-height:640px;border:1px solid var(--line);border-radius:12px;background:#fff"></iframe>`;
 }
 
 // ====================== sample data ======================
@@ -1222,4 +1282,4 @@ async function loadDemo() {
 }
 
 // ====================== start ======================
-(async function start() { await loadAll(); render(); metaAutoPull(); setInterval(metaAutoPull, 15 * 60e3); })();
+(async function start() { await loadAll(); render(); metaAutoPull(); setInterval(metaAutoPull, 15 * 60e3); pullForm(true); setInterval(() => pullForm(true), 5 * 60e3); })();

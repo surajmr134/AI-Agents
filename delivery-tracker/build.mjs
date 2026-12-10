@@ -14,7 +14,9 @@ const html = src("template.html")
   .replace("/*__LOGIC__*/", () => safeJs(logic))
   .replace("/*__APP__*/", () => safeJs(src("app.js")))
   .replaceAll("__LOGO_ICON__", () => `data:image/jpeg;base64,${readFileSync(join(root, "src", "logo-icon.jpg")).toString("base64")}`);
-writeFileSync(join(root, "index.html"), html);
+// The tracker is the main page of the site (repo root); the Foundation Builder opens inside it as the "Build foundation" tab.
+writeFileSync(join(root, "index.html"), html.replace("__FOUNDATION_URL__", "../foundation-builder/index.html"));
+writeFileSync(join(root, "..", "index.html"), html.replace("__FOUNDATION_URL__", "foundation-builder/index.html"));
 
 const gs = src("server.gs.js").replace("/*__LOGIC__*/", () => logic.replace(/\nif \(typeof module[^\n]*\n?/, "\n"));
 writeFileSync(join(root, "apps-script", "Code.gs"), gs);
