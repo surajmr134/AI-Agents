@@ -965,15 +965,19 @@ function pageAttendance() {
   <div class="section"><h2>By client · ${h(periodLabel(sel, g))}</h2><span class="muted small">lowest attendance first</span></div>
   <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th>${types.map((t) => `<th class="n">${h(t.label)}</th><th class="n">Missed</th>`).join("")}<th class="n">1:1s held</th><th class="n">1:1 no-shows</th><th></th></tr></thead><tbody>${rows.map((o) => `<tr class="click" onclick="UI.clientTab='attendance';location.hash='#/client/${h(o.c.id)}'"><td><b>${h(o.c.name)}</b><div class="small muted">${h(o.c.plan)}</div></td>${types.map((t) => `<td class="n">${pctCell(o[t.key])}</td><td class="n ${o[t.key].missed ? "down" : ""}">${o[t.key].expected ? o[t.key].missed : "–"}</td>`).join("")}<td class="n">${o.rev.held}</td><td class="n ${o.rev.ns ? "down" : ""}">${o.rev.ns}</td><td><a class="btn sm" href="#/mirror/${h(o.c.id)}" onclick="event.stopPropagation()">Mirror</a></td></tr>`).join("") || `<tr><td colspan="${types.length * 2 + 4}" class="empty">No sessions in this period.</td></tr>`}</tbody></table></div>
   <div class="section"><h2>Sessions · ${h(periodLabel(sel, g))}</h2></div>
-  <div class="tbl-wrap"><table class="t"><thead><tr><th>Date</th><th>Session</th><th class="n">Clients present</th><th class="n">Expected</th><th>Who joined (names as shown in Zoom)</th><th></th></tr></thead><tbody>${ses.map((x) => { const present = DB.attendance.filter((a) => a.sessionId === x.id).length; const exp = groupTypes().some((t) => t.key === x.type) ? DB.clients.filter((c) => expectedAt(c, normDate(x.date))).length : present; const ppl = sessionPeople(x); return `<tr><td style="white-space:nowrap">${fmtDate(x.date)}</td><td>${h(typeLabel(x.type))}<div class="small muted">${h(x.title || x.source || "")}</div></td><td class="n">${present}</td><td class="n">${exp}</td><td class="small">${ppl.length ? `<details ${ppl.length <= 6 ? "open" : ""}><summary>${ppl.length} people · ${ppl.filter((r) => r.cid).length} clients</summary><table class="t" style="margin-top:6px"><tbody>${ppl.map((r) => `<tr><td>${h(r.name)}</td><td class="n muted">${r.min !== "" ? h(r.min) + " min" : ""}</td><td>${r.cid ? `<span class="badge green">${h(clientName(r.cid))}</span>` : r.team ? '<span class="muted">team</span>' : r.ignored ? '<span class="muted">not a client</span>' : '<span class="badge amber">not matched yet</span>'}</td></tr>`).join("")}</tbody></table></details>` : '<span class="muted">Pull from Zoom again to see the names</span>'}</td><td><button class="sm" onclick="editSession('${h(x.id)}')">Edit</button></td></tr>`; }).join("") || '<tr><td colspan="6" class="empty">No sessions in this period.</td></tr>'}</tbody></table></div>`;
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Date</th><th>Session</th><th class="n">Clients present</th><th class="n">Expected</th><th>Who joined (names as shown in Zoom)</th><th></th></tr></thead><tbody>${ses.map((x) => { const present = DB.attendance.filter((a) => a.sessionId === x.id).length; const exp = groupTypes().some((t) => t.key === x.type) ? DB.clients.filter((c) => expectedAt(c, normDate(x.date))).length : present; const ppl = sessionPeople(x); return `<tr><td style="white-space:nowrap">${fmtDate(x.date)}</td><td>${h(typeLabel(x.type))}<div class="small muted">${h(x.title || x.source || "")}</div></td><td class="n">${present}</td><td class="n">${exp}</td><td class="small">${ppl.length ? `<details ${ppl.length <= 6 ? "open" : ""}><summary>${ppl.length} people · ${ppl.filter((r) => r.cid).length} clients</summary><table class="t" style="margin-top:6px"><tbody>${ppl.map((r) => `<tr><td>${h(r.name)}</td><td class="n muted">${r.min !== "" ? h(r.min) + " min" : ""}</td><td>${r.cid ? `<span class="badge green">${h(clientName(r.cid))}</span> <a href="javascript:void 0" class="small muted" title="Not this client? Undo the match" onclick="unmatchName('${h(r.cid)}','${h(String(r.name).replace(/'/g, ""))}')">wrong?</a>` : r.team ? `<span class="muted">${r.bot ? "notetaker" : "team"}</span>` : r.ignored ? '<span class="muted">not a client</span>' : '<span class="badge amber">not matched yet</span>'}</td></tr>`).join("")}</tbody></table></details>` : '<span class="muted">Pull from Zoom again to see the names</span>'}</td><td><button class="sm" onclick="editSession('${h(x.id)}')">Edit</button></td></tr>`; }).join("") || '<tr><td colspan="6" class="empty">No sessions in this period.</td></tr>'}</tbody></table></div>`;
 }
 // Everyone who joined a session, with minutes, matched to clients using today's names and aliases.
 function sessionPeople(x) {
-  const match = clientMatcher(DB), team = (S.team || []).map((t) => normName(t.name));
+  const match = clientMatcher(DB), isTeam = teamMatcher(S, []);
   let list = []; try { list = JSON.parse(x.people || "[]"); } catch (e) { list = []; }
   if (!list.length) list = DB.attendance.filter((a) => a.sessionId === x.id).map((a) => [a.joinedAs || clientName(a.clientId), a.minutes, a.clientId]).concat(String(x.unmatched || "").split(",").map((u) => u.trim()).filter(Boolean).map((u) => [u, "", ""]));
   const att = {}; DB.attendance.filter((a) => a.sessionId === x.id).forEach((a) => (att[normName(a.joinedAs)] = a.clientId));
-  return list.map(([name, min, cid]) => ({ name, min: min === undefined ? "" : min, cid: cid || att[normName(name)] || match(name, "") || "", team: team.includes(normName(name)), ignored: (S.ignoreNames || []).map(normName).includes(normName(name)) }));
+  const ign = (S.ignoreNames || []).map(normName);
+  return list.map(([name, min, cid]) => {
+    const ignored = ign.includes(normName(name)), team = cid === "team" || (!ignored && isTeam(name, ""));
+    return { name, min: min === undefined ? "" : min, cid: team || ignored ? "" : cid || att[normName(name)] || match(name, "") || "", team, bot: BOT_RE.test(String(name || "")), ignored };
+  });
 }
 // Assign a Zoom name to a client (or mark it "not a client"): saved as the client's other name, and every past
 // session where that name was unmatched now counts as attended, so nobody has to pull again.
@@ -995,10 +999,42 @@ async function addAlias(cid, name) {
   if (att.length) await saveRecs("attendance", att);
   toast(`"${name}" is ${c.name}: ${att.length} past session${att.length === 1 ? "" : "s"} marked attended`); rerender();
 }
+// Undo a wrong match: the name stops being that client's other name, its attendance (and any 1:1 call logged
+// from it) is removed, and it goes back to "not matched yet" so it can be matched properly or hidden.
+async function unmatchName(cid, name) {
+  const c = clientById(cid); if (!c || !name) return;
+  if (!confirm(`"${name}" is not ${c.name}?\n\nThis removes the match and the sessions/1:1 calls counted for ${c.name} under this name.`)) return;
+  const n = normName(name);
+  const list = String(c.aliases || "").split(",").map((x) => x.trim()).filter((x) => x && normName(x) !== n);
+  if (list.join(", ") !== String(c.aliases || "")) await save("clients", Object.assign({}, c, { aliases: list.join(", ") }));
+  const wrong = DB.attendance.filter((a) => a.clientId === cid && normName(a.joinedAs || "") === n);
+  const sids = new Set(wrong.map((a) => a.sessionId));
+  const ses = [];
+  DB.sessions.forEach((x) => {
+    let ppl = []; try { ppl = JSON.parse(x.people || "[]"); } catch (e) { ppl = []; }
+    let hit = sids.has(x.id);
+    ppl.forEach((r) => { if (normName(r[0]) === n && r[2] === cid) { r[2] = ""; hit = true; } });
+    if (!hit) return;
+    const un = String(x.unmatched || "").split(",").map((u) => u.trim()).filter(Boolean);
+    if (!un.some((u) => normName(u) === n)) un.push(name);
+    ses.push(Object.assign({}, x, { people: ppl.length ? JSON.stringify(ppl) : x.people || "", unmatched: un.join(", ") }));
+    sids.add(x.id);
+  });
+  for (const a of wrong) await remove("attendance", a.id);
+  for (const k of DB.calls.filter((x) => x.clientId === cid && /^zcall_/.test(x.id) && sids.has(x.id.slice(6)))) await remove("calls", k.id);
+  const oneToOne = new Set((S.sessionTypes || []).filter((t) => truthyStr(t.oneToOne)).map((t) => t.key));
+  const keep = [];
+  for (const x of ses) {
+    if (oneToOne.has(x.type) && !DB.attendance.some((a) => a.sessionId === x.id)) await remove("sessions", x.id);
+    else keep.push(x);
+  }
+  if (keep.length) await saveRecs("sessions", keep);
+  toast(`"${name}" unmatched from ${c.name}: ${wrong.length} session${wrong.length === 1 ? "" : "s"} removed`); rerender();
+}
 function unmatchedNames() {
-  const skip = new Set((S.team || []).map((t) => normName(t.name)).concat((S.ignoreNames || []).map(normName)));
+  const isTeam = teamMatcher(S, []);
   const count = {};
-  DB.sessions.forEach((x) => String(x.unmatched || "").split(",").map((u) => u.trim()).filter((u) => u && !skip.has(normName(u)) && !/notetaker|fireflies|read\.ai|fathom|otter|presenter/i.test(u)).forEach((u) => (count[u] = (count[u] || 0) + 1)));
+  DB.sessions.forEach((x) => String(x.unmatched || "").split(",").map((u) => u.trim()).filter((u) => u && !isTeam(u, "")).forEach((u) => (count[u] = (count[u] || 0) + 1)));
   return Object.entries(count).sort((a, b) => b[1] - a[1]);
 }
 function matchPanel() {
@@ -1041,7 +1077,7 @@ function editSession(id) {
 async function syncZoomNow() {
   if (!isSheet()) return toast("Zoom attendance is pulled by the Google Sheet's script. Connect the Sheet first: Settings → Connection to the Google Sheet.", true);
   toast("Pulling attendance from Zoom… (can take a minute)"); try { const r = await api({ action: "syncZoom" }); await loadAll(); rerender(); if (r.result.meetings === undefined && !r.result.error) return toast("The Sheet is still running the old script. In Apps Script: Deploy → Manage deployments → pencil → Version: New version → Deploy. Then try again.", true);
-    toast(r.result.error || `Checked ${r.result.meetings} Zoom meetings: ${r.result.sessions} sessions, ${r.result.attendance} attendances, ${r.result.calls} 1:1s logged${(r.result.errors || []).length ? ". Errors: " + r.result.errors.join("; ") : ""}`, !!(r.result.error || (r.result.errors || []).length)); } catch (e) { toast(e.message, true); } }
+    toast(r.result.error || `Checked ${r.result.meetings} Zoom meetings: ${r.result.sessions} sessions, ${r.result.attendance} attendances, ${r.result.calls} 1:1s logged${r.result.fixed ? `, ${r.result.fixed} wrong matches of the team/host removed` : ""}${(r.result.errors || []).length ? ". Errors: " + r.result.errors.join("; ") : ""}`, !!(r.result.error || (r.result.errors || []).length)); } catch (e) { toast(e.message, true); } }
 
 // "Mirror" report: the client's own engagement, for when they question results. Printable.
 function pageMirror(id) {

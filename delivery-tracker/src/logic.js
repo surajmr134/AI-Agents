@@ -239,6 +239,27 @@ function clientMatcher(db) {
     return null;
   };
 }
+// Names that are never a client: the team (Settings → Team, owner email), the Zoom account's own users
+// (the host), names hidden as "Not a client", and notetaker bots. Checked BEFORE client matching, so a host
+// whose email or name also sits on a client record (e.g. a test form entry) can't be counted as that client.
+var BOT_RE = /notetaker|fireflies|read\.ai|fathom|otter\.ai|tl;?dv|avoma|presenter|recorder|\bbot\b/i;
+function teamMatcher(S, hosts) {
+  var names = {}, emails = {};
+  (S.team || []).forEach(function (t) { if (t.name) names[normName(t.name)] = 1; if (t.email) emails[normName(t.email)] = 1; });
+  if (S.ownerEmail) emails[normName(S.ownerEmail)] = 1;
+  (S.ignoreNames || []).forEach(function (n) { if (n) names[normName(n)] = 1; });
+  (hosts || []).forEach(function (u) {
+    if (u.email) emails[normName(u.email)] = 1;
+    [u.display_name, [u.first_name, u.last_name].filter(Boolean).join(" ")].forEach(function (n) { if (n && normName(n).length > 2) names[normName(n)] = 1; });
+  });
+  return function (name, email) {
+    var n = normName(name), e = normName(email);
+    if (BOT_RE.test(String(name || ""))) return true;
+    if (e && emails[e]) return true;
+    if (n && names[n]) return true;
+    return false;
+  };
+}
 // Who was expected at a group session: clients live on that date (started, not ended, not churned/paused).
 function expectedAt(c, date) {
   if (c.status === "churned" || c.status === "paused") return false;
@@ -480,4 +501,4 @@ function computeReminders(db, today, S) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta };
+if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, clientMatcher: clientMatcher };
