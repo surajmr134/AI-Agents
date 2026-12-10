@@ -934,7 +934,8 @@ setInterval(autoSync, 5 * 60 * 1000);
 const h = (html) => { $app.innerHTML = html; };
 let viewCleanup = null;
 async function route() {
-  if (viewCleanup) { viewCleanup(); viewCleanup = null; }
+  if (viewCleanup) { const c = viewCleanup; viewCleanup = null; await c(); }
+  document.body.classList.remove("has-dock");
   const s = settings();
   $("model").textContent = s.practice ? "PRACTICE MODE (no API calls)" : s.apiKey ? `Model: ${s.model} · effort ${s.effort}` : "No API key yet → Settings";
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
@@ -1170,6 +1171,7 @@ async function viewIntake(id) {
 }
 
 // ============================================================ views: project / foundation
+const dockMin = () => { try { return localStorage.getItem("fb.dockMin") === "1"; } catch { return false; } };
 function stepBadge(st, running) {
   if (running) return `<span class="badge running">running</span>`;
   if (!st || (!st.output && st.status !== "error")) return `<span class="badge">not started</span>`;
@@ -1228,7 +1230,7 @@ async function viewProject(id, stepId) {
           ${otherRunning ? `<div class="status">Another client is generating right now. <a href="#/p/${otherRunning.projectId}/${otherRunning.step}">Open it</a>.</div>` : ""}
           ${running && !isRunningHere ? `<div class="status">Currently generating <a href="#/p/${id}/${running.step}">${esc(stepById(running.step).title)}</a>${running.queue.length ? ` (then ${running.queue.length} more)` : ""}.</div>` : ""}
           ${st.error && !isRunningHere ? `<div class="error">${esc(st.error)}</div>` : ""}
-          ${!running && !missing.length && !otherRunning ? `
+          ${!running && !missing.length && !otherRunning && !real ? `
             <details ${real ? "" : "open"}><summary>${real ? "Regenerate with feedback" : "Extra direction for this step (optional)"}</summary>
               <textarea id="feedback" placeholder="${real ? "What should change? e.g. 'Competition scores are too generous, recheck with research. Add a niche for working mothers.'" : "e.g. 'Client wants to stay in women's health. Avoid PCOS, too crowded.'"}"></textarea>
             </details>` : ""}
@@ -1239,16 +1241,34 @@ async function viewProject(id, stepId) {
           </div>
         </div>
 
-        <div class="panel" style="margin-top:16px">
-          <h2 style="margin:0">Your decisions for this step</h2>
-          <div class="help" style="margin-top:6px">Pick the niche, override a score, reject a petal, correct a fact. This is passed to every later step and overrides the draft.</div>
-          <textarea id="notes" placeholder="e.g. 'Go with niche #2. Client confirmed passion 9 / mastery 8. Drop the guarantee, client can't afford it.'">${esc(st.notes)}</textarea>
-          <div class="row" style="margin-top:8px">
-            <button id="saveNotes">Save decisions</button>
-            ${st.output ? `<label><input type="checkbox" id="approved" ${st.approved ? "checked" : ""}> Approved</label>` : ""}
-            <span class="muted small" id="notesSaved"></span>
+        <aside class="dock ${dockMin() ? "min" : ""}" id="dock" aria-label="Your decisions for this step">
+          <div class="dock-head">
+            <div class="dock-tabs">
+              <button type="button" data-dock="notes" class="active">Your decisions${st.notes?.trim() ? " ✓" : ""}</button>
+              ${real && !running && !missing.length && !otherRunning ? `<button type="button" data-dock="fb">Regenerate with feedback</button>` : ""}
+            </div>
+            <span class="spacer"></span>
+            <button type="button" id="dockMin" class="dock-btn" title="Minimise / open (Alt+D)">${dockMin() ? "▴" : "▾"}</button>
           </div>
-        </div>
+          <div class="dock-body">
+            <div data-pane="notes">
+              <div class="help">Type as you read: pick the niche, override a score, reject a petal, correct a fact. Passed to every later step and overrides the draft. <b>Saved automatically.</b></div>
+              <textarea id="notes" placeholder="e.g. 'Go with niche #2. Client confirmed passion 9 / mastery 8. Drop the guarantee, client can't afford it.'">${esc(st.notes)}</textarea>
+              <div class="row">
+                ${st.output ? `<button type="button" id="quoteSel" title="Select a sentence in the document, then click here to add it to your decisions">❝ Quote selected text</button>` : ""}
+                ${st.output ? `<label><input type="checkbox" id="approved" ${st.approved ? "checked" : ""}> Approved</label>` : ""}
+                <span class="spacer"></span>
+                <span class="muted small" id="notesSaved">${st.notes?.trim() ? "Saved" : ""}</span>
+              </div>
+            </div>
+            ${real && !running && !missing.length && !otherRunning ? `
+            <div data-pane="fb" style="display:none">
+              <div class="help">What should change? Claude rewrites the whole step using this feedback, and keeps the current version in history.</div>
+              <textarea id="feedback" placeholder="e.g. 'Competition scores are too generous, recheck with research. Add a niche for working mothers.'"></textarea>
+              <div class="row">${st.output ? `<button type="button" id="quoteSelFb">❝ Quote selected text</button>` : ""}<span class="spacer"></span><button type="button" class="primary" id="regenFb">Regenerate with this feedback</button></div>
+            </div>` : ""}
+          </div>
+        </aside>
 
         ${st.output ? `
         <div class="panel" style="margin-top:16px">
@@ -1300,8 +1320,65 @@ async function viewProject(id, stepId) {
     catch (e) { alert(e.message); }
   };
   if ($("stop")) $("stop").onclick = () => { stopJob(); $("stop").disabled = true; $("stop").textContent = "Stopping…"; };
-  $("saveNotes").onclick = async () => { await patchStep((s) => { s.notes = $("notes").value; }); $("notesSaved").textContent = "Saved."; };
-  if ($("approved")) $("approved").onchange = async (e) => { await patchStep((s) => { s.approved = e.target.checked; }); route(); };
+  // ---- floating decisions panel: stays on screen while reading, saves as you type
+  document.body.classList.toggle("has-dock", !dockMin());
+  let savedNotes = st.notes || "", saveTimer = null;
+  const saveNotes = async () => {
+    clearTimeout(saveTimer); saveTimer = null;
+    const el = $("notes"); if (!el) return;
+    const v = el.value; if (v === savedNotes) return;
+    savedNotes = v;
+    await patchStep((s) => { s.notes = v; });
+    const m = $("notesSaved"); if (m && $("notes") === el) m.textContent = "Saved " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  };
+  $("notes").oninput = () => { $("notesSaved").textContent = "Saving…"; clearTimeout(saveTimer); saveTimer = setTimeout(saveNotes, 600); };
+  $("notes").onblur = saveNotes;
+  const dockCleanup = saveNotes;
+  const setMin = (min) => {
+    try { localStorage.setItem("fb.dockMin", min ? "1" : "0"); } catch { /* ignore */ }
+    $("dock").classList.toggle("min", min); $("dockMin").textContent = min ? "▴" : "▾";
+    document.body.classList.toggle("has-dock", !min);
+  };
+  $("dockMin").onclick = () => setMin(!$("dock").classList.contains("min"));
+  document.querySelectorAll("[data-dock]").forEach((b) => b.onclick = () => {
+    if ($("dock").classList.contains("min")) setMin(false);
+    document.querySelectorAll("[data-dock]").forEach((x) => x.classList.toggle("active", x === b));
+    document.querySelectorAll("[data-pane]").forEach((x) => { x.style.display = x.dataset.pane === b.dataset.dock ? "" : "none"; });
+    $(b.dataset.dock === "fb" ? "feedback" : "notes")?.focus();
+  });
+  // Quote the text selected in the document into a box, then put the cursor after it.
+  let lastSel = "";
+  const viewerSel = () => {
+    const sel = window.getSelection(); const v = $("viewer");
+    if (!sel || sel.isCollapsed || !v || !v.contains(sel.anchorNode)) return "";
+    return sel.toString().replace(/\s+/g, " ").trim();
+  };
+  const onSel = () => { const t = viewerSel(); if (t) lastSel = t; };
+  document.addEventListener("selectionchange", onSel);
+  const quoteInto = (boxId) => {
+    const t = viewerSel() || lastSel; const box = $(boxId);
+    if (!t) { alert("Select a sentence in the document first, then click Quote."); return; }
+    const q = `On "${t.length > 300 ? t.slice(0, 300) + "…" : t}": `;
+    const before = box.value.slice(0, box.selectionEnd ?? box.value.length), after = box.value.slice(box.selectionEnd ?? box.value.length);
+    const prefix = before && !before.endsWith("\n") ? "\n" : "";
+    box.value = before + prefix + q + after;
+    const pos = (before + prefix + q).length;
+    box.focus(); box.setSelectionRange(pos, pos);
+    box.dispatchEvent(new Event("input"));
+    lastSel = "";
+  };
+  for (const [btn, box] of [["quoteSel", "notes"], ["quoteSelFb", "feedback"]]) if ($(btn)) {
+    $(btn).onmousedown = (e) => e.preventDefault(); // keep the selection in the document
+    $(btn).onclick = () => quoteInto(box);
+  }
+  if ($("regenFb")) $("regenFb").onclick = () => {
+    if (!$("feedback").value.trim()) { alert("Write what should change first."); $("feedback").focus(); return; }
+    $("run").click();
+  };
+  const onKey = (e) => { if (e.altKey && (e.key === "d" || e.key === "D" || e.code === "KeyD")) { e.preventDefault(); setMin(!$("dock").classList.contains("min")); if (!$("dock").classList.contains("min")) $("notes").focus(); } };
+  document.addEventListener("keydown", onKey);
+  viewCleanup = async () => { document.removeEventListener("keydown", onKey); document.removeEventListener("selectionchange", onSel); await dockCleanup(); };
+  if ($("approved")) $("approved").onchange = async (e) => { await saveNotes(); await patchStep((s) => { s.approved = e.target.checked; }); route(); };
   $("exportDocx").onclick = () => exportProject(id, "docx");
   $("exportMd").onclick = () => exportProject(id, "md");
   $("backupOne").onclick = async () => download(`${safeName(p.name)}-backup-${nowIso().slice(0, 10)}.json`, JSON.stringify({ app: "foundation-builder", version: 1, projects: [await Store.get(id)] }, null, 2), "application/json");
@@ -1370,7 +1447,8 @@ async function viewProject(id, stepId) {
       schedule();
     };
     running.listeners.add(listener);
-    viewCleanup = () => running.listeners.delete(listener);
+    const prev = viewCleanup;
+    viewCleanup = async () => { running.listeners.delete(listener); await prev?.(); };
     if (isRunningHere) paint();
   }
 }

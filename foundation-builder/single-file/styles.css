@@ -68,6 +68,8 @@ label.q .req { color: var(--err); }
 
 /* foundation page */
 .project { display: grid; grid-template-columns: 280px 1fr; gap: 22px; align-items: start; }
+.project > * { min-width: 0; }
+#history { max-width: 100%; }
 .steps { position: sticky; top: 84px; padding: 12px; }
 .steps a { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 10px 12px; border-radius: 10px; color: var(--text); margin-bottom: 2px; font-size: 14.5px; }
 .steps a:hover { background: var(--soft); text-decoration: none; }
@@ -114,3 +116,29 @@ hr { border: 0; border-top: 1px solid var(--line); }
 input[type=file] { font: inherit; font-size: 14px; color: var(--muted); }
 input[type=file]::file-selector-button { font: inherit; font-weight: 500; padding: 8px 14px; margin-right: 12px; border-radius: 10px; border: 1px solid var(--line2); background: #fff; color: var(--text); cursor: pointer; }
 input[type=file]::file-selector-button:hover { border-color: var(--gold); background: var(--gold-soft); }
+
+/* Floating decisions panel: stays on screen while reading a step */
+.dock { position: fixed; right: 20px; bottom: 20px; width: 400px; max-width: calc(100vw - 32px); z-index: 20; background: #fff; border: 1px solid var(--gold-line); border-radius: 14px; box-shadow: 0 10px 40px rgba(20, 23, 47, .18), 0 2px 6px rgba(20, 23, 47, .08); display: flex; flex-direction: column; max-height: calc(100vh - 110px); }
+.dock-head { display: flex; align-items: center; gap: 6px; padding: 8px 8px 8px 10px; background: var(--navy); border-radius: 13px 13px 0 0; }
+.dock.min .dock-head { border-radius: 13px; }
+.dock-tabs { display: flex; gap: 4px; flex-wrap: wrap; }
+.dock-tabs button { font-size: 13px; padding: 5px 10px; border-radius: 8px; border: 1px solid transparent; background: transparent; color: #c5c8dc; box-shadow: none; }
+.dock-tabs button:hover { background: var(--navy-2); color: #fff; border-color: transparent; }
+.dock-tabs button.active { background: rgba(201, 164, 92, .18); color: var(--gold); border-color: rgba(201, 164, 92, .45); }
+.dock-btn { padding: 4px 10px; font-size: 14px; background: transparent; color: #fff; border-color: rgba(255, 255, 255, .25); }
+.dock-btn:hover { background: var(--navy-2); color: #fff; }
+.dock-body { padding: 12px 14px 14px; overflow: auto; display: flex; flex-direction: column; }
+.dock-body [data-pane] { display: flex; flex-direction: column; gap: 8px; }
+.dock-body textarea { min-height: 220px; height: 34vh; resize: vertical; }
+.dock-body .row { gap: 8px; }
+.dock-body .row button { font-size: 13px; padding: 6px 10px; }
+.dock.min { width: auto; }
+.dock.min .dock-body { display: none; }
+/* On wide screens, make room so the dock never covers the document */
+@media (min-width: 1280px) { body.has-dock main { max-width: 1680px; margin: 0; padding-right: 444px; } }
+@media (max-width: 860px) {
+  .dock { left: 8px; right: 8px; bottom: 8px; width: auto; max-height: 55vh; }
+  .dock-body textarea { height: 22vh; min-height: 110px; }
+  body.has-dock main { padding-bottom: 58vh; }
+}
+@media print { .dock { display: none; } }
