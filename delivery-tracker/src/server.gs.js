@@ -104,7 +104,8 @@ function upsertMany(t, recs) {
   if (appends.length) sh.getRange(sh.getLastRow() + 1, 1, appends.length, h.length).setValues(appends);
   return recs.length;
 }
-function deleteRow(t, id) {
+function deleteRow(t, id) { deleteRowAt(t, id); }
+function deleteRowAt(t, id) {
   var sh = sheetFor(t); var last = sh.getLastRow(); if (last < 2) return;
   var ids = sh.getRange(2, 1, last - 1, 1).getValues();
   for (var i = ids.length - 1; i >= 0; i--) if (String(ids[i][0]) === String(id)) sh.deleteRow(i + 2);
@@ -278,6 +279,8 @@ function syncZoom(days) {
   var meetings = [];
   var users = [];
   try { users = zoomGet(token, "/users?status=active&page_size=300").users || []; } catch (e) { errors.push("List users: " + e.message); }
+  var isTeam = teamMatcher(S, users);
+  var fixed = repairTeamMatches(db, S, isTeam);
   users.forEach(function (u) {
     try {
       var next = "";
@@ -332,10 +335,12 @@ function syncZoom(days) {
     } catch (e) { errors.push((m.topic || m.id) + " " + date + ": " + e.message); return; }
     var mins = {}, as = {}, unmatched = [], everyone = {}, order = [];
     people.forEach(function (p) {
-      var cid = match(p.name, p.user_email);
+      var team = isTeam(p.name, p.user_email);
+      var cid = team ? null : match(p.name, p.user_email);
       var key = (p.name || p.user_email || "?");
-      if (!everyone[key]) { everyone[key] = [key, 0, cid || ""]; order.push(key); }
+      if (!everyone[key]) { everyone[key] = [key, 0, team ? "team" : cid || ""]; order.push(key); }
       everyone[key][1] += Math.round(num(p.duration) / 60);
+      if (team) return;
       if (!cid) { if (p.name && unmatched.indexOf(p.name) < 0) unmatched.push(p.name); return; }
       mins[cid] = (mins[cid] || 0) + Math.round(num(p.duration) / 60);
       as[cid] = p.name;
@@ -358,7 +363,37 @@ function syncZoom(days) {
   upsertMany("sessions", sessions);
   upsertMany("attendance", att);
   upsertMany("calls", calls);
-  return { meetings: Object.keys(seenUuid).length, sessions: sessions.length, attendance: att.length, calls: calls.length, notTracked: skipped, errors: errors };
+  return { meetings: Object.keys(seenUuid).length, sessions: sessions.length, attendance: att.length, calls: calls.length, notTracked: skipped, fixed: fixed, errors: errors };
+}
+// Clean up sessions pulled before the host/team check existed: a team member (e.g. the host, whose email was
+// also on a client record) was counted as a client. Removes that attendance and the auto-logged 1:1 call, and
+// drops a 1:1 session that has no real client left (it was a prospect or internal call).
+function repairTeamMatches(db, S, isTeam) {
+  var oneToOne = {}; (S.sessionTypes || []).forEach(function (t) { if (truthyStr(t.oneToOne)) oneToOne[t.key] = 1; });
+  var n = 0, gone = {};
+  var deleteRow = function (t, id) { if (gone[t + ":" + id]) return; gone[t + ":" + id] = 1; deleteRowAt(t, id); };
+  (db.sessions || []).forEach(function (x) {
+    if (x.source !== "zoom" || !x.people) return;
+    var list; try { list = JSON.parse(x.people); } catch (e) { return; }
+    var changed = false;
+    list.forEach(function (r) {
+      if (r[2] === "team" || !isTeam(r[0], "")) return;
+      if (r[2]) { deleteRow("attendance", "att_" + x.id + "_" + r[2]); n++; }
+      r[2] = "team"; changed = true;
+    });
+    if (!changed) return;
+    var left = list.filter(function (r) { return r[2] && r[2] !== "team"; });
+    // also drop any attendance row whose joinedAs is a team name
+    (db.attendance || []).forEach(function (a) { if (a.sessionId === x.id && a.joinedAs && isTeam(a.joinedAs, "")) deleteRow("attendance", a.id); });
+    if (oneToOne[x.type] && left.length !== 1) {
+      deleteRow("calls", "zcall_" + x.id);
+      if (!left.length) { deleteRow("sessions", x.id); (db.attendance || []).forEach(function (a) { if (a.sessionId === x.id) deleteRow("attendance", a.id); }); return; }
+    }
+    var call = (db.calls || []).filter(function (c) { return c.id === "zcall_" + x.id; })[0];
+    if (call && left.length === 1 && call.clientId !== left[0][2]) upsertMany("calls", [Object.assign({}, call, { clientId: left[0][2] })]);
+    upsertMany("sessions", [Object.assign({}, x, { people: JSON.stringify(list) })]);
+  });
+  return n;
 }
 
 // ---------- Onboarding form → new clients (every 15 minutes) ----------
