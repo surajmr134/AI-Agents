@@ -10,8 +10,9 @@
 //   5. Open the tracker, go to Settings > Connection, paste the URL and the passcode.
 //   6. Optional, Meta ads: Project Settings > Script properties > add META_TOKEN = your Meta system-user token.
 //   7. Optional, Zoom attendance: add ZOOM_ACCOUNT_ID, ZOOM_CLIENT_ID, ZOOM_CLIENT_SECRET (a Server-to-Server OAuth app with the
-//      scopes user:read:list_users:admin, meeting:read:list_meetings:admin, meeting:read:list_past_participants:admin,
-//      report:read:list_meetings:admin and report:read:list_meeting_participants:admin).
+//      scopes user:read:list_users:admin, meeting:read:list_meetings:admin, meeting:read:list_past_instances:admin,
+//      meeting:read:past_meeting:admin, meeting:read:list_past_participants:admin; plus report:read:list_meetings:admin
+//      if your plan offers it, which also catches instant meetings).
 //   8. Onboarding form: new responses become clients on their own. FORM_ID (script property) defaults to the HT Syndicate form.
 // Jobs set up by "setup": Meta ~7 AM, Zoom every 3 hours, onboarding form every 15 minutes, reminders + daily team nudge ~9 AM.
 // After pasting a new version of this file, run "setup" once more (it keeps your data and passcode).
@@ -766,8 +767,24 @@ function syncZoom(days) {
         meetings = meetings.concat(page.meetings || []); next = page.next_page_token || "";
       } while (next);
     } catch (e) {
-      try { meetings = meetings.concat((zoomGet(token, "/users/" + encodeURIComponent(u.id) + "/meetings?type=previous_meetings&page_size=300").meetings || []).filter(function (m) { return m.start_time && new Date(m.start_time) >= from; })); }
-      catch (e2) { errors.push((u.email || u.id) + ": " + e.message); }
+      // No reports permission: list the user's scheduled meetings, then find each one's past occurrences by its
+      // numeric ID. (The uuid in this list is the scheduled meeting's, not a past occurrence's, so it can't be used.)
+      try {
+        var ids = {};
+        ["previous_meetings", "scheduled"].forEach(function (type) {
+          try { (zoomGet(token, "/users/" + encodeURIComponent(u.id) + "/meetings?type=" + type + "&page_size=300").meetings || []).forEach(function (m) { if (m.id) ids[m.id] = m.topic; }); } catch (e3) { if (type === "previous_meetings") throw e3; }
+        });
+        Object.keys(ids).forEach(function (id) {
+          try {
+            (zoomGet(token, "/past_meetings/" + id + "/instances").meetings || []).forEach(function (x) { if (x.uuid && new Date(x.start_time) >= from) meetings.push({ uuid: x.uuid, id: id, topic: ids[id], start_time: x.start_time }); });
+          } catch (e4) {
+            // without the past-instances permission: the latest occurrence only
+            try { var pm = zoomGet(token, "/past_meetings/" + id); if (pm.uuid && new Date(pm.start_time) >= from) meetings.push({ uuid: pm.uuid, id: id, topic: pm.topic || ids[id], start_time: pm.start_time }); }
+            catch (e5) { if (!/not exist|not found|3001/i.test(e5.message)) errors.push((ids[id] || id) + ": " + e5.message); }
+          }
+        });
+      }
+      catch (e2) { errors.push((u.email || u.id) + ": " + e.message + " / " + e2.message); }
     }
   });
   // also any fixed meeting IDs from Settings (recurring rooms hosted elsewhere)
@@ -788,8 +805,9 @@ function syncZoom(days) {
       var next = "";
       do {
         var page;
-        try { page = zoomGet(token, "/report/meetings/" + zoomUuid(m.uuid) + "/participants?page_size=300" + (next ? "&next_page_token=" + next : "")); }
-        catch (e) { page = zoomGet(token, "/past_meetings/" + zoomUuid(m.uuid) + "/participants?page_size=300" + (next ? "&next_page_token=" + next : "")); }
+        var q = "/participants?page_size=300" + (next ? "&next_page_token=" + next : "");
+        try { page = zoomGet(token, "/past_meetings/" + zoomUuid(m.uuid) + q); }
+        catch (e) { page = zoomGet(token, "/report/meetings/" + zoomUuid(m.uuid) + q); }
         people = people.concat(page.participants || []); next = page.next_page_token || "";
       } while (next);
     } catch (e) { errors.push((m.topic || m.id) + " " + date + ": " + e.message); return; }
