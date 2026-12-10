@@ -1652,7 +1652,7 @@ function pageAttendance() {
     .sort((a, b) => num(a[types[0] && types[0].key] && a[types[0].key].pct) - num(b[types[0] && types[0].key] && b[types[0].key].pct));
   const ses = DB.sessions.filter((x) => normDate(x.date) >= from && normDate(x.date) <= to).sort((a, b) => (normDate(a.date) < normDate(b.date) ? 1 : -1));
   const teamNames = (S.team || []).map((t) => normName(t.name));
-  return `<div class="head"><div><h1>Attendance</h1><p class="sub">Who turns up to the live calls, mock call rooms and weekly 1:1s. ${isSheet() ? (ZOOM ? "Pulled from Zoom every 3 hours: every meeting on the account is checked and sorted by the rules in Settings → Attendance. 1:1s show up as held review calls." : "Add the Zoom keys to the Apps Script to pull this automatically.") : "Connect the Google Sheet to pull this from Zoom automatically."}</p></div><div class="row">${isSheet() && ZOOM ? `<button class="sm" onclick="syncZoomNow()">Pull from Zoom now</button>` : ""}<button class="sm" onclick="editSession()">+ Log a session by hand</button></div></div>
+  return `<div class="head"><div><h1>Attendance</h1><p class="sub">Who turns up to the live calls, mock call rooms and weekly 1:1s. ${isSheet() ? (ZOOM ? "Pulled from Zoom every 3 hours: every meeting on the account is checked and sorted by the rules in Settings → Attendance. 1:1s show up as held review calls." : "Add the Zoom keys to the Apps Script to pull this automatically.") : "Connect the Google Sheet to pull this from Zoom automatically."}</p></div><div class="row"><button class="sm" onclick="syncZoomNow()">Pull from Zoom now</button><button class="sm" onclick="editSession()">+ Log a session by hand</button></div></div>
   ${periodControls()}
   <div class="tiles">${types.map((t) => { const s2 = ses.filter((x) => x.type === t.key); const exp = sum(rows, (o) => o[t.key].expected), att = sum(rows, (o) => o[t.key].attended); return tile(h(t.label) + ": sessions", s2.length, exp ? `${Math.round((att / exp) * 100)}% average attendance` : "no sessions"); }).join("")}${tile("Weekly 1:1s held", sum(rows, (o) => o.rev.held), `${sum(rows, (o) => o.rev.ns)} client no-shows · ${sum(rows, (o) => o.rev.us)} missed by us`)}</div>
   <div class="section"><h2>By client · ${h(periodLabel(sel, g))}</h2><span class="muted small">lowest attendance first</span></div>
@@ -1698,7 +1698,10 @@ function editSession(id) {
     toast("Session saved");
   }, x ? { danger: "Delete session", onDelete: async () => { for (const a of DB.attendance.filter((a) => a.sessionId === x.id)) await remove("attendance", a.id); await remove("sessions", x.id); } } : {});
 }
-async function syncZoomNow() { toast("Pulling attendance from Zoom…"); try { const r = await api({ action: "syncZoom" }); await loadAll(); rerender(); toast(r.result.error || `Checked ${r.result.meetings} Zoom meetings: ${r.result.sessions} sessions, ${r.result.attendance} attendances, ${r.result.calls} 1:1s logged${(r.result.errors || []).length ? ". Errors: " + r.result.errors.join("; ") : ""}`, !!(r.result.error || (r.result.errors || []).length)); } catch (e) { toast(e.message, true); } }
+async function syncZoomNow() {
+  if (!isSheet()) return toast("Zoom attendance is pulled by the Google Sheet's script. Connect the Sheet first: Settings → Connection to the Google Sheet.", true);
+  toast("Pulling attendance from Zoom… (can take a minute)"); try { const r = await api({ action: "syncZoom" }); await loadAll(); rerender(); if (r.result.meetings === undefined && !r.result.error) return toast("The Sheet is still running the old script. In Apps Script: Deploy → Manage deployments → pencil → Version: New version → Deploy. Then try again.", true);
+    toast(r.result.error || `Checked ${r.result.meetings} Zoom meetings: ${r.result.sessions} sessions, ${r.result.attendance} attendances, ${r.result.calls} 1:1s logged${(r.result.errors || []).length ? ". Errors: " + r.result.errors.join("; ") : ""}`, !!(r.result.error || (r.result.errors || []).length)); } catch (e) { toast(e.message, true); } }
 
 // "Mirror" report: the client's own engagement, for when they question results. Printable.
 function pageMirror(id) {
@@ -1889,7 +1892,7 @@ async function saveFormSync() {
   if (url && !/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) return toast("That doesn't look like an Apps Script web app URL", true);
   localStorage.setItem("dt_form", JSON.stringify({ url, key })); await pullForm(false); rerender();
 }
-async function syncFormServer() { toast("Checking the onboarding form…"); try { const r = await api({ action: "syncForm" }); await loadAll(); rerender(); toast(r.result.error || `Checked ${r.result.responses} responses: ${r.result.clients} clients added or updated`, !!r.result.error); } catch (e) { toast(e.message, true); } }
+async function syncFormServer() { toast("Checking the onboarding form…"); try { const r = await api({ action: "syncForm" }).catch((e) => { throw /Unknown action/.test(e.message) ? new Error("The Sheet is still running the old script. In Apps Script: Deploy → Manage deployments → pencil → Version: New version → Deploy. Then try again.") : e; }); await loadAll(); rerender(); toast(r.result.error || `Checked ${r.result.responses} responses: ${r.result.clients} clients added or updated`, !!r.result.error); } catch (e) { toast(e.message, true); } }
 
 // ====================== Build foundation (the Foundation Builder, inside the tracker) ======================
 const FOUNDATION_URL = "foundation-builder/index.html";
