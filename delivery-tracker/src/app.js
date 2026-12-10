@@ -82,7 +82,7 @@ async function loadAll() {
       const r = await fetch(CONN.url + "?key=" + encodeURIComponent(CONN.key));
       const j = await r.json();
       if (!j.ok) throw new Error(j.error);
-      DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom;
+      DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom; applyTeamKeys(j.teamKeys);
       persistLocal();
     } catch (e) {
       if (/wrong passcode/i.test(e.message)) { CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); localStorage.removeItem("dt_cache"); DB = emptyDb(); setTimeout(() => toast("The team password has changed. Enter the new one.", true), 300); return; }
@@ -1196,7 +1196,10 @@ function pageSettings() {
     <div class="row"><button class="primary" onclick="copyTeamLink()">Copy team link</button><button onclick="logout()">Log out on this browser</button></div>
     <div class="kv" style="margin-top:14px"><label><b>New team password</b><div class="help">at least 6 characters</div></label><input type="password" id="tp_new" autocomplete="new-password">
     <label><b>Type it again</b></label><input type="password" id="tp_new2" autocomplete="new-password"></div>
-    <div class="row" style="margin-top:10px"><button onclick="changeTeamPassword()">Change team password</button></div></div>` : ""}
+    <div class="row" style="margin-top:10px"><button onclick="changeTeamPassword()">Change team password</button></div>
+    <h3 style="margin-top:22px">Keys for the team</h3>
+    <p class="muted small">Share this browser's keys once and everyone who logs in with the team password gets them automatically. No one else has to set anything up in Settings.<br>This browser has: ${keysLine(myKeys())}<br>Shared with the team now: ${Object.keys(TEAM_KEYS || {}).some((x) => TEAM_KEYS[x]) ? keysLine(TEAM_KEYS) : "nothing"}</p>
+    <div class="row"><button class="primary" onclick="shareKeys()">Share this browser's keys with the team</button>${Object.keys(TEAM_KEYS || {}).some((x) => TEAM_KEYS[x]) ? `<button onclick="shareKeys(true)">Stop sharing</button>` : ""}</div></div>` : ""}
   <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">Connection to the Google Sheet</h2>
     <p class="muted small">Status: ${isSheet() ? '<b class="ok">Connected</b>' : "<b>Not connected</b>, data is in this browser only"}. Set-up steps are in the <a href="https://github.com/surajmr134/AI-Agents/tree/main/delivery-tracker#readme" target="_blank">README</a>: create a Sheet, paste the Apps Script, run setup, deploy as a web app.</p>
     <div class="kv"><label><b>Web app URL</b></label><input type="url" id="c_url" value="${h(CONN.url || "")}" placeholder="https://script.google.com/macros/s/…/exec">
@@ -1251,6 +1254,34 @@ async function teamLogin() {
   CONN.key = key; localStorage.setItem("dt_conn", JSON.stringify(CONN));
   await loadAll(); render(); addWhatsappCharges(); toast("Welcome in");
 }
+// ---------- shared team keys ----------
+// Suraj shares his browser's keys once; every logged-in team browser then gets them on its own (stored only in the
+// Apps Script's Script properties and in each browser, never in the public repo or the Sheet).
+function myKeys() {
+  let fb = {}; try { fb = JSON.parse(localStorage.getItem("fb.settings") || "{}"); } catch (e) { fb = {}; }
+  const form = formSync();
+  return { metaToken: metaToken(), formSyncUrl: form.url || "", formSyncKey: form.key || "", claudeKey: fb.apiKey || "" };
+}
+function applyTeamKeys(k) {
+  if (!k || typeof k !== "object") return;
+  if (k.metaToken && k.metaToken !== metaToken()) localStorage.setItem("dt_meta_token", k.metaToken);
+  if (k.formSyncUrl && k.formSyncKey) localStorage.setItem("dt_form", JSON.stringify({ url: k.formSyncUrl, key: k.formSyncKey }));
+  let fb = {}; try { fb = JSON.parse(localStorage.getItem("fb.settings") || "{}"); } catch (e) { fb = {}; }
+  const patch = {};
+  if (k.claudeKey && fb.apiKey !== k.claudeKey) { patch.apiKey = k.claudeKey; patch.practice = false; }
+  if (k.formSyncUrl && k.formSyncKey && (fb.formSyncUrl !== k.formSyncUrl || fb.formSyncKey !== k.formSyncKey)) { patch.formSyncUrl = k.formSyncUrl; patch.formSyncKey = k.formSyncKey; }
+  if (Object.keys(patch).length) localStorage.setItem("fb.settings", JSON.stringify(Object.assign(fb, patch)));
+  TEAM_KEYS = k;
+}
+let TEAM_KEYS = {};
+async function shareKeys(off) {
+  const k = off ? {} : myKeys();
+  if (!off && !k.metaToken && !k.claudeKey && !k.formSyncUrl) return toast("This browser has no keys saved yet (Meta token, form sync or Claude API key).", true);
+  if (!confirm(off ? "Stop sharing keys? Team browsers keep the keys they already have until you change them." : "Share this browser's keys with everyone who has the team password?")) return;
+  try { await api({ action: "setTeamKeys", keys: k }); } catch (e) { return toast(/unknown action/i.test(e.message) ? "The Sheet is running the old script. Paste the new Code.gs and deploy a new version first." : e.message, true); }
+  TEAM_KEYS = k; toast(off ? "Keys no longer shared" : "Keys shared: team browsers pick them up next time they open the tracker"); rerender();
+}
+function keysLine(k) { return [["Meta token", k.metaToken], ["Onboarding form sync", k.formSyncUrl], ["Claude API key (Build foundation)", k.claudeKey]].map(([n, v]) => `${v ? "✓" : "✗"} ${n}`).join(" · "); }
 function teamLink() { return location.origin + location.pathname + "#join=" + encodeURIComponent(CONN.url); }
 async function copyTeamLink() { try { await navigator.clipboard.writeText(teamLink()); toast("Team link copied. Send it to your team with the password."); } catch (e) { prompt("Copy this link:", teamLink()); } }
 async function changeTeamPassword() {

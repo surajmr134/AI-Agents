@@ -657,8 +657,9 @@ function patchClients(updates) {
 
 function doGet(e) {
   try {
-    checkKey(e.parameter.key);
-    return json({ ok: true, data: readAll(), metaToken: !!props().getProperty("META_TOKEN"), zoom: !!props().getProperty("ZOOM_CLIENT_ID") });
+    var role = checkKey(e.parameter.key);
+    var teamKeys = {}; try { teamKeys = role === "full" ? JSON.parse(props().getProperty("TEAM_KEYS") || "{}") : {}; } catch (e2) { teamKeys = {}; }
+    return json({ ok: true, data: readAll(), metaToken: !!props().getProperty("META_TOKEN"), zoom: !!props().getProperty("ZOOM_CLIENT_ID"), teamKeys: teamKeys });
   } catch (err) { return json({ ok: false, error: String(err.message || err) }); }
 }
 
@@ -673,6 +674,11 @@ function doPost(e) {
       if (role !== "full") throw new Error("Not allowed");
       var np = String(b.passcode || "").trim(); if (np.length < 6) throw new Error("Use at least 6 characters");
       props().setProperty("PASSCODE", np); return json({ ok: true });
+    }
+    if (b.action === "setTeamKeys") {
+      if (role !== "full") throw new Error("Not allowed");
+      // Keys the team's browsers pick up after logging in (Meta token, form sync, Claude API key). Kept in Script properties, never in the Sheet.
+      props().setProperty("TEAM_KEYS", JSON.stringify(b.keys || {})); return json({ ok: true });
     }
     if (b.action === "metaFunds") return json({ ok: true, n: patchClients(b.updates) });
     if (b.action === "upsert") return json({ ok: true, n: upsertMany(b.table, [b.record]) });
