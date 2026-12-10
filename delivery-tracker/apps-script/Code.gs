@@ -30,7 +30,7 @@ var SCHEMA = {
   performance: ["id", "clientId", "weekStart", "adSpend", "leads", "sales", "revenue", "cash", "source", "notes"],
   meta: ["id", "clientId", "date", "spend", "impressions", "reach", "clicks", "leads", "purchases", "purchaseValue"],
   budgets: ["id", "clientId", "date", "amount", "note"],
-  sessions: ["id", "type", "date", "title", "source", "meetingId", "participants", "unmatched"],
+  sessions: ["id", "type", "date", "title", "source", "meetingId", "participants", "unmatched", "people"],
   attendance: ["id", "sessionId", "clientId", "date", "type", "minutes", "joinedAs"],
   reminders: ["id", "sentAt", "type", "clientId", "refId", "to", "subject", "status"],
   settings: ["id", "json"],
@@ -748,7 +748,8 @@ function syncZoom(days) {
   var tz = S.timezone || "Asia/Kolkata";
   var token = zoomToken();
   var match = clientMatcher(db);
-  var have = {}; (db.sessions || []).forEach(function (x) { have[x.id] = 1; });
+  // sessions already pulled with their full name list are skipped; older ones are pulled again to fill it in
+  var have = {}; (db.sessions || []).forEach(function (x) { if (x.people) have[x.id] = 1; });
   var callOn = {}; (db.calls || []).forEach(function (c) { callOn[c.clientId + "|" + normDate(c.date)] = 1; });
   var lookback = num(days) || ((db.sessions || []).some(function (x) { return x.source === "zoom"; }) ? 7 : 30);
   var to = new Date(), from = new Date(to.getTime() - lookback * 864e5);
@@ -811,9 +812,12 @@ function syncZoom(days) {
         people = people.concat(page.participants || []); next = page.next_page_token || "";
       } while (next);
     } catch (e) { errors.push((m.topic || m.id) + " " + date + ": " + e.message); return; }
-    var mins = {}, as = {}, unmatched = [];
+    var mins = {}, as = {}, unmatched = [], everyone = {}, order = [];
     people.forEach(function (p) {
       var cid = match(p.name, p.user_email);
+      var key = (p.name || p.user_email || "?");
+      if (!everyone[key]) { everyone[key] = [key, 0, cid || ""]; order.push(key); }
+      everyone[key][1] += Math.round(num(p.duration) / 60);
       if (!cid) { if (p.name && unmatched.indexOf(p.name) < 0) unmatched.push(p.name); return; }
       mins[cid] = (mins[cid] || 0) + Math.round(num(p.duration) / 60);
       as[cid] = p.name;
@@ -822,7 +826,7 @@ function syncZoom(days) {
     var type = classifyMeeting(S, { meetingId: String(m.id || ""), topic: m.topic, date: date, time: time, clients: cids.length });
     if (!type) { skipped++; return; }
     var label = (S.sessionTypes.filter(function (t) { return t.key === type; })[0] || {}).label || type;
-    sessions.push({ id: sid, type: type, date: date, title: (m.topic || label) + " · " + time, source: "zoom", meetingId: String(m.id || ""), participants: people.length, unmatched: unmatched.join(", ") });
+    sessions.push({ id: sid, type: type, date: date, title: (m.topic || label) + " · " + time, source: "zoom", meetingId: String(m.id || ""), participants: order.length, unmatched: unmatched.join(", "), people: JSON.stringify(order.map(function (k) { return everyone[k]; })) });
     cids.forEach(function (cid) {
       att.push({ id: "att_" + sid + "_" + cid, sessionId: sid, clientId: cid, date: date, type: type, minutes: mins[cid], joinedAs: as[cid] });
       // a 1:1 that happened is a held review call: log it so the team only adds what was discussed

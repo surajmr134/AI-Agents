@@ -10,7 +10,7 @@ var SCHEMA = {
   performance: ["id", "clientId", "weekStart", "adSpend", "leads", "sales", "revenue", "cash", "source", "notes"],
   meta: ["id", "clientId", "date", "spend", "impressions", "reach", "clicks", "leads", "purchases", "purchaseValue"],
   budgets: ["id", "clientId", "date", "amount", "note"],
-  sessions: ["id", "type", "date", "title", "source", "meetingId", "participants", "unmatched"],
+  sessions: ["id", "type", "date", "title", "source", "meetingId", "participants", "unmatched", "people"],
   attendance: ["id", "sessionId", "clientId", "date", "type", "minutes", "joinedAs"],
   reminders: ["id", "sentAt", "type", "clientId", "refId", "to", "subject", "status"],
   settings: ["id", "json"],
