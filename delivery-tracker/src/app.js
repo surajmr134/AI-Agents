@@ -17,7 +17,7 @@ let CONN = JSON.parse(localStorage.getItem("dt_conn") || "{}"); // {url, key}
 function needsLogin() { return !!(CONN.url && !CONN.key); }
 // Someone who opened the plain address (not the team link) on a fresh browser: show how to get in instead of an empty demo.
 function needsTeamLink() { return !CONN.url && !localStorage.getItem("dt_db") && !localStorage.getItem("dt_local_ok"); }
-let META_TOKEN = false, ZOOM = false;
+let META_TOKEN = false, ZOOM = false, CASHFREE = false;
 const UI = { gran: "month", period: null, metaMetric: "spend", perfMetric: "revenue", payMetric: "cash", clientTab: "overview", filters: {} };
 
 function emptyDb() { const d = {}; TABLE_NAMES.forEach((t) => (d[t] = [])); return d; }
@@ -82,7 +82,7 @@ async function loadAll() {
       const r = await fetch(CONN.url + "?key=" + encodeURIComponent(CONN.key));
       const j = await r.json();
       if (!j.ok) throw new Error(j.error);
-      DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom; applyTeamKeys(j.teamKeys);
+      DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom; CASHFREE = !!j.cashfree; applyTeamKeys(j.teamKeys);
       persistLocal();
     } catch (e) {
       if (/wrong passcode/i.test(e.message)) { CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); localStorage.removeItem("dt_cache"); DB = emptyDb(); setTimeout(() => toast("The team password has changed. Enter the new one.", true), 300); return; }
@@ -1123,6 +1123,36 @@ function pageMirror(id) {
 }
 
 // ====================== Payments (macro) ======================
+// ---------- Cashfree ----------
+async function syncCashfreeNow() {
+  if (!isSheet()) return toast("Cashfree payments are pulled by the Google Sheet's script. Connect the Sheet first.", true);
+  toast("Pulling payments from Cashfree…");
+  try {
+    const r = await api({ action: "syncCashfree" }).catch((e) => { throw /Unknown action/.test(e.message) ? new Error("The Sheet is still running the old script. In Apps Script: Deploy → Manage deployments → pencil → Version: New version → Deploy. Then try again.") : e; });
+    await loadAll(); rerender();
+    toast(r.result.error || `Cashfree: ${r.result.payments} payments checked, ${r.result.matched} matched to clients, ${r.result.unmatched} need a client`, !!r.result.error);
+  } catch (e) { toast(e.message, true); }
+}
+function cashfreePanel() {
+  const un = DB.payments.filter((p) => !p.clientId && /^p_cf_/.test(p.id));
+  const note = isSheet() ? (CASHFREE ? "Cashfree is connected: every successful payment is pulled in each hour and marked against the client's unpaid charges (matched by email, phone, then name)." : "Connect Cashfree: add CASHFREE_CLIENT_ID and CASHFREE_CLIENT_SECRET in Apps Script → Project settings → Script properties (see the README).") : "";
+  if (!un.length) return note ? `<p class="small muted" style="margin:6px 0 14px">${note}</p>` : "";
+  const opts = clientOptions().map(([id, n]) => `<option value="${h(id)}">${h(n)}</option>`).join("");
+  return `<p class="small muted" style="margin:6px 0 10px">${note}</p><div class="panel" style="margin:0 0 18px"><h2 style="margin-top:0">Cashfree payments to match (${un.length})</h2><p class="help">These came in through Cashfree but the email/phone isn't on any client. Pick the client: the money is marked against their unpaid charges, and next time their email/phone is saved so it matches on its own.</p>
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Date</th><th>Paid by</th><th class="n">Amount</th><th>Client</th></tr></thead><tbody>${un.map((p) => `<tr><td>${fmtDate(p.paidDate)}</td><td>${h(p.description.replace(/^Cashfree payment from /, ""))}</td><td class="n">${fmtMoney(num(p.amount))}</td><td><select style="width:auto;max-width:320px" onchange="assignCashfree('${h(p.id)}',this.value)"><option value="">Choose…</option>${opts}</select></td></tr>`).join("")}</tbody></table></div></div>`;
+}
+async function assignCashfree(pid, cid) {
+  const p = DB.payments.find((x) => x.id === pid), c = clientById(cid); if (!p || !c) return;
+  const who = p.description.replace(/^Cashfree payment from /, "").split(" · ");
+  const email = who.find((x) => /@/.test(x)) || "", phone = who.find((x) => /\d{10}/.test(x.replace(/\D/g, ""))) || "";
+  const t = { id: pid.replace(/^p_cf_/, ""), amount: num(p.amount), date: normDate(p.paidDate), name: who[0], email, phone, orderId: ((p.notes || "").match(/order ([^)]+)\)/) || [])[1] || "", mode: "", clientId: cid };
+  await remove("payments", pid);
+  const r = cashfreeApply(DB, [t], S);
+  if (r.payments.length) await saveRecs("payments", r.payments);
+  const upd = {}; if (email && !c.email) upd.email = email; if (phone && !c.phone) upd.phone = phone;
+  if (Object.keys(upd).length) await save("clients", Object.assign({}, c, upd));
+  toast(`${fmtMoney(t.amount)} marked as paid by ${c.name}`); rerender();
+}
 function pagePayments() {
   const g = UI.gran, sel = selectedPeriod(), prevK = shiftPeriod(sel, g, -1);
   const f = UI.filters.payShow || "open";
@@ -1135,8 +1165,8 @@ function pagePayments() {
   list.sort((a, b) => (normDate(a.dueDate) < normDate(b.dueDate) ? (f === "open" ? -1 : 1) : f === "open" ? 1 : -1));
   const overdue = DB.payments.filter((p) => paymentOutstanding(p) > 0 && p.dueDate && normDate(p.dueDate) < TODAY);
   const byPlan = (S.plans || []).map((pl) => { const ids = DB.clients.filter((c) => c.plan === pl.name).map((c) => c.id); const ps = DB.payments.filter((p) => ids.includes(p.clientId)); return { name: pl.name, billed: sum(ps.filter((p) => inPeriod(p.dueDate, sel, g)), "amount"), cash: sum(ps.filter((p) => inPeriod(p.paidDate, sel, g)), "paidAmount") }; });
-  return `<div class="head"><div><h1>Payments</h1><p class="sub">What clients owe ${h(S.agencyName)} and what has actually been collected.</p></div><button class="primary" onclick="editPayment('${h((DB.clients[0] || {}).id || "")}')">+ Add payment</button></div>
-  ${periodControls()}
+  return `<div class="head"><div><h1>Payments</h1><p class="sub">What clients owe ${h(S.agencyName)} and what has actually been collected.</p></div><div class="row"><button class="sm" onclick="syncCashfreeNow()">Pull from Cashfree now</button><button class="primary" onclick="editPayment('${h((DB.clients[0] || {}).id || "")}')">+ Add payment</button></div></div>
+  ${cashfreePanel()}${periodControls()}
   <div class="tiles">${tile("Revenue billed", fmtMoney(billed(sel), true), change(billed(sel), billed(prevK)) + " vs prev")}${tile("Cash collected", fmtMoney(cash(sel), true), change(cash(sel), cash(prevK)) + " vs prev")}${tile("Collection rate", billed(sel) ? Math.round((sum(DB.payments.filter((p) => inPeriod(p.dueDate, sel, g)), "paidAmount") / billed(sel)) * 100) + "%" : "–", "of this period's bills")}${tile("Outstanding", fmtMoney(sum(DB.payments, (p) => paymentOutstanding(p)), true), "all time")}${tile("Overdue", fmtMoney(sum(overdue, (p) => paymentOutstanding(p)), true), overdue.length + " payments", overdue.length ? "alert" : "")}</div>
   <div style="margin-top:16px">${barChart("Cash collected by " + g, keys.map((k) => ({ label: periodLabel(k, g), short: shortLabel(k, g), value: cash(k), cur: k === sel })), "money")}</div>
   <div class="section"><h2>By plan · ${h(periodLabel(sel, g))}</h2></div>
