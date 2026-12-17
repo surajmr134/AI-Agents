@@ -991,7 +991,7 @@ function syncCashfree(force) {
   if (!id || !secret) return { error: "Add CASHFREE_CLIENT_ID and CASHFREE_CLIENT_SECRET in Apps Script → Project settings → Script properties." };
   var last = props().getProperty("CF_LAST");
   if (!force && last && Date.now() - Date.parse(last) < 55 * 60e3) return { skipped: true };
-  var to = new Date(), from = new Date(to.getTime() - (last ? 3 : 45) * 864e5); // first run: last 45 days; then a 3-day overlap
+  var to = new Date(), from = new Date(to.getTime() - (last && !force ? 3 : 45) * 864e5); // first run or "Pull now": last 45 days; hourly runs: 3-day overlap
   // Cashfree wants plain ISO dates (no milliseconds); long ranges are asked for in 7-day windows, and API versions are
   // tried newest-to-oldest so an account on an older version still works.
   var iso = function (d) { return Utilities.formatDate(d, "UTC", "yyyy-MM-dd'T'HH:mm:ss'Z'"); };
@@ -1008,16 +1008,32 @@ function syncCashfree(force) {
     }
     return null;
   };
+  // Cashfree's recon rows are flat (event_type, event_status, cf_payment_id, payment_amount, customer_email…) in the
+  // current API, but older shapes nest them (event_details, payment_details…). Flatten both into one object.
+  var sample = "";
+  var flat = function (r) {
+    var o = {};
+    Object.keys(r || {}).forEach(function (k) {
+      var v = r[k];
+      if (v && typeof v === "object" && !Array.isArray(v)) Object.keys(v).forEach(function (k2) { if (o[k2] == null) o[k2] = v[k2]; });
+      else if (o[k] == null || v != null) o[k] = v;
+    });
+    return o;
+  };
+  var pick = function (o, keys) { for (var i = 0; i < keys.length; i++) if (o[keys[i]] != null && o[keys[i]] !== "") return o[keys[i]]; return ""; };
   var take = function (r) {
-    var ev = r.event_details || {}, pay = r.payment_details || {}, cu = r.customer_details || {}, od = r.order_details || {};
-    raw++; var k = String(ev.event_type || "?") + "/" + String(pay.status || ev.event_status || "?"); kinds[k] = (kinds[k] || 0) + 1;
-    var type = String(ev.event_type || "PAYMENT").toUpperCase(), st = String(pay.status || ev.event_status || "").toUpperCase();
-    if (type !== "PAYMENT" && type !== "SALE") return;
-    if (["SUCCESS", "PAID", "CAPTURED", "SETTLED"].indexOf(st) < 0) return;
-    var pid = String(pay.cf_payment_id || ev.event_id || ""); if (!pid || seen[pid]) return; seen[pid] = 1;
-    var when = new Date(pay.payment_time || ev.event_time || to);
-    txns.push({ id: pid, amount: num(pay.payment_amount || ev.event_amount || od.order_amount), date: Utilities.formatDate(when, "Asia/Kolkata", "yyyy-MM-dd"),
-      name: cu.customer_name || "", email: cu.customer_email || "", phone: cu.customer_phone || "", orderId: od.order_id || "", mode: pay.payment_group || "" });
+    var f = flat(r);
+    if (!sample) sample = Object.keys(f).slice(0, 25).join(",");
+    var type = String(pick(f, ["event_type", "type", "transaction_type", "sale_type"]) || "PAYMENT").toUpperCase();
+    var st = String(pick(f, ["payment_status", "event_status", "status", "order_status"]) || "").toUpperCase();
+    raw++; var k = type + "/" + (st || "?"); kinds[k] = (kinds[k] || 0) + 1;
+    if (["PAYMENT", "SALE", "CREDIT"].indexOf(type) < 0) return;
+    if (st && ["SUCCESS", "PAID", "CAPTURED", "SETTLED", "COMPLETED"].indexOf(st) < 0) return;
+    var pid = String(pick(f, ["cf_payment_id", "payment_id", "event_id", "cf_order_id"])); if (!pid || seen[pid]) return; seen[pid] = 1;
+    var when = new Date(pick(f, ["payment_time", "event_time", "transaction_time", "order_time"]) || to);
+    if (isNaN(when.getTime())) when = to;
+    txns.push({ id: pid, amount: num(pick(f, ["payment_amount", "event_amount", "transaction_amount", "order_amount", "amount"])), date: Utilities.formatDate(when, "Asia/Kolkata", "yyyy-MM-dd"),
+      name: pick(f, ["customer_name"]), email: pick(f, ["customer_email"]), phone: String(pick(f, ["customer_phone"])), orderId: pick(f, ["order_id"]), mode: pick(f, ["payment_group", "payment_method"]) });
   };
   // 1) PG reconciliation (all payments). 2) If that returns nothing, settlement reconciliation (payments already
   // settled to the bank, by settlement date) — some accounts only get data from this one.
@@ -1044,7 +1060,7 @@ function syncCashfree(force) {
   var r2 = cashfreeApply(readAll(), txns);
   if (r2.payments.length) upsertMany("payments", r2.payments);
   props().setProperty("CF_LAST", to.toISOString());
-  return { payments: txns.length, matched: r2.matched, unmatched: r2.unmatched, updated: r2.payments.length, rows: raw, kinds: kinds, sources: used, from: iso(from).slice(0, 10), lastError: lastErr };
+  return { payments: txns.length, matched: r2.matched, unmatched: r2.unmatched, updated: r2.payments.length, rows: raw, kinds: kinds, sources: used, from: iso(from).slice(0, 10), lastError: lastErr, sample: txns.length ? "" : sample };
 }
 
 // ---------- Onboarding form → new clients (every 15 minutes) ----------
