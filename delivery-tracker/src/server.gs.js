@@ -34,6 +34,7 @@ function onOpen() {
     .addItem("Pull Meta ads data now", "syncMeta")
     .addItem("Pull Zoom attendance now", "syncZoom")
     .addItem("Pull onboarding form now", "syncForm")
+    .addItem("Pull Cashfree payments now", "syncCashfreeNow")
     .addItem("Send due reminders now", "runReminders")
     .addItem("Show passcode", "showPasscode")
     .addToUi();
@@ -136,7 +137,7 @@ function doGet(e) {
   try {
     var role = checkKey(e.parameter.key);
     var teamKeys = {}; try { teamKeys = role === "full" ? JSON.parse(props().getProperty("TEAM_KEYS") || "{}") : {}; } catch (e2) { teamKeys = {}; }
-    return json({ ok: true, data: readAll(), metaToken: !!props().getProperty("META_TOKEN"), zoom: !!props().getProperty("ZOOM_CLIENT_ID"), teamKeys: teamKeys });
+    return json({ ok: true, data: readAll(), metaToken: !!props().getProperty("META_TOKEN"), cashfree: !!props().getProperty("CASHFREE_CLIENT_ID"), zoom: !!props().getProperty("ZOOM_CLIENT_ID"), teamKeys: teamKeys });
   } catch (err) { return json({ ok: false, error: String(err.message || err) }); }
 }
 
@@ -163,6 +164,7 @@ function doPost(e) {
     if (b.action === "delete") { deleteRow(b.table, b.id); return json({ ok: true }); }
     if (b.action === "sendReminders") { lock.releaseLock(); return json({ ok: true, result: runReminders() }); }
     if (b.action === "syncZoom") { lock.releaseLock(); return json({ ok: true, result: syncZoom() }); }
+    if (b.action === "syncCashfree") { lock.releaseLock(); return json({ ok: true, result: syncCashfree(true) }); }
     if (b.action === "syncForm") { lock.releaseLock(); return json({ ok: true, result: syncForm() }); }
     if (b.action === "syncMeta") { lock.releaseLock(); return json({ ok: true, result: syncMeta(b.days) }); }
     throw new Error("Unknown action " + b.action);
@@ -409,9 +411,43 @@ function repairTeamMatches(db, S, isTeam) {
   return n;
 }
 
+// ---------- Cashfree payments (hourly, piggybacks on the 15-minute form job; no new trigger needed) ----------
+// Script properties: CASHFREE_CLIENT_ID, CASHFREE_CLIENT_SECRET (Cashfree dashboard → Developers → API keys, Payment Gateway, production).
+// Uses the PG Reconciliation API to list every successful payment (links, forms, checkout) and applies it to the client's unpaid charges.
+function syncCashfreeNow() { return syncCashfree(true); }
+function syncCashfree(force) {
+  var id = props().getProperty("CASHFREE_CLIENT_ID"), secret = props().getProperty("CASHFREE_CLIENT_SECRET");
+  if (!id || !secret) return { error: "Add CASHFREE_CLIENT_ID and CASHFREE_CLIENT_SECRET in Apps Script → Project settings → Script properties." };
+  var last = props().getProperty("CF_LAST");
+  if (!force && last && Date.now() - Date.parse(last) < 55 * 60e3) return { skipped: true };
+  var to = new Date(), from = new Date(to.getTime() - (last ? 3 : 45) * 864e5); // first run: last 45 days; then a 3-day overlap
+  var txns = [], cursor = null, guard = 0;
+  do {
+    var res = UrlFetchApp.fetch("https://api.cashfree.com/pg/recon", { method: "post", contentType: "application/json", muteHttpExceptions: true,
+      headers: { "x-client-id": id, "x-client-secret": secret, "x-api-version": "2025-01-01", Accept: "application/json" },
+      payload: JSON.stringify({ pagination: { limit: 1000, cursor: cursor }, filters: { start_date: from.toISOString(), end_date: to.toISOString() } }) });
+    var j = JSON.parse(res.getContentText() || "{}");
+    if (res.getResponseCode() >= 300) return { error: "Cashfree: " + (j.message || res.getResponseCode()) };
+    (j.data || []).forEach(function (r) {
+      var ev = r.event_details || {}, pay = r.payment_details || {}, cu = r.customer_details || {}, od = r.order_details || {};
+      if (String(ev.event_type || "PAYMENT").toUpperCase() !== "PAYMENT") return;
+      if (String(pay.status || ev.event_status || "").toUpperCase() !== "SUCCESS") return;
+      var when = new Date(pay.payment_time || ev.event_time || to);
+      txns.push({ id: String(pay.cf_payment_id || ev.event_id), amount: num(pay.payment_amount || ev.event_amount || od.order_amount), date: Utilities.formatDate(when, "Asia/Kolkata", "yyyy-MM-dd"),
+        name: cu.customer_name || "", email: cu.customer_email || "", phone: cu.customer_phone || "", orderId: od.order_id || "", mode: pay.payment_group || "" });
+    });
+    cursor = j.cursor || null;
+  } while (cursor && (j.data || []).length && ++guard < 20);
+  var r2 = cashfreeApply(readAll(), txns);
+  if (r2.payments.length) upsertMany("payments", r2.payments);
+  props().setProperty("CF_LAST", to.toISOString());
+  return { payments: txns.length, matched: r2.matched, unmatched: r2.unmatched, updated: r2.payments.length };
+}
+
 // ---------- Onboarding form → new clients (every 15 minutes) ----------
 var DEFAULT_FORM_ID = "1aHr-2uq5Kg5PwIAkzPhSMADptyX8_NYzAoDDSftogl4";
 function syncForm() {
+  try { if (props().getProperty("CASHFREE_CLIENT_ID")) syncCashfree(false); } catch (e) { Logger.log("Cashfree: " + e.message); }
   var formId = props().getProperty("FORM_ID") || DEFAULT_FORM_ID;
   var form;
   try { form = FormApp.openById(formId); } catch (e) { return { error: "Can't open the onboarding form (" + e.message + "). Set FORM_ID in Script properties." }; }

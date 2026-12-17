@@ -85,3 +85,12 @@ Source is in `src/`: `logic.js` (shared by the page and the Apps Script), `app.j
 ```
 node delivery-tracker/build.mjs
 ```
+
+## Cashfree payments
+
+The Sheet's script pulls every successful Cashfree payment (payment links, forms, checkout) once an hour, using Cashfree's PG Reconciliation API, and marks it against the client's unpaid charges, oldest first. Clients are matched by email, then phone, then name. Payments it can't match show up at the top of the Payments page so you can pick the client once.
+
+Set up once:
+1. Cashfree dashboard → Developers → API keys (Payment Gateway, **production**): generate a key pair.
+2. Apps Script → Project settings → Script properties: add `CASHFREE_CLIENT_ID` and `CASHFREE_CLIENT_SECRET`. Never put them in this repo.
+3. Payments page → "Pull from Cashfree now". The first pull looks back 45 days; after that it runs on its own every hour.

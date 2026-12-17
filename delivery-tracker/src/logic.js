@@ -324,6 +324,46 @@ function whatsappCharges(db, S, today) {
   });
   return out;
 }
+// ---------- Cashfree → payments ----------
+// txns: successful Cashfree payments [{id, amount, date, name, email, phone, orderId, mode}].
+// Each is matched to a client by email, then phone (last 10 digits), then name, and applied to that client's oldest
+// unpaid charge(s); anything left over becomes its own paid row. Unmatched ones become a row with no client, so the
+// team can pick the client on the Payments page. Returns the payment rows to save.
+function phone10(v) { var d = String(v || "").replace(/\D/g, ""); return d.length >= 10 ? d.slice(-10) : ""; }
+function cashfreeApply(db, txns, S) {
+  var byName = clientMatcher(db), byEmail = {}, byPhone = {};
+  (db.clients || []).forEach(function (c) { if (c.email) byEmail[String(c.email).trim().toLowerCase()] = c.id; var p = phone10(c.phone); if (p) byPhone[p] = c.id; });
+  var pays = (db.payments || []).map(function (p) { var o = {}; for (var k in p) o[k] = p[k]; return o; });
+  var touched = {}, out = [], matched = 0, unmatched = 0;
+  var label = function (t) { return "Cashfree " + (t.mode ? t.mode + " " : "") + "₹" + num(t.amount) + " on " + t.date + " (payment " + t.id + (t.orderId ? ", order " + t.orderId : "") + ")"; };
+  (txns || []).forEach(function (t) {
+    var tag = "payment " + t.id;
+    if (pays.some(function (p) { var n = String(p.notes || ""), i = n.indexOf(tag); return p.id === "p_cf_" + t.id || (i >= 0 && /[,)]/.test(n.charAt(i + tag.length))); })) return; // already applied
+    var cid = t.clientId || byEmail[String(t.email || "").trim().toLowerCase()] || byPhone[phone10(t.phone)] || byName(t.name, "");
+    if (!cid) {
+      unmatched++;
+      var row = { id: "p_cf_" + t.id, clientId: "", kind: "other", description: "Cashfree payment from " + (t.name || "?") + " · " + [t.email, t.phone].filter(Boolean).join(" · "), amount: num(t.amount), dueDate: t.date, paidAmount: num(t.amount), paidDate: t.date, method: "Cashfree", notes: label(t) + ". Not matched to a client: pick the client here." };
+      pays.push(row); touched[row.id] = row; return;
+    }
+    matched++;
+    var left = num(t.amount);
+    pays.filter(function (p) { return p.clientId === cid && paymentOutstanding(p) > 0; })
+      .sort(function (a, b) { return String(normDate(a.dueDate) || "9999") < String(normDate(b.dueDate) || "9999") ? -1 : 1; })
+      .forEach(function (p) {
+        if (left <= 0) return;
+        var use = Math.min(left, paymentOutstanding(p)); left -= use;
+        p.paidAmount = num(p.paidAmount) + use; p.paidDate = t.date; p.method = p.method || "Cashfree";
+        p.notes = (p.notes ? p.notes + "; " : "") + label(t) + (use < num(t.amount) ? ", ₹" + use + " applied here" : "");
+        touched[p.id] = p;
+      });
+    if (left > 0) {
+      var extra = { id: "p_cf_" + t.id, clientId: cid, kind: "other", description: "Cashfree payment", amount: left, dueDate: t.date, paidAmount: left, paidDate: t.date, method: "Cashfree", notes: label(t) + (left < num(t.amount) ? ", ₹" + left + " not owed on any charge" : ", nothing was owed when it came in") };
+      pays.push(extra); touched[extra.id] = extra;
+    }
+  });
+  for (var k in touched) out.push(touched[k]);
+  return { payments: out, matched: matched, unmatched: unmatched };
+}
 function paymentOutstanding(p) { return Math.max(0, num(p.amount) - num(p.paidAmount)); }
 function paymentState(p, today) {
   var out = paymentOutstanding(p);
@@ -521,4 +561,4 @@ function computeReminders(db, today, S) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, clientMatcher: clientMatcher };
+if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher };
