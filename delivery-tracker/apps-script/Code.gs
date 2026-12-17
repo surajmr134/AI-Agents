@@ -48,6 +48,7 @@ var DEFAULT_SETTINGS = {
   newClientDays: 30,
   whatsappSetupFee: 1000,
   whatsappMonthlyFee: 2000,
+  cashfreeMinAmount: 5000,
   metaApiVersion: "v26.0",
   // Link put in the daily email to account managers.
   trackerUrl: "https://surajmr134.github.io/AI-Agents/",
@@ -356,7 +357,9 @@ function cashfreeApply(db, txns, S) {
   var pays = (db.payments || []).map(function (p) { var o = {}; for (var k in p) o[k] = p[k]; return o; });
   var touched = {}, out = [], matched = 0, unmatched = 0;
   var label = function (t) { return "Cashfree " + (t.mode ? t.mode + " " : "") + "₹" + num(t.amount) + " on " + t.date + " (payment " + t.id + (t.orderId ? ", order " + t.orderId : "") + ")"; };
+  var min = S && S.cashfreeMinAmount !== undefined && S.cashfreeMinAmount !== "" ? num(S.cashfreeMinAmount) : 5000;
   (txns || []).forEach(function (t) {
+    if (!t.clientId && num(t.amount) < min) return; // small Cashfree payments (workshop / lead purchases, tests) aren't client fees
     var tag = "payment " + t.id;
     if (pays.some(function (p) { var n = String(p.notes || ""), i = n.indexOf(tag); return p.id === "p_cf_" + t.id || (i >= 0 && /[,)]/.test(n.charAt(i + tag.length))); })) return; // already applied
     var cid = t.clientId || byEmail[String(t.email || "").trim().toLowerCase()] || byPhone[phone10(t.phone)] || byName(t.name, "");
@@ -677,6 +680,18 @@ function upsertMany(t, recs) {
   return recs.length;
 }
 function deleteRow(t, id) { deleteRowAt(t, id); }
+// Delete many rows in one pass (bottom-up, grouping neighbouring rows).
+function deleteRowsWhere(t, keep) {
+  var sh = sheetFor(t); var last = sh.getLastRow(); if (last < 2) return 0;
+  var hd = headers(sh), vals = sh.getRange(2, 1, last - 1, hd.length).getValues(), n = 0;
+  for (var i = vals.length - 1; i >= 0; i--) {
+    var o = {}; hd.forEach(function (k, c) { o[k] = vals[i][c]; });
+    if (keep(o)) continue;
+    var j = i; while (j > 0) { var o2 = {}; hd.forEach(function (k, c) { o2[k] = vals[j - 1][c]; }); if (keep(o2)) break; j--; }
+    sh.deleteRows(j + 2, i - j + 1); n += i - j + 1; i = j;
+  }
+  return n;
+}
 function deleteRowAt(t, id) {
   var sh = sheetFor(t); var last = sh.getLastRow(); if (last < 2) return;
   var ids = sh.getRange(2, 1, last - 1, 1).getValues();
@@ -1057,10 +1072,14 @@ function syncCashfree(force) {
       } while (cursor && (j.data || []).length && ++guard < 20);
     }
   }
-  var r2 = cashfreeApply(readAll(), txns);
+  var db0 = readAll(), S0 = settingsFrom(db0), min = num(S0.cashfreeMinAmount);
+  // Clear unmatched Cashfree rows below the minimum (they are lead / workshop purchases, not client fees).
+  var cleared = deleteRowsWhere("payments", function (p) { return !(/^p_cf_/.test(String(p.id)) && !p.clientId && p.kind !== "ignored" && num(p.amount) < min); });
+  if (cleared) db0 = readAll();
+  var r2 = cashfreeApply(db0, txns, S0);
   if (r2.payments.length) upsertMany("payments", r2.payments);
   props().setProperty("CF_LAST", to.toISOString());
-  return { payments: txns.length, matched: r2.matched, unmatched: r2.unmatched, updated: r2.payments.length, rows: raw, kinds: kinds, sources: used, from: iso(from).slice(0, 10), lastError: lastErr, sample: txns.length ? "" : sample };
+  return { payments: txns.length, matched: r2.matched, unmatched: r2.unmatched, updated: r2.payments.length, rows: raw, cleared: cleared, min: min, kinds: kinds, sources: used, from: iso(from).slice(0, 10), lastError: lastErr, sample: txns.length ? "" : sample };
 }
 
 // ---------- Onboarding form → new clients (every 15 minutes) ----------

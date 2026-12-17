@@ -28,6 +28,7 @@ var DEFAULT_SETTINGS = {
   newClientDays: 30,
   whatsappSetupFee: 1000,
   whatsappMonthlyFee: 2000,
+  cashfreeMinAmount: 5000,
   metaApiVersion: "v26.0",
   // Link put in the daily email to account managers.
   trackerUrl: "https://surajmr134.github.io/AI-Agents/",
@@ -336,7 +337,9 @@ function cashfreeApply(db, txns, S) {
   var pays = (db.payments || []).map(function (p) { var o = {}; for (var k in p) o[k] = p[k]; return o; });
   var touched = {}, out = [], matched = 0, unmatched = 0;
   var label = function (t) { return "Cashfree " + (t.mode ? t.mode + " " : "") + "₹" + num(t.amount) + " on " + t.date + " (payment " + t.id + (t.orderId ? ", order " + t.orderId : "") + ")"; };
+  var min = S && S.cashfreeMinAmount !== undefined && S.cashfreeMinAmount !== "" ? num(S.cashfreeMinAmount) : 5000;
   (txns || []).forEach(function (t) {
+    if (!t.clientId && num(t.amount) < min) return; // small Cashfree payments (workshop / lead purchases, tests) aren't client fees
     var tag = "payment " + t.id;
     if (pays.some(function (p) { var n = String(p.notes || ""), i = n.indexOf(tag); return p.id === "p_cf_" + t.id || (i >= 0 && /[,)]/.test(n.charAt(i + tag.length))); })) return; // already applied
     var cid = t.clientId || byEmail[String(t.email || "").trim().toLowerCase()] || byPhone[phone10(t.phone)] || byName(t.name, "");

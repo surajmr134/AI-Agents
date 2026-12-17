@@ -235,6 +235,7 @@ var DEFAULT_SETTINGS = {
   newClientDays: 30,
   whatsappSetupFee: 1000,
   whatsappMonthlyFee: 2000,
+  cashfreeMinAmount: 5000,
   metaApiVersion: "v26.0",
   // Link put in the daily email to account managers.
   trackerUrl: "https://surajmr134.github.io/AI-Agents/",
@@ -543,7 +544,9 @@ function cashfreeApply(db, txns, S) {
   var pays = (db.payments || []).map(function (p) { var o = {}; for (var k in p) o[k] = p[k]; return o; });
   var touched = {}, out = [], matched = 0, unmatched = 0;
   var label = function (t) { return "Cashfree " + (t.mode ? t.mode + " " : "") + "₹" + num(t.amount) + " on " + t.date + " (payment " + t.id + (t.orderId ? ", order " + t.orderId : "") + ")"; };
+  var min = S && S.cashfreeMinAmount !== undefined && S.cashfreeMinAmount !== "" ? num(S.cashfreeMinAmount) : 5000;
   (txns || []).forEach(function (t) {
+    if (!t.clientId && num(t.amount) < min) return; // small Cashfree payments (workshop / lead purchases, tests) aren't client fees
     var tag = "payment " + t.id;
     if (pays.some(function (p) { var n = String(p.notes || ""), i = n.indexOf(tag); return p.id === "p_cf_" + t.id || (i >= 0 && /[,)]/.test(n.charAt(i + tag.length))); })) return; // already applied
     var cid = t.clientId || byEmail[String(t.email || "").trim().toLowerCase()] || byPhone[phone10(t.phone)] || byName(t.name, "");
@@ -1107,12 +1110,12 @@ function pageDashboard() {
   const lc = (n) => DB.clients.filter((c) => lifecycle(c, TODAY, S) === n).length;
   const stuck = DB.clients.filter((c) => c.status !== "churned" && stuckInfo(DB, c, TODAY, S));
   const lowBudget = live.filter((c) => { const b = budgetInfo(DB, c.id, TODAY); return b && (b.remaining <= 0 || (b.daysLeft !== null && b.daysLeft <= num(S.budgetDaysWarn))); });
-  const overdue = DB.payments.filter((p) => paymentOutstanding(p) > 0 && p.dueDate && normDate(p.dueDate) < TODAY);
+  const overdue = clientPays().filter((p) => paymentOutstanding(p) > 0 && p.dueDate && normDate(p.dueDate) < TODAY);
   const g = UI.gran, sel = selectedPeriod(), prevK = shiftPeriod(sel, g, -1);
   // our money
-  const booked = (k) => sum(DB.payments.filter((p) => inPeriod(p.dueDate, k, g)), "amount");
-  const cash = (k) => sum(DB.payments.filter((p) => inPeriod(p.paidDate, k, g)), "paidAmount");
-  const outstanding = sum(DB.payments, (p) => paymentOutstanding(p));
+  const booked = (k) => sum(clientPays().filter((p) => inPeriod(p.dueDate, k, g)), "amount");
+  const cash = (k) => sum(clientPays().filter((p) => inPeriod(p.paidDate, k, g)), "paidAmount");
+  const outstanding = sum(clientPays(), (p) => paymentOutstanding(p));
   // plans + stages
   const plans = (S.plans || []).map((p) => ({ name: p.name, n: live.filter((c) => c.plan === p.name).length, v: sum(live.filter((c) => c.plan === p.name), "contractValue") }));
   const stageCounts = {}; const stuckBy = {};
@@ -1904,18 +1907,20 @@ async function syncCashfreeNow() {
   try {
     const r = await api({ action: "syncCashfree" }).catch((e) => { throw /Unknown action/.test(e.message) ? new Error("The Sheet is still running the old script. In Apps Script: Deploy → Manage deployments → pencil → Version: New version → Deploy. Then try again.") : e; });
     await loadAll(); rerender();
-    const x = r.result; toast(x.error || `Cashfree: ${x.payments} payments checked, ${x.matched} matched to clients, ${x.unmatched} need a client` + (x.rows !== undefined && !x.payments ? ` · Cashfree returned ${x.rows} rows since ${x.from} (${Object.entries(x.kinds || {}).map(([k, n]) => k + " ×" + n).join(", ") || "none"}; checked ${(x.sources || []).join(" + ")})${x.lastError ? " · last error: " + x.lastError : ""}${x.sample ? " · fields: " + x.sample : ""}` : ""), !!x.error);
+    const x = r.result; toast(x.error || `Cashfree: ${x.payments} payments checked, ${x.matched} matched to clients, ${x.unmatched} need a client` + (x.rows !== undefined && !x.payments ? ` · Cashfree returned ${x.rows} rows since ${x.from} (${Object.entries(x.kinds || {}).map(([k, n]) => k + " ×" + n).join(", ") || "none"}; checked ${(x.sources || []).join(" + ")})${x.lastError ? " · last error: " + x.lastError : ""}${x.sample ? " · fields: " + x.sample : ""}` : "") + (x.cleared ? ` · cleared ${x.cleared} payments under ${fmtMoney(x.min)}` : ""), !!x.error);
   } catch (e) { toast(e.message, true); }
 }
 function cashfreePanel() {
-  const un = DB.payments.filter((p) => !p.clientId && /^p_cf_/.test(p.id));
+  const minCf = num(S.cashfreeMinAmount === undefined || S.cashfreeMinAmount === "" ? 5000 : S.cashfreeMinAmount);
+  const un = DB.payments.filter((p) => !p.clientId && /^p_cf_/.test(p.id) && p.kind !== "ignored" && num(p.amount) >= minCf);
   const note = isSheet() ? (CASHFREE ? "Cashfree is connected: every successful payment is pulled in each hour and marked against the client's unpaid charges (matched by email, phone, then name)." : "Connect Cashfree: add CASHFREE_CLIENT_ID and CASHFREE_CLIENT_SECRET in Apps Script → Project settings → Script properties (see the README).") : "";
   if (!un.length) return note ? `<p class="small muted" style="margin:6px 0 14px">${note}</p>` : "";
   const opts = clientOptions().map(([id, n]) => `<option value="${h(id)}">${h(n)}</option>`).join("");
-  return `<p class="small muted" style="margin:6px 0 10px">${note}</p><div class="panel" style="margin:0 0 18px"><h2 style="margin-top:0">Cashfree payments to match (${un.length})</h2><p class="help">These came in through Cashfree but the email/phone isn't on any client. Pick the client: the money is marked against their unpaid charges, and next time their email/phone is saved so it matches on its own.</p>
-  <div class="tbl-wrap"><table class="t"><thead><tr><th>Date</th><th>Paid by</th><th class="n">Amount</th><th>Client</th></tr></thead><tbody>${un.map((p) => `<tr><td>${fmtDate(p.paidDate)}</td><td>${h(p.description.replace(/^Cashfree payment from /, ""))}</td><td class="n">${fmtMoney(num(p.amount))}</td><td><select style="width:auto;max-width:320px" onchange="assignCashfree('${h(p.id)}',this.value)"><option value="">Choose…</option>${opts}</select></td></tr>`).join("")}</tbody></table></div></div>`;
+  return `<p class="small muted" style="margin:6px 0 10px">${note}</p><div class="panel" style="margin:0 0 18px"><h2 style="margin-top:0">Cashfree payments to match (${un.length})</h2><p class="help">These came in through Cashfree but the email/phone isn't on any client. Pick the client: the money is marked against their unpaid charges, and next time their email/phone is saved so it matches on its own. Payments under ${fmtMoney(minCf)} are skipped (change it in Settings); pick "Ignore" for anything else that isn't a client fee.</p>
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Date</th><th>Paid by</th><th class="n">Amount</th><th>Client</th></tr></thead><tbody>${un.map((p) => `<tr><td>${fmtDate(p.paidDate)}</td><td>${h(p.description.replace(/^Cashfree payment from /, ""))}</td><td class="n">${fmtMoney(num(p.amount))}</td><td><select style="width:auto;max-width:320px" onchange="assignCashfree('${h(p.id)}',this.value)"><option value="">Choose…</option><option value="__ignore">Ignore (not a client payment)</option>${opts}</select></td></tr>`).join("")}</tbody></table></div></div>`;
 }
 async function assignCashfree(pid, cid) {
+  if (cid === "__ignore") { const p = DB.payments.find((x) => x.id === pid); if (!p) return; await save("payments", Object.assign({}, p, { kind: "ignored" })); toast("Ignored: it won't be listed or counted."); return rerender(); }
   const p = DB.payments.find((x) => x.id === pid), c = clientById(cid); if (!p || !c) return;
   const who = p.description.replace(/^Cashfree payment from /, "").split(" · ");
   const email = who.find((x) => /@/.test(x)) || "", phone = who.find((x) => /\d{10}/.test(x.replace(/\D/g, ""))) || "";
@@ -1927,21 +1932,23 @@ async function assignCashfree(pid, cid) {
   if (Object.keys(upd).length) await save("clients", Object.assign({}, c, upd));
   toast(`${fmtMoney(t.amount)} marked as paid by ${c.name}`); rerender();
 }
+// Payments that belong to a client (unmatched / ignored Cashfree rows don't count in totals).
+function clientPays() { return DB.payments.filter((p) => p.clientId); }
 function pagePayments() {
   const g = UI.gran, sel = selectedPeriod(), prevK = shiftPeriod(sel, g, -1);
   const f = UI.filters.payShow || "open";
-  const billed = (k) => sum(DB.payments.filter((p) => inPeriod(p.dueDate, k, g)), "amount");
-  const cash = (k) => sum(DB.payments.filter((p) => inPeriod(p.paidDate, k, g)), "paidAmount");
+  const billed = (k) => sum(clientPays().filter((p) => inPeriod(p.dueDate, k, g)), "amount");
+  const cash = (k) => sum(clientPays().filter((p) => inPeriod(p.paidDate, k, g)), "paidAmount");
   const keys = lastKeys(g, periodCount(g), periodKey(TODAY, g));
-  let list = DB.payments.slice();
+  let list = clientPays();
   if (f === "open") list = list.filter((p) => paymentOutstanding(p) > 0);
   if (f === "period") list = list.filter((p) => inPeriod(p.dueDate, sel, g) || inPeriod(p.paidDate, sel, g));
   list.sort((a, b) => (normDate(a.dueDate) < normDate(b.dueDate) ? (f === "open" ? -1 : 1) : f === "open" ? 1 : -1));
-  const overdue = DB.payments.filter((p) => paymentOutstanding(p) > 0 && p.dueDate && normDate(p.dueDate) < TODAY);
+  const overdue = clientPays().filter((p) => paymentOutstanding(p) > 0 && p.dueDate && normDate(p.dueDate) < TODAY);
   const byPlan = (S.plans || []).map((pl) => { const ids = DB.clients.filter((c) => c.plan === pl.name).map((c) => c.id); const ps = DB.payments.filter((p) => ids.includes(p.clientId)); return { name: pl.name, billed: sum(ps.filter((p) => inPeriod(p.dueDate, sel, g)), "amount"), cash: sum(ps.filter((p) => inPeriod(p.paidDate, sel, g)), "paidAmount") }; });
   return `<div class="head"><div><h1>Payments</h1><p class="sub">What clients owe ${h(S.agencyName)} and what has actually been collected.</p></div><div class="row"><button class="sm" onclick="syncCashfreeNow()">Pull from Cashfree now</button><button class="primary" onclick="editPayment('${h((DB.clients[0] || {}).id || "")}')">+ Add payment</button></div></div>
   ${cashfreePanel()}${periodControls()}
-  <div class="tiles">${tile("Revenue billed", fmtMoney(billed(sel), true), change(billed(sel), billed(prevK)) + " vs prev")}${tile("Cash collected", fmtMoney(cash(sel), true), change(cash(sel), cash(prevK)) + " vs prev")}${tile("Collection rate", billed(sel) ? Math.round((sum(DB.payments.filter((p) => inPeriod(p.dueDate, sel, g)), "paidAmount") / billed(sel)) * 100) + "%" : "–", "of this period's bills")}${tile("Outstanding", fmtMoney(sum(DB.payments, (p) => paymentOutstanding(p)), true), "all time")}${tile("Overdue", fmtMoney(sum(overdue, (p) => paymentOutstanding(p)), true), overdue.length + " payments", overdue.length ? "alert" : "")}</div>
+  <div class="tiles">${tile("Revenue billed", fmtMoney(billed(sel), true), change(billed(sel), billed(prevK)) + " vs prev")}${tile("Cash collected", fmtMoney(cash(sel), true), change(cash(sel), cash(prevK)) + " vs prev")}${tile("Collection rate", billed(sel) ? Math.round((sum(clientPays().filter((p) => inPeriod(p.dueDate, sel, g)), "paidAmount") / billed(sel)) * 100) + "%" : "–", "of this period's bills")}${tile("Outstanding", fmtMoney(sum(DB.payments, (p) => paymentOutstanding(p)), true), "all time")}${tile("Overdue", fmtMoney(sum(overdue, (p) => paymentOutstanding(p)), true), overdue.length + " payments", overdue.length ? "alert" : "")}</div>
   <div style="margin-top:16px">${barChart("Cash collected by " + g, keys.map((k) => ({ label: periodLabel(k, g), short: shortLabel(k, g), value: cash(k), cur: k === sel })), "money")}</div>
   <div class="section"><h2>By plan · ${h(periodLabel(sel, g))}</h2></div>
   <div class="tbl-wrap"><table class="t"><thead><tr><th>Plan</th><th class="n">Billed</th><th class="n">Collected</th></tr></thead><tbody>${byPlan.map((p) => `<tr><td>${h(p.name)}</td><td class="n">${fmtMoney(p.billed)}</td><td class="n">${fmtMoney(p.cash)}</td></tr>`).join("")}</tbody></table></div>
@@ -2020,6 +2027,7 @@ function pageSettings() {
     <label><b>"New" client for</b><div class="help">days after start</div></label><input type="number" id="s_newClientDays" value="${h(S.newClientDays)}">
     <label><b>WhatsApp setup fee</b><div class="help">charged once when a client's WhatsApp automation starts</div></label><input type="number" id="s_whatsappSetupFee" value="${h(S.whatsappSetupFee)}">
     <label><b>WhatsApp monthly fee</b><div class="help">charged every month after setup</div></label><input type="number" id="s_whatsappMonthlyFee" value="${h(S.whatsappMonthlyFee)}">
+    <label><b>Cashfree minimum</b><div class="help">payments below this (lead / workshop purchases, tests) are skipped, not listed or counted</div></label><input type="number" id="s_cashfreeMinAmount" value="${h(S.cashfreeMinAmount)}">
     <label><b>Tracker link</b><div class="help">put in the daily email to account managers</div></label><input type="url" id="s_trackerUrl" value="${h(S.trackerUrl || "")}">
   </div>
   <h2>Plans</h2>${rowsEditor("ed_plans", PLAN_COLS, S.plans)}
@@ -2115,7 +2123,7 @@ async function pushLocalToSheet() {
 }
 async function saveSettingsForm() {
   ["agencyName", "ownerEmail", "trackerUrl"].forEach((k) => (S[k] = document.getElementById("s_" + k).value.trim()));
-  ["renewalDays", "stuckGraceDays", "budgetDaysWarn", "repeatDays", "newClientDays", "whatsappSetupFee", "whatsappMonthlyFee"].forEach((k) => (S[k] = num(document.getElementById("s_" + k).value)));
+  ["renewalDays", "stuckGraceDays", "budgetDaysWarn", "repeatDays", "newClientDays", "whatsappSetupFee", "whatsappMonthlyFee", "cashfreeMinAmount"].forEach((k) => (S[k] = num(document.getElementById("s_" + k).value)));
   S.plans = readEditor("ed_plans", PLAN_COLS); S.stages = readEditor("ed_stages", STAGE_COLS); S.team = readEditor("ed_team", TEAM_COLS); S.sessionTypes = readEditor("ed_sessions", SESSION_COLS).map((t) => Object.assign(t, { key: t.key || normName(t.label).replace(/\s+/g, "_").slice(0, 12) }));
   await saveSettings(); toast("Settings saved"); rerender();
 }
