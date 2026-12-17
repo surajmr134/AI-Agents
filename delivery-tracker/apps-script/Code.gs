@@ -586,13 +586,21 @@ function computeReminders(db, today, S) {
 var TABLES = Object.keys(SCHEMA);
 
 function props() { return PropertiesService.getScriptProperties(); }
+// The Sheet this script works on. Bound script (Extensions > Apps Script in the Sheet): the Sheet itself.
+// Standalone script (script.google.com, e.g. when someone else owns the Sheet): set SHEET_ID in Script properties
+// to the Sheet's ID (the long part of its URL between /d/ and /edit).
 function ss() {
   var id = props().getProperty("SHEET_ID");
-  return id ? SpreadsheetApp.openById(id) : SpreadsheetApp.getActive();
+  if (id) return SpreadsheetApp.openById(id);
+  var a = SpreadsheetApp.getActive();
+  if (!a) throw new Error("No Sheet found. This is a standalone script: add a Script property SHEET_ID with the Google Sheet's ID (from its URL, between /d/ and /edit), then run setup again.");
+  return a;
 }
+function alertUi(msg) { try { SpreadsheetApp.getUi().alert(msg); } catch (e) { Logger.log(msg); } }
 
 function onOpen() {
-  SpreadsheetApp.getUi().createMenu("Delivery Tracker")
+  var ui; try { ui = SpreadsheetApp.getUi(); } catch (e) { return; } // standalone script: no menu
+  ui.createMenu("Delivery Tracker")
     .addItem("Set up / repair", "setup")
     .addItem("Pull Meta ads data now", "syncMeta")
     .addItem("Pull Zoom attendance now", "syncZoom")
@@ -604,7 +612,7 @@ function onOpen() {
 }
 
 function setup() {
-  var book = SpreadsheetApp.getActive();
+  var book = ss();
   props().setProperty("SHEET_ID", book.getId());
   TABLES.forEach(function (t) {
     var sh = book.getSheetByName(t) || book.insertSheet(t);
@@ -622,12 +630,12 @@ function setup() {
   ScriptApp.newTrigger("syncZoom").timeBased().everyHours(3).create();
   ScriptApp.newTrigger("runReminders").timeBased().everyDays(1).atHour(9).create();
   ScriptApp.newTrigger("syncForm").timeBased().everyMinutes(15).create();
-  ScriptApp.newTrigger("onOpen").forSpreadsheet(book).onOpen().create();
+  try { ScriptApp.newTrigger("onOpen").forSpreadsheet(book).onOpen().create(); } catch (e) { Logger.log("No Sheet menu (" + e.message + ")"); }
   Logger.log("Setup done. Passcode: " + props().getProperty("PASSCODE"));
-  try { SpreadsheetApp.getUi().alert("Setup done.\n\nPasscode for the tracker: " + props().getProperty("PASSCODE") + "\n\nNext: Deploy > New deployment > Web app (Execute as Me, Anyone)."); } catch (e) {}
+  alertUi("Setup done.\n\nPasscode for the tracker: " + props().getProperty("PASSCODE") + "\n\nNext: Deploy > New deployment > Web app (Execute as Me, Anyone).");
 }
 
-function showPasscode() { SpreadsheetApp.getUi().alert("Passcode: " + props().getProperty("PASSCODE")); }
+function showPasscode() { alertUi("Passcode: " + props().getProperty("PASSCODE")); }
 
 // ---------- table storage ----------
 function sheetFor(t) {
