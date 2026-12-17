@@ -34,6 +34,16 @@ Plans: HTSyndicate VIP (90 days counted from the first lead on the client's cale
 6. Open the tracker → **Settings → Connection**: paste the URL and the passcode → **Save and connect**. Share the URL of the page and the passcode with the team.
 7. If you'd already entered data in the browser, click **Copy this browser's data to the Sheet** in Settings → Data.
 
+### If someone else owns the Sheet (standalone script)
+
+Only the person who created a web-app deployment can update it. If the Sheet belongs to someone else, run the tracker from your own Apps Script project instead:
+
+1. Make sure your Google account can **edit** the Sheet.
+2. Go to **script.google.com → New project**, name it (e.g. "HT Tracker"), paste the whole of `Code.gs`, save.
+3. **Project Settings** → Time zone **India Standard Time**, then **Script properties → Add**: `SHEET_ID` = the Sheet's ID (the long part of its URL between `/d/` and `/edit`). Add your other keys here too (Zoom, Cashfree), since a new project starts with none.
+4. Run **`setup`** and approve. There's no "Delivery Tracker" menu in the Sheet in this mode; use the tracker's buttons instead, and **View → Logs** (or run `showPasscode`) to see the passcode.
+5. **Deploy → New deployment → Web app** (Execute as **Me**, access **Anyone**). This gives a **new web app URL**: reconnect in Settings → Connection, then copy a fresh team link from Settings → Team access and re-share your keys there.
+
 After changing `Code.gs` later: paste the new version, then **Deploy → Manage deployments → Edit → Version: New version → Deploy** (the URL stays the same).
 
 ## Meta Command Centre: live from Meta
