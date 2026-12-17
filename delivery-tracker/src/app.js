@@ -1130,7 +1130,7 @@ async function syncCashfreeNow() {
   try {
     const r = await api({ action: "syncCashfree" }).catch((e) => { throw /Unknown action/.test(e.message) ? new Error("The Sheet is still running the old script. In Apps Script: Deploy → Manage deployments → pencil → Version: New version → Deploy. Then try again.") : e; });
     await loadAll(); rerender();
-    toast(r.result.error || `Cashfree: ${r.result.payments} payments checked, ${r.result.matched} matched to clients, ${r.result.unmatched} need a client`, !!r.result.error);
+    const x = r.result; toast(x.error || `Cashfree: ${x.payments} payments checked, ${x.matched} matched to clients, ${x.unmatched} need a client` + (x.rows !== undefined && !x.payments ? ` · Cashfree returned ${x.rows} rows since ${x.from} (${Object.entries(x.kinds || {}).map(([k, n]) => k + " ×" + n).join(", ") || "none"}; checked ${(x.sources || []).join(" + ")})${x.lastError ? " · last error: " + x.lastError : ""}` : ""), !!x.error);
   } catch (e) { toast(e.message, true); }
 }
 function cashfreePanel() {
