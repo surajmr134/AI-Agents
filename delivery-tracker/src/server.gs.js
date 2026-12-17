@@ -433,10 +433,10 @@ function syncCashfree(force) {
   // tried newest-to-oldest so an account on an older version still works.
   var iso = function (d) { return Utilities.formatDate(d, "UTC", "yyyy-MM-dd'T'HH:mm:ss'Z'"); };
   var versions = [props().getProperty("CASHFREE_API_VERSION") || "2023-08-01", "2025-01-01", "2026-01-01"].filter(function (v, i, a) { return a.indexOf(v) === i; });
-  var txns = [], seen = {}, lastErr = "";
-  var call = function (body) {
+  var txns = [], seen = {}, lastErr = "", raw = 0, kinds = {};
+  var call = function (body, path) {
     for (var v = 0; v < versions.length; v++) {
-      var res = UrlFetchApp.fetch("https://api.cashfree.com/pg/recon", { method: "post", contentType: "application/json", muteHttpExceptions: true,
+      var res = UrlFetchApp.fetch("https://api.cashfree.com/pg/" + path, { method: "post", contentType: "application/json", muteHttpExceptions: true,
         headers: { "x-client-id": id, "x-client-secret": secret, "x-api-version": versions[v], Accept: "application/json" }, payload: JSON.stringify(body) });
       var code = res.getResponseCode(), j; try { j = JSON.parse(res.getContentText() || "{}"); } catch (e) { j = {}; }
       if (code < 300) { if (v) { versions = versions.slice(v).concat(versions.slice(0, v)); } return j; }
@@ -445,30 +445,43 @@ function syncCashfree(force) {
     }
     return null;
   };
-  for (var w = from.getTime(); w < to.getTime(); w += 7 * 864e5) {
-    var ws = new Date(w), we = new Date(Math.min(w + 7 * 864e5 - 1000, to.getTime()));
-    var cursor = null, guard = 0, j;
-    do {
-      var body = { pagination: { limit: 1000 }, filters: { start_date: iso(ws), end_date: iso(we) } };
-      if (cursor) body.pagination.cursor = cursor;
-      j = call(body);
-      if (!j) return { error: "Cashfree " + lastErr + " · dates " + iso(ws).slice(0, 10) + " to " + iso(we).slice(0, 10) };
-      (j.data || []).forEach(function (r) {
-        var ev = r.event_details || {}, pay = r.payment_details || {}, cu = r.customer_details || {}, od = r.order_details || {};
-        if (String(ev.event_type || "PAYMENT").toUpperCase() !== "PAYMENT") return;
-        if (String(pay.status || ev.event_status || "").toUpperCase() !== "SUCCESS") return;
-        var pid = String(pay.cf_payment_id || ev.event_id || ""); if (!pid || seen[pid]) return; seen[pid] = 1;
-        var when = new Date(pay.payment_time || ev.event_time || to);
-        txns.push({ id: pid, amount: num(pay.payment_amount || ev.event_amount || od.order_amount), date: Utilities.formatDate(when, "Asia/Kolkata", "yyyy-MM-dd"),
-          name: cu.customer_name || "", email: cu.customer_email || "", phone: cu.customer_phone || "", orderId: od.order_id || "", mode: pay.payment_group || "" });
-      });
-      cursor = j.cursor || null;
-    } while (cursor && (j.data || []).length && ++guard < 20);
+  var take = function (r) {
+    var ev = r.event_details || {}, pay = r.payment_details || {}, cu = r.customer_details || {}, od = r.order_details || {};
+    raw++; var k = String(ev.event_type || "?") + "/" + String(pay.status || ev.event_status || "?"); kinds[k] = (kinds[k] || 0) + 1;
+    var type = String(ev.event_type || "PAYMENT").toUpperCase(), st = String(pay.status || ev.event_status || "").toUpperCase();
+    if (type !== "PAYMENT" && type !== "SALE") return;
+    if (["SUCCESS", "PAID", "CAPTURED", "SETTLED"].indexOf(st) < 0) return;
+    var pid = String(pay.cf_payment_id || ev.event_id || ""); if (!pid || seen[pid]) return; seen[pid] = 1;
+    var when = new Date(pay.payment_time || ev.event_time || to);
+    txns.push({ id: pid, amount: num(pay.payment_amount || ev.event_amount || od.order_amount), date: Utilities.formatDate(when, "Asia/Kolkata", "yyyy-MM-dd"),
+      name: cu.customer_name || "", email: cu.customer_email || "", phone: cu.customer_phone || "", orderId: od.order_id || "", mode: pay.payment_group || "" });
+  };
+  // 1) PG reconciliation (all payments). 2) If that returns nothing, settlement reconciliation (payments already
+  // settled to the bank, by settlement date) — some accounts only get data from this one.
+  var sources = [
+    { path: "recon", filters: function (a, b) { return { start_date: a, end_date: b }; } },
+    { path: "settlement/recon", filters: function (a, b) { return { start_date_initiated_on: a, end_date_initiated_on: b }; } },
+  ];
+  var used = [];
+  for (var si = 0; si < sources.length && !raw; si++) {
+    var src = sources[si]; used.push(src.path);
+    for (var w = from.getTime(); w < to.getTime(); w += 7 * 864e5) {
+      var ws = new Date(w), we = new Date(Math.min(w + 7 * 864e5 - 1000, to.getTime()));
+      var cursor = null, guard = 0, j;
+      do {
+        var body = { pagination: { limit: 1000 }, filters: src.filters(iso(ws), iso(we)) };
+        if (cursor) body.pagination.cursor = cursor;
+        j = call(body, src.path);
+        if (!j) { if (si === 0) break; return { error: "Cashfree " + lastErr + " · " + src.path + " · dates " + iso(ws).slice(0, 10) + " to " + iso(we).slice(0, 10) }; }
+        (j.data || []).forEach(take);
+        cursor = j.cursor || null;
+      } while (cursor && (j.data || []).length && ++guard < 20);
+    }
   }
   var r2 = cashfreeApply(readAll(), txns);
   if (r2.payments.length) upsertMany("payments", r2.payments);
   props().setProperty("CF_LAST", to.toISOString());
-  return { payments: txns.length, matched: r2.matched, unmatched: r2.unmatched, updated: r2.payments.length };
+  return { payments: txns.length, matched: r2.matched, unmatched: r2.unmatched, updated: r2.payments.length, rows: raw, kinds: kinds, sources: used, from: iso(from).slice(0, 10), lastError: lastErr };
 }
 
 // ---------- Onboarding form → new clients (every 15 minutes) ----------
