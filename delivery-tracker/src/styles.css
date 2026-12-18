@@ -224,3 +224,5 @@ details.fold > .tbl-wrap { margin-top: 12px; }
 }
 @media print { .sidebar { display: none !important; } body { padding-left: 0; } }
 .tiles { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+#conn.saving { background: rgba(201, 164, 92, .25); color: #fff; border-color: var(--gold); }
+#conn.saving::first-letter { color: var(--gold); }

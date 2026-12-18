@@ -232,6 +232,8 @@ details.fold > .tbl-wrap { margin-top: 12px; }
 }
 @media print { .sidebar { display: none !important; } body { padding-left: 0; } }
 .tiles { grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); }
+#conn.saving { background: rgba(201, 164, 92, .25); color: #fff; border-color: var(--gold); }
+#conn.saving::first-letter { color: var(--gold); }
 
 </style>
 </head>
@@ -853,7 +855,7 @@ let CONN = JSON.parse(localStorage.getItem("dt_conn") || "{}"); // {url, key}
 })();
 function needsLogin() { return !!(CONN.url && !CONN.key); }
 // Someone who opened the plain address (not the team link) on a fresh browser: show how to get in instead of an empty demo.
-function needsTeamLink() { return !CONN.url && !localStorage.getItem("dt_db") && !localStorage.getItem("dt_local_ok"); }
+function needsTeamLink() { return !CONN.url && !hasLocalDb() && !(DB.clients && DB.clients.length) && !localStorage.getItem("dt_local_ok"); }
 let META_TOKEN = false, ZOOM = false, CASHFREE = false;
 const UI = { gran: "month", period: null, metaMetric: "spend", perfMetric: "revenue", payMetric: "cash", clientTab: "overview", filters: {} };
 
@@ -901,13 +903,70 @@ document.addEventListener("mousemove", (e) => { const tip = document.getElementB
 // ====================== storage ======================
 // Local mode: everything in this browser (localStorage). Sheet mode: Google Sheet via the Apps Script web app.
 function isSheet() { return !!(CONN.url && CONN.key); }
-function persistLocal() { try { localStorage.setItem(isSheet() ? "dt_cache" : "dt_db", JSON.stringify(DB)); } catch (e) { toast("Browser storage is full: connect the Google Sheet in Settings.", true); } }
+// The browser copy lives in IndexedDB (hundreds of MB, written in the background) instead of localStorage (about 5 MB,
+// and every write froze the page). Old localStorage copies are read once and moved over.
+const IDB = { p: null };
+function idb() {
+  if (!IDB.p) IDB.p = new Promise((res) => { try { const r = indexedDB.open("ht_tracker", 1); r.onupgradeneeded = () => r.result.createObjectStore("kv"); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch (e) { res(null); } });
+  return IDB.p;
+}
+function idbDo(mode, fn) { return idb().then((db) => db && new Promise((res) => { try { const t = db.transaction("kv", mode); const q = fn(t.objectStore("kv")); t.oncomplete = () => res(q && q.result !== undefined ? q.result : true); t.onerror = t.onabort = () => res(null); } catch (e) { res(null); } })); }
+const hasLocalDb = () => !!(localStorage.getItem("dt_db") || localStorage.getItem("dt_db_idb"));
+async function readLocal(key) {
+  const v = await idbDo("readonly", (st) => st.get(key));
+  if (v && typeof v === "object") return v;
+  try { return JSON.parse(localStorage.getItem(key) || "null"); } catch (e) { return null; }
+}
+async function writeLocal(key, obj) {
+  if (await idbDo("readwrite", (st) => st.put(obj, key))) { localStorage.removeItem(key); if (key === "dt_db") localStorage.setItem("dt_db_idb", "1"); return; }
+  try { localStorage.setItem(key, JSON.stringify(obj)); } catch (e) { toast("Browser storage is full: connect the Google Sheet in Settings.", true); }
+}
+function delLocal(key) { localStorage.removeItem(key); if (key === "dt_db") localStorage.removeItem("dt_db_idb"); return idbDo("readwrite", (st) => st.delete(key)); }
+let _persistT = null;
+function persistLocal() { if (!isSheet()) localStorage.setItem("dt_db_idb", "1"); clearTimeout(_persistT); _persistT = setTimeout(() => { _persistT = null; writeLocal(isSheet() ? "dt_cache" : "dt_db", DB); }, 250); }
+function flushLocal() { if (_persistT) { clearTimeout(_persistT); _persistT = null; writeLocal(isSheet() ? "dt_cache" : "dt_db", DB); } }
+
+// ---- Writes to the Google Sheet happen in the background, in order, with retries. The page never waits for them. ----
+const SYNC = { q: [], busy: false, tries: 0, lastError: "" };
+function syncBadge() {
+  const el = document.getElementById("conn"); if (!el || !isSheet()) return;
+  const n = SYNC.q.length;
+  el.textContent = n ? "● Saving…" : SYNC.lastError ? "● Not saved: retry" : "● Google Sheet";
+  el.className = n ? "saving" : SYNC.lastError ? "local" : "";
+  el.title = SYNC.lastError || (n ? n + " change(s) on the way to the Google Sheet" : "Everything is saved in the Google Sheet");
+}
+function queueSheet(job) {
+  const last = SYNC.q[SYNC.q.length - 1];
+  // ticking many boxes quickly: join into one request
+  if (last && last !== SYNC.inFlight && job.action === "bulk" && last.action === "bulk" && last.table === job.table && last.records.length + job.records.length <= 400) last.records = last.records.concat(job.records);
+  else SYNC.q.push(job);
+  SYNC.lastError = ""; syncBadge(); runQueue();
+}
+async function runQueue() {
+  if (SYNC.busy) return; SYNC.busy = true;
+  while (SYNC.q.length) {
+    const job = (SYNC.inFlight = SYNC.q[0]);
+    try { await apiNow(job); SYNC.q.shift(); SYNC.tries = 0; }
+    catch (e) {
+      const fatal = /wrong passcode|unknown table|unknown action|sync key/i.test(e.message);
+      if (fatal || ++SYNC.tries >= 5) { SYNC.q.shift(); SYNC.tries = 0; SYNC.lastError = "Not saved to the Google Sheet: " + e.message; toast(SYNC.lastError, true); }
+      else { syncBadge(); await new Promise((r) => setTimeout(r, 1500 * SYNC.tries)); }
+    }
+    SYNC.inFlight = null; syncBadge();
+  }
+  SYNC.busy = false; syncBadge();
+}
+// Reads and Sheet actions (reminders, Zoom, Meta…) first wait for pending saves, so the Sheet always sees the latest data.
+function synced() { return new Promise((res) => { const t = () => (!SYNC.q.length && !SYNC.busy ? res() : setTimeout(t, 120)); t(); }); }
+window.addEventListener("beforeunload", (e) => { flushLocal(); if (SYNC.q.length) { e.preventDefault(); e.returnValue = "Changes are still being saved to the Google Sheet."; } });
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushLocal(); });
 function normalise() {
   TABLE_NAMES.forEach((t) => { DB[t] = (DB[t] || []).map((r) => { const o = {}; for (const k in r) o[k] = typeof r[k] === "string" || typeof r[k] === "number" || typeof r[k] === "boolean" ? r[k] : r[k] === null ? "" : String(r[k]); o.id = String(o.id); return o; }); });
   DB.meta = dedupeMeta(DB.meta);
   S = settingsFrom(DB);
 }
-async function api(body) {
+async function api(body) { await synced(); return apiNow(body); }
+async function apiNow(body) {
   const r = await fetch(CONN.url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(Object.assign({ key: CONN.key }, body)) });
   const j = await r.json();
   if (!j.ok) throw new Error(j.error || "Request failed");
@@ -916,34 +975,33 @@ async function api(body) {
 async function loadAll() {
   if (isSheet()) {
     try {
+      await synced();
       const r = await fetch(CONN.url + "?key=" + encodeURIComponent(CONN.key));
       const j = await r.json();
       if (!j.ok) throw new Error(j.error);
       DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom; CASHFREE = !!j.cashfree; applyTeamKeys(j.teamKeys);
       persistLocal();
     } catch (e) {
-      if (/wrong passcode/i.test(e.message)) { CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); localStorage.removeItem("dt_cache"); DB = emptyDb(); setTimeout(() => toast("The team password has changed. Enter the new one.", true), 300); return; }
-      DB = Object.assign(emptyDb(), JSON.parse(localStorage.getItem("dt_cache") || "{}"));
+      if (/wrong passcode/i.test(e.message)) { CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); delLocal("dt_cache"); DB = emptyDb(); setTimeout(() => toast("The team password has changed. Enter the new one.", true), 300); return; }
+      DB = Object.assign(emptyDb(), (await readLocal("dt_cache")) || {});
       setTimeout(() => toast("Couldn't reach the Google Sheet (" + e.message + "). Showing the last saved copy.", true), 300);
     }
-  } else DB = Object.assign(emptyDb(), JSON.parse(localStorage.getItem("dt_db") || "{}"));
+  } else DB = Object.assign(emptyDb(), (await readLocal("dt_db")) || {});
   normalise();
 }
 async function saveRecs(table, recs) {
-  recs.forEach((rec) => { const i = DB[table].findIndex((r) => r.id === rec.id); if (i >= 0) DB[table][i] = rec; else DB[table].push(rec); });
+  const pos = new Map(); DB[table].forEach((r, i) => pos.set(r.id, i)); // one pass instead of searching the whole table for every row
+  recs.forEach((rec) => { const i = pos.get(rec.id); if (i !== undefined) DB[table][i] = rec; else { pos.set(rec.id, DB[table].length); DB[table].push(rec); } });
   if (table === "settings") S = settingsFrom(DB);
   if (table === "meta") DB.meta = dedupeMeta(DB.meta);
   persistLocal();
-  if (isSheet()) {
-    try { for (let i = 0; i < recs.length; i += 400) await api({ action: "bulk", table, records: recs.slice(i, i + 400) }); }
-    catch (e) { toast("Saved in this browser, but not to the Google Sheet: " + e.message, true); return false; }
-  }
+  if (isSheet()) for (let i = 0; i < recs.length; i += 400) queueSheet({ action: "bulk", table, records: recs.slice(i, i + 400) });
   return true;
 }
 async function save(table, rec) { return saveRecs(table, [rec]); }
 async function remove(table, id) {
   DB[table] = DB[table].filter((r) => r.id !== id); persistLocal();
-  if (isSheet()) { try { await api({ action: "delete", table, id }); } catch (e) { toast("Not deleted in the Google Sheet: " + e.message, true); } }
+  if (isSheet()) queueSheet({ action: "delete", table, id });
 }
 async function saveSettings() { await save("settings", { id: "main", json: JSON.stringify(S) }); }
 
@@ -964,6 +1022,7 @@ function render() {
   conn.textContent = isSheet() ? "● Google Sheet" : "● This browser only";
   conn.className = isSheet() ? "" : "local";
   conn.onclick = () => (location.hash = "#/settings");
+  syncBadge();
   const y = scrollY;
   if (!needsLogin() && needsTeamLink() && r.name !== "settings") { navVisible(false); $app.innerHTML = pageNoLink(); return; }
   if (needsLogin()) { navVisible(false); $app.innerHTML = pageLogin(); setTimeout(() => { const i = document.getElementById("team_pw"); if (i) i.focus(); }); return; }
@@ -974,6 +1033,12 @@ function render() {
   render.keepScroll = false;
 }
 function rerender() { render.keepScroll = true; render(); }
+// For updates that arrive by themselves (Sheet refresh, form, Meta): redraw only when nobody is typing or in a form.
+function softRerender() {
+  const a = document.activeElement, busy = document.querySelector(".modal-bg") || (a && a !== document.body && $app.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
+  if (busy) { softRerender.pending = true; return; }
+  softRerender.pending = false; rerender();
+}
 window.addEventListener("hashchange", render);
 
 // ====================== modal forms ======================
@@ -1126,7 +1191,7 @@ function trendBlock(rows, metrics, metricKey, setter, opts) {
     <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th>${metrics.map((x) => `<th class="n">${h(x.label)}</th>`).join("")}</tr></thead><tbody>${list.length ? list.map((x) => `<tr class="click" onclick="location.hash='#/client/${h(x.id)}'"><td><b>${h(clientName(x.id))}</b></td>${metrics.map((mm) => `<td class="n">${x.a._n ? fmtVal(x.a[mm.k], mm.f) : "–"}${x.p._n && x.a._n ? `<span class="chg">${change(x.a[mm.k], x.p[mm.k], mm.low)}</span>` : ""}</td>`).join("")}</tr>`).join("") : `<tr><td colspan="${metrics.length + 1}" class="empty">No data for this period.</td></tr>`}</tbody>
     ${list.length > 1 ? `<tfoot><tr><td>All clients</td>${metrics.map((mm) => `<td class="n">${fmtVal(tot[mm.k], mm.f)}</td>`).join("")}</tr></tfoot>` : ""}</table></div>`;
   }
-  return `<div class="section"><h2>Trend</h2><select style="width:auto" onchange="${setter}=this.value;rerender()">${metrics.map((x) => `<option value="${x.k}" ${x.k === m.k ? "selected" : ""}>${h(x.label)}</option>`).join("")}</select></div>${chart}${byClient}<div class="section"><h2>${g === "week" ? "Week" : g === "month" ? "Month" : "Year"} by ${g}</h2><span class="muted small">small figures show the change vs the period before</span></div>${table}`;
+  return `<div class="section"><h2>Trend</h2><select style="width:auto" onchange="${setter}=this.value;rerender()">${metrics.map((x) => `<option value="${x.k}" ${x.k === m.k ? "selected" : ""}>${h(x.label)}</option>`).join("")}</select></div>${chart}${byClient}<details class="fold"><summary>${g === "week" ? "Week" : g === "month" ? "Month" : "Year"} by ${g}: every period in a table <span class="muted">small figures show the change vs the period before · click to open</span></summary>${table}</details>`;
 }
 
 // ====================== shared bits ======================
@@ -1626,8 +1691,8 @@ function pageMilestones() {
   }).join("") || '<tr><td colspan="5" class="empty">No live clients.</td></tr>'}</tbody></table></div>
   <div class="section"><h2>Tick off steps</h2><span class="muted small">tick a box when a step is done: the date and time are recorded</span></div>
   <div class="tbl-wrap"><table class="t tickgrid"><thead><tr><th>Client</th>${(S.stages || []).map((st) => `<th class="c" style="min-width:76px;font-size:11px;line-height:1.25">${h(st.name)}</th>`).join("")}</tr></thead><tbody>${live.map((c) => { const ms = clientMilestones(DB, c.id); return `<tr><td><a href="#/client/${h(c.id)}" onclick="UI.clientTab='milestones'"><b>${h(c.name)}</b></a></td>${(S.stages || []).map((st) => { const x = ms.find((m) => m.stage === st.name); if (!x) return '<td class="c muted">–</td>'; const late = !x.doneDate && x.dueDate && normDate(x.dueDate) < TODAY; return `<td class="c" title="${h(x.doneDate ? "Done " + (x.doneAt || x.doneDate) : x.dueDate ? "Due " + fmtDate(x.dueDate) : "Ongoing")}"><input type="checkbox" ${x.doneDate ? "checked" : ""} onchange="tickMilestone('${h(x.id)}',this.checked)">${x.doneDate ? `<div class="small muted">${h(fmtDate(x.doneDate).replace(/ \d{4}$/, ""))}</div>` : late ? '<div class="small down">late</div>' : ""}</td>`; }).join("")}</tr>`; }).join("") || `<tr><td colspan="${(S.stages || []).length + 1}" class="empty">No live clients.</td></tr>`}</tbody></table></div>
-  <div class="section"><h2>Which steps run late</h2><span class="muted small">finished steps, all clients</span></div>
-  <div class="tbl-wrap"><table class="t"><thead><tr><th>Step</th><th class="n">Finished</th><th class="n">Late</th><th class="n">Avg days late</th><th class="n">Late by us</th><th class="n">Late by client</th></tr></thead><tbody>${perStage.map((s) => `<tr><td>${h(s.name)}</td><td class="n">${s.done}</td><td class="n">${s.late}</td><td class="n">${s.avgLate ? s.avgLate.toFixed(1) : "–"}</td><td class="n">${s.us}</td><td class="n">${s.client}</td></tr>`).join("")}</tbody></table></div>`;
+  <details class="fold"><summary>Which steps run late <span class="muted">finished steps, all clients · click to open</span></summary>
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Step</th><th class="n">Finished</th><th class="n">Late</th><th class="n">Avg days late</th><th class="n">Late by us</th><th class="n">Late by client</th></tr></thead><tbody>${perStage.map((s) => `<tr><td>${h(s.name)}</td><td class="n">${s.done}</td><td class="n">${s.late}</td><td class="n">${s.avgLate ? s.avgLate.toFixed(1) : "–"}</td><td class="n">${s.us}</td><td class="n">${s.client}</td></tr>`).join("")}</tbody></table></div></details>`;
 }
 
 
@@ -1681,7 +1746,7 @@ async function metaPull(opts) {
     localStorage.setItem("dt_meta_pulled", new Date().toISOString());
     if (!opts.quiet || errors.length) toast(`Meta: ${rows.length} days updated for ${linked.length} clients${errors.length ? ". Problems: " + errors.join("; ") : ""}`, !!errors.length);
   } catch (e) { toast("Meta: " + e.message, true); }
-  finally { metaPull.busy = false; if (route().name === "meta" || route().name === "client") rerender(); }
+  finally { metaPull.busy = false; if (route().name === "meta" || route().name === "client") (opts.quiet ? softRerender() : rerender()); }
 }
 // pull automatically when the tracker opens, at most every 3 hours
 function metaAutoPull() { if (needsLogin()) return; if (metaToken() && (!metaLastPull() || Date.now() - Date.parse(metaLastPull()) > 3 * 3600e3)) metaPull({ quiet: true }); }
@@ -1802,8 +1867,8 @@ function pageCalls() {
   <div class="section"><h2>Calls · ${h(periodLabel(sel, g))}</h2></div>${callRows(inSel, true)}
   <div class="section"><h2>Open action items</h2></div>
   <div class="tbl-wrap"><table class="t"><thead><tr><th></th><th>Action</th><th>Client</th><th>Owner</th><th>Due</th></tr></thead><tbody>${open.map((a) => `<tr><td><input type="checkbox" onchange="toggleAction('${h(a.id)}',this.checked)"></td><td>${h(a.text)}</td><td><a href="#/client/${h(a.clientId)}">${h(clientName(a.clientId))}</a></td><td>${h(a.owner)}</td><td class="${a.dueDate && normDate(a.dueDate) < TODAY ? "down" : ""}">${fmtDate(a.dueDate) || "–"}</td></tr>`).join("") || '<tr><td colspan="5" class="empty">No open action items.</td></tr>'}</tbody></table></div>
-  <div class="section"><h2>Per client</h2><span class="muted small">all time; "weeks without a call" looks at the last 8 full weeks</span></div>
-  <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th><th class="n">Held</th><th class="n">Missed: our side</th><th class="n">Client no-show</th><th class="n">Weeks without a call logged</th><th>Last held call</th></tr></thead><tbody>${perClient.map((x) => `<tr class="click" onclick="UI.clientTab='calls';location.hash='#/client/${h(x.c.id)}'"><td><b>${h(x.c.name)}</b></td><td class="n">${x.held}</td><td class="n ${x.us ? "down" : ""}">${x.us}</td><td class="n">${x.cl}</td><td class="n ${x.gaps ? "down" : ""}">${x.gaps} of ${x.weeks}</td><td>${x.last ? fmtDate(x.last) : "–"}</td></tr>`).join("") || '<tr><td colspan="6" class="empty">No live clients.</td></tr>'}</tbody></table></div>`;
+  <details class="fold"><summary>Per client, all time <span class="muted">"weeks without a call" looks at the last 8 full weeks · click to open</span></summary>
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th><th class="n">Held</th><th class="n">Missed: our side</th><th class="n">Client no-show</th><th class="n">Weeks without a call logged</th><th>Last held call</th></tr></thead><tbody>${perClient.map((x) => `<tr class="click" onclick="UI.clientTab='calls';location.hash='#/client/${h(x.c.id)}'"><td><b>${h(x.c.name)}</b></td><td class="n">${x.held}</td><td class="n ${x.us ? "down" : ""}">${x.us}</td><td class="n">${x.cl}</td><td class="n ${x.gaps ? "down" : ""}">${x.gaps} of ${x.weeks}</td><td>${x.last ? fmtDate(x.last) : "–"}</td></tr>`).join("") || '<tr><td colspan="6" class="empty">No live clients.</td></tr>'}</tbody></table></div></details>`;
 }
 
 // ====================== Attendance ======================
@@ -2133,8 +2198,8 @@ function pageSettings() {
   <section class="stab" data-tab="data" ${stab === "data" ? "" : "hidden"}>
   <div class="panel"><h2 style="margin-top:0">Data</h2><div class="row">
     <button onclick="exportJson()">Download a backup (JSON)</button><button onclick="importJson()">Restore from backup</button>
-    ${isSheet() && localStorage.getItem("dt_db") ? `<button onclick="pushLocalToSheet()">Copy this browser's data to the Sheet</button>` : ""}
-    <button onclick="loadDemo()">Load sample data</button>${!isSheet() ? `<button class="danger" onclick="if(confirm('Delete all data in this browser?')){localStorage.removeItem('dt_db');DB=emptyDb();normalise();render()}">Clear this browser's data</button>` : ""}</div></div>
+    ${isSheet() && hasLocalDb() ? `<button onclick="pushLocalToSheet()">Copy this browser's data to the Sheet</button>` : ""}
+    <button onclick="loadDemo()">Load sample data</button>${!isSheet() ? `<button class="danger" onclick="if(confirm('Delete all data in this browser?')){delLocal('dt_db');DB=emptyDb();normalise();render()}">Clear this browser's data</button>` : ""}</div></div>
   </section>`;
 }
 function pageLogin() {
@@ -2194,7 +2259,7 @@ async function changeTeamPassword() {
   try { await api({ action: "setPasscode", passcode: a }); } catch (e) { return toast(/unknown action/i.test(e.message) ? "The Sheet is running the old script. Paste the new Code.gs and deploy a new version first." : e.message, true); }
   CONN.key = a; localStorage.setItem("dt_conn", JSON.stringify(CONN)); toast("Team password changed"); rerender();
 }
-function logout() { if (!confirm("Log out of the tracker on this browser?")) return; CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); localStorage.removeItem("dt_cache"); DB = emptyDb(); normalise(); render(); }
+function logout() { if (!confirm("Log out of the tracker on this browser?")) return; CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); delLocal("dt_cache"); DB = emptyDb(); normalise(); render(); }
 async function connectSheet() {
   const url = document.getElementById("c_url").value.trim(), key = document.getElementById("c_key").value.trim();
   if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) return toast("That doesn't look like an Apps Script web app URL", true);
@@ -2205,11 +2270,11 @@ async function connectSheet() {
 }
 function disconnectSheet() { if (!confirm("Disconnect? The page will go back to data saved in this browser.")) return; CONN = {}; localStorage.removeItem("dt_conn"); loadAll().then(render); }
 async function pushLocalToSheet() {
-  const local = JSON.parse(localStorage.getItem("dt_db") || "{}");
+  const local = (await readLocal("dt_db")) || {};
   if (!confirm("Copy everything saved in this browser into the Google Sheet? Records with the same id are overwritten.")) return;
   toast("Copying…");
   for (const t of TABLE_NAMES) if ((local[t] || []).length) { DB[t] = DB[t].filter((r) => !local[t].some((x) => x.id === r.id)); await saveRecs(t, local[t]); }
-  localStorage.removeItem("dt_db"); await loadAll(); render(); toast("Copied to the Sheet");
+  await synced(); await delLocal("dt_db"); await loadAll(); render(); toast("Copied to the Sheet");
 }
 async function saveSettingsForm() {
   ["agencyName", "ownerEmail", "trackerUrl"].forEach((k) => (S[k] = document.getElementById("s_" + k).value.trim()));
@@ -2247,7 +2312,7 @@ async function pullForm(quiet) {
     if (out.milestones.length) await saveRecs("milestones", out.milestones);
     out.ids.forEach((id) => (done[id] = 1)); localStorage.setItem("dt_form_done", JSON.stringify(done));
     localStorage.setItem("dt_form_checked", new Date().toISOString());
-    if (out.ids.length) { toast(`Onboarding form: ${out.ids.length} new response${out.ids.length > 1 ? "s" : ""} added to the tracker`); rerender(); }
+    if (out.ids.length) { toast(`Onboarding form: ${out.ids.length} new response${out.ids.length > 1 ? "s" : ""} added to the tracker`); softRerender(); }
     else if (!quiet) toast("Onboarding form checked: nothing new");
   } catch (e) { if (!quiet) toast("Onboarding form: " + e.message, true); }
   finally { pullForm.busy = false; }
@@ -2344,7 +2409,16 @@ async function loadDemo() {
 
 // ====================== start ======================
 async function addWhatsappCharges() { const wa = whatsappCharges(DB, S, TODAY); if (wa.length) { await saveRecs("payments", wa); rerender(); } }
-(async function start() { await loadAll(); render(); if (!needsLogin()) addWhatsappCharges(); metaAutoPull(); setInterval(metaAutoPull, 15 * 60e3); pullForm(true); setInterval(() => pullForm(true), 5 * 60e3); })();
+(async function start() {
+  // Open instantly from the copy in this browser, then refresh from the Google Sheet in the background.
+  const cached = isSheet() && CONN.key ? await readLocal("dt_cache") : null;
+  if (cached && cached.clients) {
+    DB = Object.assign(emptyDb(), cached); normalise(); render();
+    const el = document.getElementById("conn"); if (el) { el.textContent = "● Updating…"; el.className = "saving"; }
+    await loadAll(); if (needsLogin()) render(); else softRerender(); syncBadge();
+  } else { await loadAll(); render(); }
+  if (!needsLogin()) addWhatsappCharges(); metaAutoPull(); setInterval(metaAutoPull, 15 * 60e3); pullForm(true); setInterval(() => pullForm(true), 5 * 60e3);
+})();
 
 </script>
 </body>
