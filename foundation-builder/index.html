@@ -151,6 +151,14 @@ input[type=file]::file-selector-button:hover { border-color: var(--gold); backgr
 }
 @media print { .dock { display: none; } }
 
+/* inside the Delivery Tracker (iframe): a light sub-menu instead of a second navy header */
+.embedded .topbar { position: static; background: #fff; box-shadow: none; border-bottom: 1px solid var(--line); padding: 8px 18px; gap: 16px; }
+.embedded .topbar .brand { display: none; }
+.embedded .topbar nav a { color: var(--muted); }
+.embedded .topbar nav a:hover { background: var(--soft); color: var(--heading); }
+.embedded #model { background: var(--gold-soft); color: var(--gold-dark); border-color: var(--gold-line); }
+.embedded main { padding-top: 22px; }
+
 </style>
 </head>
 <body>
@@ -272,6 +280,9 @@ if(__exports != exports)module.exports = exports;return module.exports}));
  * and Claude is called directly with the API key entered in Settings.
  * Source: foundation-builder/single-file/app.js — build with `node single-file/build.mjs`.
  */
+
+// Shown inside the Delivery Tracker's "Build foundation" tab: drop our own logo bar (the tracker already has one).
+try { if (window.self !== window.top) document.documentElement.classList.add("embedded"); } catch { document.documentElement.classList.add("embedded"); }
 
 // ============================================================ data
 const FRAMEWORKS_DEFAULT = JSON.parse(document.getElementById("data-frameworks").textContent);

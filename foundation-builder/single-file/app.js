@@ -5,6 +5,9 @@
  * Source: foundation-builder/single-file/app.js — build with `node single-file/build.mjs`.
  */
 
+// Shown inside the Delivery Tracker's "Build foundation" tab: drop our own logo bar (the tracker already has one).
+try { if (window.self !== window.top) document.documentElement.classList.add("embedded"); } catch { document.documentElement.classList.add("embedded"); }
+
 // ============================================================ data
 const FRAMEWORKS_DEFAULT = JSON.parse(document.getElementById("data-frameworks").textContent);
 const QUESTIONNAIRE = JSON.parse(document.getElementById("data-questionnaire").textContent);
