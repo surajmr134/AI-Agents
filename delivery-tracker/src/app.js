@@ -16,7 +16,7 @@ let CONN = JSON.parse(localStorage.getItem("dt_conn") || "{}"); // {url, key}
 })();
 function needsLogin() { return !!(CONN.url && !CONN.key); }
 // Someone who opened the plain address (not the team link) on a fresh browser: show how to get in instead of an empty demo.
-function needsTeamLink() { return !CONN.url && !localStorage.getItem("dt_db") && !localStorage.getItem("dt_local_ok"); }
+function needsTeamLink() { return !CONN.url && !hasLocalDb() && !(DB.clients && DB.clients.length) && !localStorage.getItem("dt_local_ok"); }
 let META_TOKEN = false, ZOOM = false, CASHFREE = false;
 const UI = { gran: "month", period: null, metaMetric: "spend", perfMetric: "revenue", payMetric: "cash", clientTab: "overview", filters: {} };
 
@@ -64,13 +64,70 @@ document.addEventListener("mousemove", (e) => { const tip = document.getElementB
 // ====================== storage ======================
 // Local mode: everything in this browser (localStorage). Sheet mode: Google Sheet via the Apps Script web app.
 function isSheet() { return !!(CONN.url && CONN.key); }
-function persistLocal() { try { localStorage.setItem(isSheet() ? "dt_cache" : "dt_db", JSON.stringify(DB)); } catch (e) { toast("Browser storage is full: connect the Google Sheet in Settings.", true); } }
+// The browser copy lives in IndexedDB (hundreds of MB, written in the background) instead of localStorage (about 5 MB,
+// and every write froze the page). Old localStorage copies are read once and moved over.
+const IDB = { p: null };
+function idb() {
+  if (!IDB.p) IDB.p = new Promise((res) => { try { const r = indexedDB.open("ht_tracker", 1); r.onupgradeneeded = () => r.result.createObjectStore("kv"); r.onsuccess = () => res(r.result); r.onerror = () => res(null); } catch (e) { res(null); } });
+  return IDB.p;
+}
+function idbDo(mode, fn) { return idb().then((db) => db && new Promise((res) => { try { const t = db.transaction("kv", mode); const q = fn(t.objectStore("kv")); t.oncomplete = () => res(q && q.result !== undefined ? q.result : true); t.onerror = t.onabort = () => res(null); } catch (e) { res(null); } })); }
+const hasLocalDb = () => !!(localStorage.getItem("dt_db") || localStorage.getItem("dt_db_idb"));
+async function readLocal(key) {
+  const v = await idbDo("readonly", (st) => st.get(key));
+  if (v && typeof v === "object") return v;
+  try { return JSON.parse(localStorage.getItem(key) || "null"); } catch (e) { return null; }
+}
+async function writeLocal(key, obj) {
+  if (await idbDo("readwrite", (st) => st.put(obj, key))) { localStorage.removeItem(key); if (key === "dt_db") localStorage.setItem("dt_db_idb", "1"); return; }
+  try { localStorage.setItem(key, JSON.stringify(obj)); } catch (e) { toast("Browser storage is full: connect the Google Sheet in Settings.", true); }
+}
+function delLocal(key) { localStorage.removeItem(key); if (key === "dt_db") localStorage.removeItem("dt_db_idb"); return idbDo("readwrite", (st) => st.delete(key)); }
+let _persistT = null;
+function persistLocal() { if (!isSheet()) localStorage.setItem("dt_db_idb", "1"); clearTimeout(_persistT); _persistT = setTimeout(() => { _persistT = null; writeLocal(isSheet() ? "dt_cache" : "dt_db", DB); }, 250); }
+function flushLocal() { if (_persistT) { clearTimeout(_persistT); _persistT = null; writeLocal(isSheet() ? "dt_cache" : "dt_db", DB); } }
+
+// ---- Writes to the Google Sheet happen in the background, in order, with retries. The page never waits for them. ----
+const SYNC = { q: [], busy: false, tries: 0, lastError: "" };
+function syncBadge() {
+  const el = document.getElementById("conn"); if (!el || !isSheet()) return;
+  const n = SYNC.q.length;
+  el.textContent = n ? "● Saving…" : SYNC.lastError ? "● Not saved: retry" : "● Google Sheet";
+  el.className = n ? "saving" : SYNC.lastError ? "local" : "";
+  el.title = SYNC.lastError || (n ? n + " change(s) on the way to the Google Sheet" : "Everything is saved in the Google Sheet");
+}
+function queueSheet(job) {
+  const last = SYNC.q[SYNC.q.length - 1];
+  // ticking many boxes quickly: join into one request
+  if (last && last !== SYNC.inFlight && job.action === "bulk" && last.action === "bulk" && last.table === job.table && last.records.length + job.records.length <= 400) last.records = last.records.concat(job.records);
+  else SYNC.q.push(job);
+  SYNC.lastError = ""; syncBadge(); runQueue();
+}
+async function runQueue() {
+  if (SYNC.busy) return; SYNC.busy = true;
+  while (SYNC.q.length) {
+    const job = (SYNC.inFlight = SYNC.q[0]);
+    try { await apiNow(job); SYNC.q.shift(); SYNC.tries = 0; }
+    catch (e) {
+      const fatal = /wrong passcode|unknown table|unknown action|sync key/i.test(e.message);
+      if (fatal || ++SYNC.tries >= 5) { SYNC.q.shift(); SYNC.tries = 0; SYNC.lastError = "Not saved to the Google Sheet: " + e.message; toast(SYNC.lastError, true); }
+      else { syncBadge(); await new Promise((r) => setTimeout(r, 1500 * SYNC.tries)); }
+    }
+    SYNC.inFlight = null; syncBadge();
+  }
+  SYNC.busy = false; syncBadge();
+}
+// Reads and Sheet actions (reminders, Zoom, Meta…) first wait for pending saves, so the Sheet always sees the latest data.
+function synced() { return new Promise((res) => { const t = () => (!SYNC.q.length && !SYNC.busy ? res() : setTimeout(t, 120)); t(); }); }
+window.addEventListener("beforeunload", (e) => { flushLocal(); if (SYNC.q.length) { e.preventDefault(); e.returnValue = "Changes are still being saved to the Google Sheet."; } });
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushLocal(); });
 function normalise() {
   TABLE_NAMES.forEach((t) => { DB[t] = (DB[t] || []).map((r) => { const o = {}; for (const k in r) o[k] = typeof r[k] === "string" || typeof r[k] === "number" || typeof r[k] === "boolean" ? r[k] : r[k] === null ? "" : String(r[k]); o.id = String(o.id); return o; }); });
   DB.meta = dedupeMeta(DB.meta);
   S = settingsFrom(DB);
 }
-async function api(body) {
+async function api(body) { await synced(); return apiNow(body); }
+async function apiNow(body) {
   const r = await fetch(CONN.url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(Object.assign({ key: CONN.key }, body)) });
   const j = await r.json();
   if (!j.ok) throw new Error(j.error || "Request failed");
@@ -79,34 +136,33 @@ async function api(body) {
 async function loadAll() {
   if (isSheet()) {
     try {
+      await synced();
       const r = await fetch(CONN.url + "?key=" + encodeURIComponent(CONN.key));
       const j = await r.json();
       if (!j.ok) throw new Error(j.error);
       DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom; CASHFREE = !!j.cashfree; applyTeamKeys(j.teamKeys);
       persistLocal();
     } catch (e) {
-      if (/wrong passcode/i.test(e.message)) { CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); localStorage.removeItem("dt_cache"); DB = emptyDb(); setTimeout(() => toast("The team password has changed. Enter the new one.", true), 300); return; }
-      DB = Object.assign(emptyDb(), JSON.parse(localStorage.getItem("dt_cache") || "{}"));
+      if (/wrong passcode/i.test(e.message)) { CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); delLocal("dt_cache"); DB = emptyDb(); setTimeout(() => toast("The team password has changed. Enter the new one.", true), 300); return; }
+      DB = Object.assign(emptyDb(), (await readLocal("dt_cache")) || {});
       setTimeout(() => toast("Couldn't reach the Google Sheet (" + e.message + "). Showing the last saved copy.", true), 300);
     }
-  } else DB = Object.assign(emptyDb(), JSON.parse(localStorage.getItem("dt_db") || "{}"));
+  } else DB = Object.assign(emptyDb(), (await readLocal("dt_db")) || {});
   normalise();
 }
 async function saveRecs(table, recs) {
-  recs.forEach((rec) => { const i = DB[table].findIndex((r) => r.id === rec.id); if (i >= 0) DB[table][i] = rec; else DB[table].push(rec); });
+  const pos = new Map(); DB[table].forEach((r, i) => pos.set(r.id, i)); // one pass instead of searching the whole table for every row
+  recs.forEach((rec) => { const i = pos.get(rec.id); if (i !== undefined) DB[table][i] = rec; else { pos.set(rec.id, DB[table].length); DB[table].push(rec); } });
   if (table === "settings") S = settingsFrom(DB);
   if (table === "meta") DB.meta = dedupeMeta(DB.meta);
   persistLocal();
-  if (isSheet()) {
-    try { for (let i = 0; i < recs.length; i += 400) await api({ action: "bulk", table, records: recs.slice(i, i + 400) }); }
-    catch (e) { toast("Saved in this browser, but not to the Google Sheet: " + e.message, true); return false; }
-  }
+  if (isSheet()) for (let i = 0; i < recs.length; i += 400) queueSheet({ action: "bulk", table, records: recs.slice(i, i + 400) });
   return true;
 }
 async function save(table, rec) { return saveRecs(table, [rec]); }
 async function remove(table, id) {
   DB[table] = DB[table].filter((r) => r.id !== id); persistLocal();
-  if (isSheet()) { try { await api({ action: "delete", table, id }); } catch (e) { toast("Not deleted in the Google Sheet: " + e.message, true); } }
+  if (isSheet()) queueSheet({ action: "delete", table, id });
 }
 async function saveSettings() { await save("settings", { id: "main", json: JSON.stringify(S) }); }
 
@@ -116,7 +172,10 @@ const ROUTES = {
   calls: pageCalls, attendance: pageAttendance, foundation: pageFoundation, mirror: pageMirror, payments: pagePayments, reminders: pageReminders, settings: pageSettings,
 };
 function route() { const p = location.hash.replace(/^#\/?/, "").split("/"); return { name: p[0] || "", arg: decodeURIComponent(p[1] || "") }; }
+// The menu (and the phone "Menu" button) is hidden on the login and "open the team link" screens.
+function navVisible(on) { ["nav"].map((id) => document.getElementById(id)).concat([...document.querySelectorAll(".menubtn")]).forEach((el) => el && (el.style.visibility = on ? "" : "hidden")); }
 function render() {
+  document.body.classList.remove("navopen"); // phone menu closes after picking a page
   TODAY = todayStr();
   const r = route();
   document.querySelectorAll("#nav a").forEach((a) => { const n = a.getAttribute("href").replace(/^#\/?/, ""); a.classList.toggle("on", n === r.name || (n === "clients" && r.name === "client")); });
@@ -124,16 +183,23 @@ function render() {
   conn.textContent = isSheet() ? "● Google Sheet" : "● This browser only";
   conn.className = isSheet() ? "" : "local";
   conn.onclick = () => (location.hash = "#/settings");
+  syncBadge();
   const y = scrollY;
-  if (!needsLogin() && needsTeamLink() && r.name !== "settings") { document.getElementById("nav").style.visibility = "hidden"; $app.innerHTML = pageNoLink(); return; }
-  if (needsLogin()) { document.getElementById("nav").style.visibility = "hidden"; $app.innerHTML = pageLogin(); setTimeout(() => { const i = document.getElementById("team_pw"); if (i) i.focus(); }); return; }
-  document.getElementById("nav").style.visibility = "";
+  if (!needsLogin() && needsTeamLink() && r.name !== "settings") { navVisible(false); $app.innerHTML = pageNoLink(); return; }
+  if (needsLogin()) { navVisible(false); $app.innerHTML = pageLogin(); setTimeout(() => { const i = document.getElementById("team_pw"); if (i) i.focus(); }); return; }
+  navVisible(true);
   try { $app.innerHTML = (ROUTES[r.name] || pageDashboard)(r.arg); }
   catch (e) { console.error(e); $app.innerHTML = `<div class="error">Something went wrong on this page: ${h(e.message)}</div>`; }
   if (render.keepScroll) scrollTo(0, y); else scrollTo(0, 0);
   render.keepScroll = false;
 }
 function rerender() { render.keepScroll = true; render(); }
+// For updates that arrive by themselves (Sheet refresh, form, Meta): redraw only when nobody is typing or in a form.
+function softRerender() {
+  const a = document.activeElement, busy = document.querySelector(".modal-bg") || (a && a !== document.body && $app.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
+  if (busy) { softRerender.pending = true; return; }
+  softRerender.pending = false; rerender();
+}
 window.addEventListener("hashchange", render);
 
 // ====================== modal forms ======================
@@ -286,7 +352,7 @@ function trendBlock(rows, metrics, metricKey, setter, opts) {
     <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th>${metrics.map((x) => `<th class="n">${h(x.label)}</th>`).join("")}</tr></thead><tbody>${list.length ? list.map((x) => `<tr class="click" onclick="location.hash='#/client/${h(x.id)}'"><td><b>${h(clientName(x.id))}</b></td>${metrics.map((mm) => `<td class="n">${x.a._n ? fmtVal(x.a[mm.k], mm.f) : "–"}${x.p._n && x.a._n ? `<span class="chg">${change(x.a[mm.k], x.p[mm.k], mm.low)}</span>` : ""}</td>`).join("")}</tr>`).join("") : `<tr><td colspan="${metrics.length + 1}" class="empty">No data for this period.</td></tr>`}</tbody>
     ${list.length > 1 ? `<tfoot><tr><td>All clients</td>${metrics.map((mm) => `<td class="n">${fmtVal(tot[mm.k], mm.f)}</td>`).join("")}</tr></tfoot>` : ""}</table></div>`;
   }
-  return `<div class="section"><h2>Trend</h2><select style="width:auto" onchange="${setter}=this.value;rerender()">${metrics.map((x) => `<option value="${x.k}" ${x.k === m.k ? "selected" : ""}>${h(x.label)}</option>`).join("")}</select></div>${chart}${byClient}<div class="section"><h2>${g === "week" ? "Week" : g === "month" ? "Month" : "Year"} by ${g}</h2><span class="muted small">small figures show the change vs the period before</span></div>${table}`;
+  return `<div class="section"><h2>Trend</h2><select style="width:auto" onchange="${setter}=this.value;rerender()">${metrics.map((x) => `<option value="${x.k}" ${x.k === m.k ? "selected" : ""}>${h(x.label)}</option>`).join("")}</select></div>${chart}${byClient}<details class="fold"><summary>${g === "week" ? "Week" : g === "month" ? "Month" : "Year"} by ${g}: every period in a table <span class="muted">small figures show the change vs the period before · click to open</span></summary>${table}</details>`;
 }
 
 // ====================== shared bits ======================
@@ -353,6 +419,7 @@ function pageDashboard() {
   const perf = effectivePerformance(DB, null);
   return `${needsSetupNotice()}
   <div class="head"><div><h1>Agency overview</h1><p class="sub">All clients together. Click any client for their own view.</p></div><button class="primary" onclick="editClient()">+ Add client</button></div>
+  <div class="dash-h">At a glance</div>
   <div class="tiles">
     ${tile("Live clients", live.length, `${DB.clients.length} in total`, "", "location.hash='#/clients'")}
     ${tile("New (first " + S.newClientDays + " days)", lc("New"), "", "", "UI.filters.lc='New';location.hash='#/clients'")}
@@ -362,7 +429,12 @@ function pageDashboard() {
     ${tile("Meta budget running out", lowBudget.length, `≤ ${S.budgetDaysWarn} days left`, lowBudget.length ? "alert" : "", "location.hash='#/meta'")}
     ${tile("Overdue payments", overdue.length, fmtMoney(sum(overdue, (p) => paymentOutstanding(p)), true), overdue.length ? "alert" : "", "location.hash='#/payments'")}
   </div>
-  <div class="section"><h2>Performance</h2></div>
+  <div class="dash-h">Needs your attention</div>
+  <div class="cols2">
+    <div class="card"><h3>Needs attention (${att.length})</h3>${att.length ? `<ul class="alerts">${att.slice(0, 40).map((a) => `<li><span class="badge ${a.sev === 3 ? "red" : a.sev === 2 ? "amber" : ""}">${a.sev === 3 ? "urgent" : a.sev === 2 ? "soon" : "check"}</span><span><a href="#/client/${h(a.c.id)}"><b>${h(a.c.name)}</b></a>: ${a.text}</span></li>`).join("")}</ul>` : '<p class="muted">Nothing needs attention right now.</p>'}</div>
+    <div class="card"><h3>Where live clients are</h3>${stageOrder.filter((n) => stageCounts[n]).map((n) => `<div class="hbar"><span>${h(n)}${stuckBy[n] ? ` <span class="badge red">${stuckBy[n]} stuck</span>` : ""}</span><div class="track"><div class="fill ${stuckBy[n] ? "bad" : ""}" style="width:${(stageCounts[n] / maxStage) * 100}%"></div></div><b>${stageCounts[n]}</b></div>`).join("") || '<p class="muted">No live clients yet.</p>'}</div>
+  </div>
+  <div class="dash-h">Performance</div>
   ${periodControls()}
   <h3 style="margin:8px 0">Our revenue (HT Syndicate)</h3>
   <div class="tiles">
@@ -375,17 +447,14 @@ function pageDashboard() {
   ${metricTiles(perf, PERF_METRICS, ["adSpend", "leads", "cpl", "sales", "revenue", "cash", "roas"])}
   <h3 style="margin:20px 0 8px">Meta ads, all clients</h3>
   ${metricTiles(DB.meta, META_METRICS, ["spend", "leads", "cpl", "ctr", "cpm", "purchases", "roas"])}
-  <div class="cols2" style="margin-top:24px">
-    <div class="card"><h3>Where live clients are</h3>${stageOrder.filter((n) => stageCounts[n]).map((n) => `<div class="hbar"><span>${h(n)}${stuckBy[n] ? ` <span class="badge red">${stuckBy[n]} stuck</span>` : ""}</span><div class="track"><div class="fill ${stuckBy[n] ? "bad" : ""}" style="width:${(stageCounts[n] / maxStage) * 100}%"></div></div><b>${stageCounts[n]}</b></div>`).join("") || '<p class="muted">No live clients yet.</p>'}</div>
-    <div class="card"><h3>Plans</h3><table class="t"><thead><tr><th>Plan</th><th class="n">Live clients</th><th class="n">Contract value</th></tr></thead><tbody>${plans.map((p) => `<tr><td>${h(p.name)}</td><td class="n">${p.n}</td><td class="n">${fmtMoney(p.v)}</td></tr>`).join("")}</tbody></table>
-      <h3 style="margin-top:20px">Delays (all time)</h3>
-      <div class="tiles"><div class="tile ${delays.us.days ? "alert" : ""}"><div class="k">Delayed by us</div><div class="v">${delays.us.days} days</div><div class="d">${delays.us.count} late steps</div></div><div class="tile"><div class="k">Delayed by clients</div><div class="v">${delays.client.days} days</div><div class="d">${delays.client.count} late steps</div></div></div></div>
-  </div>
-  <div class="cols2" style="margin-top:16px">
+  <div class="dash-h">Delivery and calls</div>
+  <div class="cols2">
     <div class="card"><h3>Review calls · ${h(periodLabel(sel, g))}</h3><div class="tiles">
       ${tile("Held", cc("held"))}${tile("Missed: our side", cc("missed_us"), "", cc("missed_us") ? "alert" : "")}${tile("Client no-show", cc("noshow_client"), "", cc("noshow_client") ? "warnt" : "")}${tile("Show rate", happenedPct === null ? "–" : happenedPct + "%")}</div>
       <p class="small muted" style="margin-bottom:0"><a href="#/calls">All review calls →</a> · ${DB.actions.filter((a) => !truthy(a.done)).length} open action items</p></div>
-    <div class="card"><h3>Needs attention (${att.length})</h3>${att.length ? `<ul class="alerts">${att.slice(0, 40).map((a) => `<li><span class="badge ${a.sev === 3 ? "red" : a.sev === 2 ? "amber" : ""}">${a.sev === 3 ? "urgent" : a.sev === 2 ? "soon" : "check"}</span><span><a href="#/client/${h(a.c.id)}"><b>${h(a.c.name)}</b></a>: ${a.text}</span></li>`).join("")}</ul>` : '<p class="muted">Nothing needs attention right now.</p>'}</div>
+    <div class="card"><h3>Plans</h3><table class="t"><thead><tr><th>Plan</th><th class="n">Live clients</th><th class="n">Contract value</th></tr></thead><tbody>${plans.map((p) => `<tr><td>${h(p.name)}</td><td class="n">${p.n}</td><td class="n">${fmtMoney(p.v)}</td></tr>`).join("")}</tbody></table>
+      <h3 style="margin-top:20px">Delays (all time)</h3>
+      <div class="tiles"><div class="tile ${delays.us.days ? "alert" : ""}"><div class="k">Delayed by us</div><div class="v">${delays.us.days} days</div><div class="d">${delays.us.count} late steps</div></div><div class="tile"><div class="k">Delayed by clients</div><div class="v">${delays.client.days} days</div><div class="d">${delays.client.count} late steps</div></div></div></div>
   </div>`;
 }
 
@@ -783,8 +852,8 @@ function pageMilestones() {
   }).join("") || '<tr><td colspan="5" class="empty">No live clients.</td></tr>'}</tbody></table></div>
   <div class="section"><h2>Tick off steps</h2><span class="muted small">tick a box when a step is done: the date and time are recorded</span></div>
   <div class="tbl-wrap"><table class="t tickgrid"><thead><tr><th>Client</th>${(S.stages || []).map((st) => `<th class="c" style="min-width:76px;font-size:11px;line-height:1.25">${h(st.name)}</th>`).join("")}</tr></thead><tbody>${live.map((c) => { const ms = clientMilestones(DB, c.id); return `<tr><td><a href="#/client/${h(c.id)}" onclick="UI.clientTab='milestones'"><b>${h(c.name)}</b></a></td>${(S.stages || []).map((st) => { const x = ms.find((m) => m.stage === st.name); if (!x) return '<td class="c muted">–</td>'; const late = !x.doneDate && x.dueDate && normDate(x.dueDate) < TODAY; return `<td class="c" title="${h(x.doneDate ? "Done " + (x.doneAt || x.doneDate) : x.dueDate ? "Due " + fmtDate(x.dueDate) : "Ongoing")}"><input type="checkbox" ${x.doneDate ? "checked" : ""} onchange="tickMilestone('${h(x.id)}',this.checked)">${x.doneDate ? `<div class="small muted">${h(fmtDate(x.doneDate).replace(/ \d{4}$/, ""))}</div>` : late ? '<div class="small down">late</div>' : ""}</td>`; }).join("")}</tr>`; }).join("") || `<tr><td colspan="${(S.stages || []).length + 1}" class="empty">No live clients.</td></tr>`}</tbody></table></div>
-  <div class="section"><h2>Which steps run late</h2><span class="muted small">finished steps, all clients</span></div>
-  <div class="tbl-wrap"><table class="t"><thead><tr><th>Step</th><th class="n">Finished</th><th class="n">Late</th><th class="n">Avg days late</th><th class="n">Late by us</th><th class="n">Late by client</th></tr></thead><tbody>${perStage.map((s) => `<tr><td>${h(s.name)}</td><td class="n">${s.done}</td><td class="n">${s.late}</td><td class="n">${s.avgLate ? s.avgLate.toFixed(1) : "–"}</td><td class="n">${s.us}</td><td class="n">${s.client}</td></tr>`).join("")}</tbody></table></div>`;
+  <details class="fold"><summary>Which steps run late <span class="muted">finished steps, all clients · click to open</span></summary>
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Step</th><th class="n">Finished</th><th class="n">Late</th><th class="n">Avg days late</th><th class="n">Late by us</th><th class="n">Late by client</th></tr></thead><tbody>${perStage.map((s) => `<tr><td>${h(s.name)}</td><td class="n">${s.done}</td><td class="n">${s.late}</td><td class="n">${s.avgLate ? s.avgLate.toFixed(1) : "–"}</td><td class="n">${s.us}</td><td class="n">${s.client}</td></tr>`).join("")}</tbody></table></div></details>`;
 }
 
 
@@ -838,7 +907,7 @@ async function metaPull(opts) {
     localStorage.setItem("dt_meta_pulled", new Date().toISOString());
     if (!opts.quiet || errors.length) toast(`Meta: ${rows.length} days updated for ${linked.length} clients${errors.length ? ". Problems: " + errors.join("; ") : ""}`, !!errors.length);
   } catch (e) { toast("Meta: " + e.message, true); }
-  finally { metaPull.busy = false; if (route().name === "meta" || route().name === "client") rerender(); }
+  finally { metaPull.busy = false; if (route().name === "meta" || route().name === "client") (opts.quiet ? softRerender() : rerender()); }
 }
 // pull automatically when the tracker opens, at most every 3 hours
 function metaAutoPull() { if (needsLogin()) return; if (metaToken() && (!metaLastPull() || Date.now() - Date.parse(metaLastPull()) > 3 * 3600e3)) metaPull({ quiet: true }); }
@@ -959,8 +1028,8 @@ function pageCalls() {
   <div class="section"><h2>Calls · ${h(periodLabel(sel, g))}</h2></div>${callRows(inSel, true)}
   <div class="section"><h2>Open action items</h2></div>
   <div class="tbl-wrap"><table class="t"><thead><tr><th></th><th>Action</th><th>Client</th><th>Owner</th><th>Due</th></tr></thead><tbody>${open.map((a) => `<tr><td><input type="checkbox" onchange="toggleAction('${h(a.id)}',this.checked)"></td><td>${h(a.text)}</td><td><a href="#/client/${h(a.clientId)}">${h(clientName(a.clientId))}</a></td><td>${h(a.owner)}</td><td class="${a.dueDate && normDate(a.dueDate) < TODAY ? "down" : ""}">${fmtDate(a.dueDate) || "–"}</td></tr>`).join("") || '<tr><td colspan="5" class="empty">No open action items.</td></tr>'}</tbody></table></div>
-  <div class="section"><h2>Per client</h2><span class="muted small">all time; "weeks without a call" looks at the last 8 full weeks</span></div>
-  <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th><th class="n">Held</th><th class="n">Missed: our side</th><th class="n">Client no-show</th><th class="n">Weeks without a call logged</th><th>Last held call</th></tr></thead><tbody>${perClient.map((x) => `<tr class="click" onclick="UI.clientTab='calls';location.hash='#/client/${h(x.c.id)}'"><td><b>${h(x.c.name)}</b></td><td class="n">${x.held}</td><td class="n ${x.us ? "down" : ""}">${x.us}</td><td class="n">${x.cl}</td><td class="n ${x.gaps ? "down" : ""}">${x.gaps} of ${x.weeks}</td><td>${x.last ? fmtDate(x.last) : "–"}</td></tr>`).join("") || '<tr><td colspan="6" class="empty">No live clients.</td></tr>'}</tbody></table></div>`;
+  <details class="fold"><summary>Per client, all time <span class="muted">"weeks without a call" looks at the last 8 full weeks · click to open</span></summary>
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th><th class="n">Held</th><th class="n">Missed: our side</th><th class="n">Client no-show</th><th class="n">Weeks without a call logged</th><th>Last held call</th></tr></thead><tbody>${perClient.map((x) => `<tr class="click" onclick="UI.clientTab='calls';location.hash='#/client/${h(x.c.id)}'"><td><b>${h(x.c.name)}</b></td><td class="n">${x.held}</td><td class="n ${x.us ? "down" : ""}">${x.us}</td><td class="n">${x.cl}</td><td class="n ${x.gaps ? "down" : ""}">${x.gaps} of ${x.weeks}</td><td>${x.last ? fmtDate(x.last) : "–"}</td></tr>`).join("") || '<tr><td colspan="6" class="empty">No live clients.</td></tr>'}</tbody></table></div></details>`;
 }
 
 // ====================== Attendance ======================
@@ -981,8 +1050,8 @@ function pageAttendance() {
   <div class="tiles">${types.map((t) => { const s2 = ses.filter((x) => x.type === t.key); const exp = sum(rows, (o) => o[t.key].expected), att = sum(rows, (o) => o[t.key].attended); return tile(h(t.label) + ": sessions", s2.length, exp ? `${Math.round((att / exp) * 100)}% average attendance` : "no sessions"); }).join("")}${tile("Weekly 1:1s held", sum(rows, (o) => o.rev.held), `${sum(rows, (o) => o.rev.ns)} client no-shows · ${sum(rows, (o) => o.rev.us)} missed by us`)}</div>
   <div class="section"><h2>By client · ${h(periodLabel(sel, g))}</h2><span class="muted small">lowest attendance first</span></div>
   <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th>${types.map((t) => `<th class="n">${h(t.label)}</th><th class="n">Missed</th>`).join("")}<th class="n">1:1s held</th><th class="n">1:1 no-shows</th><th></th></tr></thead><tbody>${rows.map((o) => `<tr class="click" onclick="UI.clientTab='attendance';location.hash='#/client/${h(o.c.id)}'"><td><b>${h(o.c.name)}</b><div class="small muted">${h(o.c.plan)}</div></td>${types.map((t) => `<td class="n">${pctCell(o[t.key])}</td><td class="n ${o[t.key].missed ? "down" : ""}">${o[t.key].expected ? o[t.key].missed : "–"}</td>`).join("")}<td class="n">${o.rev.held}</td><td class="n ${o.rev.ns ? "down" : ""}">${o.rev.ns}</td><td><a class="btn sm" href="#/mirror/${h(o.c.id)}" onclick="event.stopPropagation()">Mirror</a></td></tr>`).join("") || `<tr><td colspan="${types.length * 2 + 4}" class="empty">No sessions in this period.</td></tr>`}</tbody></table></div>
-  <div class="section"><h2>Sessions · ${h(periodLabel(sel, g))}</h2></div>
-  <div class="tbl-wrap"><table class="t"><thead><tr><th>Date</th><th>Session</th><th class="n">Clients present</th><th class="n">Expected</th><th>Who joined (names as shown in Zoom)</th><th></th></tr></thead><tbody>${ses.map((x) => { const present = DB.attendance.filter((a) => a.sessionId === x.id).length; const exp = groupTypes().some((t) => t.key === x.type) ? DB.clients.filter((c) => expectedAt(c, normDate(x.date))).length : present; const ppl = sessionPeople(x); return `<tr><td style="white-space:nowrap">${fmtDate(x.date)}</td><td>${h(typeLabel(x.type))}<div class="small muted">${h(x.title || x.source || "")}</div></td><td class="n">${present}</td><td class="n">${exp}</td><td class="small">${ppl.length ? `<details ${ppl.length <= 6 ? "open" : ""}><summary>${ppl.length} people · ${ppl.filter((r) => r.cid).length} clients</summary><table class="t" style="margin-top:6px"><tbody>${ppl.map((r) => `<tr><td>${h(r.name)}</td><td class="n muted">${r.min !== "" ? h(r.min) + " min" : ""}</td><td>${r.cid ? `<span class="badge green">${h(clientName(r.cid))}</span> <a href="javascript:void 0" class="small muted" title="Not this client? Undo the match" onclick="unmatchName('${h(r.cid)}','${h(String(r.name).replace(/'/g, ""))}')">wrong?</a>` : r.team ? `<span class="muted">${r.bot ? "notetaker" : "team"}</span>` : r.ignored ? '<span class="muted">not a client</span>' : '<span class="badge amber">not matched yet</span>'}</td></tr>`).join("")}</tbody></table></details>` : '<span class="muted">Pull from Zoom again to see the names</span>'}</td><td><button class="sm" onclick="editSession('${h(x.id)}')">Edit</button></td></tr>`; }).join("") || '<tr><td colspan="6" class="empty">No sessions in this period.</td></tr>'}</tbody></table></div>`;
+  <details class="fold"><summary>Every session · ${h(periodLabel(sel, g))} <span class="muted">${ses.length} sessions · who joined, minutes, fix names · click to open</span></summary>
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Date</th><th>Session</th><th class="n">Clients present</th><th class="n">Expected</th><th>Who joined (names as shown in Zoom)</th><th></th></tr></thead><tbody>${ses.map((x) => { const present = DB.attendance.filter((a) => a.sessionId === x.id).length; const exp = groupTypes().some((t) => t.key === x.type) ? DB.clients.filter((c) => expectedAt(c, normDate(x.date))).length : present; const ppl = sessionPeople(x); return `<tr><td style="white-space:nowrap">${fmtDate(x.date)}</td><td>${h(typeLabel(x.type))}<div class="small muted">${h(x.title || x.source || "")}</div></td><td class="n">${present}</td><td class="n">${exp}</td><td class="small">${ppl.length ? `<details ${ppl.length <= 6 ? "open" : ""}><summary>${ppl.length} people · ${ppl.filter((r) => r.cid).length} clients</summary><table class="t" style="margin-top:6px"><tbody>${ppl.map((r) => `<tr><td>${h(r.name)}</td><td class="n muted">${r.min !== "" ? h(r.min) + " min" : ""}</td><td>${r.cid ? `<span class="badge green">${h(clientName(r.cid))}</span> <a href="javascript:void 0" class="small muted" title="Not this client? Undo the match" onclick="unmatchName('${h(r.cid)}','${h(String(r.name).replace(/'/g, ""))}')">wrong?</a>` : r.team ? `<span class="muted">${r.bot ? "notetaker" : "team"}</span>` : r.ignored ? '<span class="muted">not a client</span>' : '<span class="badge amber">not matched yet</span>'}</td></tr>`).join("")}</tbody></table></details>` : '<span class="muted">Pull from Zoom again to see the names</span>'}</td><td><button class="sm" onclick="editSession('${h(x.id)}')">Edit</button></td></tr>`; }).join("") || '<tr><td colspan="6" class="empty">No sessions in this period.</td></tr>'}</tbody></table></div></details>`;
 }
 // Everyone who joined a session, with minutes, matched to clients using today's names and aliases.
 function sessionPeople(x) {
@@ -1212,20 +1281,20 @@ const PLAN_COLS = [{ k: "name", label: "Plan" }, { k: "price", label: "Price (�
 const STAGE_COLS = [{ k: "name", label: "Step" }, { k: "days", label: "Days to finish", type: "number", w: "110px" }, { k: "owner", label: "Whose step", options: [["us", "Ours"], ["client", "Client's"]] }];
 const SESSION_COLS = [{ k: "label", label: "Session" }, { k: "key", label: "Short code", w: "80px" }, { k: "days", label: "Days (e.g. Wed,Fri or daily)", w: "130px" }, { k: "time", label: "Start time", w: "80px" }, { k: "topic", label: "Topic contains", w: "110px" }, { k: "minClients", label: "Min clients", type: "number", w: "80px" }, { k: "oneToOne", label: "1:1 (one client)", options: [["", "No"], ["yes", "Yes"]], w: "90px" }, { k: "zoomMeetingId", label: "Fixed Zoom meeting ID (optional)" }];
 const TEAM_COLS = [{ k: "name", label: "Name" }, { k: "email", label: "Email", type: "email" }];
+// Settings tabs switch without re-drawing the page, so anything typed in another tab is kept until "Save settings".
+function setStab(k) {
+  UI.filters.stab = k;
+  document.querySelectorAll(".stab").forEach((x) => (x.hidden = x.dataset.tab !== k));
+  document.querySelectorAll(".stabs button").forEach((b) => b.classList.toggle("active", b.dataset.stab === k));
+}
 function pageSettings() {
   const tk = UI.filters.tpl || "stuck_client";
   const t = S.templates[tk] || { subject: "", body: "" };
+  const stab = UI.filters.stab || "access";
   return `<h1>Settings</h1><p class="sub">Saved for the whole team once the Google Sheet is connected.</p>
-  <div class="panel"><h2 style="margin-top:0">Meta (live ad data)</h2>
-    <p class="muted small">Status: ${metaToken() ? '<b class="ok">Connected</b> in this browser' : "<b>Not connected</b>"}. Paste a Meta access token with <code>ads_read</code> for the Business Manager that has your clients' ad accounts. It's saved in this browser only and is only ever sent to Meta. Steps are in the README.</p>
-    <div class="kv"><label><b>Meta access token</b></label><input type="password" id="m_token" value="${h(metaToken())}" placeholder="EAAG…"></div>
-    <div class="row" style="margin-top:14px"><button class="primary" onclick="saveMetaToken()">Save and pull data</button></div></div>
-  <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">Onboarding form → new clients</h2>
-    <p class="muted small">${isSheet() ? "The Google Sheet's script checks the onboarding form every 15 minutes and adds each new response as a client, with the Onboarding form step ticked at the time they submitted. " : ""}This page also checks the form while it is open, using the same link as the Foundation Builder's Google Form sync. ${formSync().url ? `<b class="ok">Connected</b>. Last checked: ${h(localStorage.getItem("dt_form_checked") ? new Date(localStorage.getItem("dt_form_checked")).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "never")}.` : "<b>Not connected in this browser.</b>"}</p>
-    <div class="kv"><label><b>Form sync web app URL</b></label><input type="url" id="f_url" value="${h(formSync().url)}" placeholder="https://script.google.com/macros/s/…/exec">
-    <label><b>Sync key</b></label><input type="password" id="f_key" value="${h(formSync().key)}"></div>
-    <div class="row" style="margin-top:14px"><button class="primary" onclick="saveFormSync()">Save and check now</button>${isSheet() ? `<button onclick="syncFormServer()">Ask the Sheet to check now</button>` : ""}</div></div>
-  ${isSheet() ? `<div class="panel" style="margin-top:18px"><h2 style="margin-top:0">Team access</h2>
+  <div class="stabs"><button data-stab="access" class="${stab === "access" ? "active" : ""}" onclick="setStab('access')">Team & access</button><button data-stab="connect" class="${stab === "connect" ? "active" : ""}" onclick="setStab('connect')">Meta & form</button><button data-stab="general" class="${stab === "general" ? "active" : ""}" onclick="setStab('general')">General</button><button data-stab="plans" class="${stab === "plans" ? "active" : ""}" onclick="setStab('plans')">Plans & steps</button><button data-stab="team" class="${stab === "team" ? "active" : ""}" onclick="setStab('team')">Team</button><button data-stab="attendance" class="${stab === "attendance" ? "active" : ""}" onclick="setStab('attendance')">Zoom</button><button data-stab="emails" class="${stab === "emails" ? "active" : ""}" onclick="setStab('emails')">Emails</button><button data-stab="data" class="${stab === "data" ? "active" : ""}" onclick="setStab('data')">Backup</button></div>
+  <section class="stab" data-tab="access" ${stab === "access" ? "" : "hidden"}>
+  ${isSheet() ? `<div class="panel"><h2 style="margin-top:0">Team access</h2>
     <p class="muted small">Your team opens the tracker with the <b>team link</b> and types the <b>team password</b> once. No web app URL, passcode or tokens needed. Everyone sees the same live data from the Google Sheet.</p>
     <div class="row"><button class="primary" onclick="copyTeamLink()">Copy team link</button><button onclick="logout()">Log out on this browser</button></div>
     <div class="kv" style="margin-top:14px"><label><b>New team password</b><div class="help">at least 6 characters</div></label><input type="password" id="tp_new" autocomplete="new-password">
@@ -1239,8 +1308,20 @@ function pageSettings() {
     <div class="kv"><label><b>Web app URL</b></label><input type="url" id="c_url" value="${h(CONN.url || "")}" placeholder="https://script.google.com/macros/s/…/exec">
     <label><b>Team password</b></label><input type="password" id="c_key" value="${h(CONN.key || "")}" placeholder="shown when you run setup"></div>
     <div class="row" style="margin-top:14px"><button class="primary" onclick="connectSheet()">Save and connect</button>${isSheet() ? `<button onclick="disconnectSheet()">Disconnect</button>` : ""}${!isSheet() && DB.clients.length ? `<span class="muted small">After connecting, use "Copy this browser's data to the Sheet" below to move what you've entered.</span>` : ""}</div></div>
-
-  <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">General</h2><div class="kv">
+  </section>
+  <section class="stab" data-tab="connect" ${stab === "connect" ? "" : "hidden"}>
+  <div class="panel"><h2 style="margin-top:0">Meta (live ad data)</h2>
+    <p class="muted small">Status: ${metaToken() ? '<b class="ok">Connected</b> in this browser' : "<b>Not connected</b>"}. Paste a Meta access token with <code>ads_read</code> for the Business Manager that has your clients' ad accounts. It's saved in this browser only and is only ever sent to Meta. Steps are in the README.</p>
+    <div class="kv"><label><b>Meta access token</b></label><input type="password" id="m_token" value="${h(metaToken())}" placeholder="EAAG…"></div>
+    <div class="row" style="margin-top:14px"><button class="primary" onclick="saveMetaToken()">Save and pull data</button></div></div>
+  <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">Onboarding form → new clients</h2>
+    <p class="muted small">${isSheet() ? "The Google Sheet's script checks the onboarding form every 15 minutes and adds each new response as a client, with the Onboarding form step ticked at the time they submitted. " : ""}This page also checks the form while it is open, using the same link as the Foundation Builder's Google Form sync. ${formSync().url ? `<b class="ok">Connected</b>. Last checked: ${h(localStorage.getItem("dt_form_checked") ? new Date(localStorage.getItem("dt_form_checked")).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "never")}.` : "<b>Not connected in this browser.</b>"}</p>
+    <div class="kv"><label><b>Form sync web app URL</b></label><input type="url" id="f_url" value="${h(formSync().url)}" placeholder="https://script.google.com/macros/s/…/exec">
+    <label><b>Sync key</b></label><input type="password" id="f_key" value="${h(formSync().key)}"></div>
+    <div class="row" style="margin-top:14px"><button class="primary" onclick="saveFormSync()">Save and check now</button>${isSheet() ? `<button onclick="syncFormServer()">Ask the Sheet to check now</button>` : ""}</div></div>
+  </section>
+  <section class="stab" data-tab="general" ${stab === "general" ? "" : "hidden"}>
+  <div class="panel"><h2 style="margin-top:0">General</h2><div class="kv">
     <label><b>Agency name</b></label><input type="text" id="s_agencyName" value="${h(S.agencyName)}">
     <label><b>Your email</b><div class="help">cc'd on client reminders, gets internal alerts</div></label><input type="email" id="s_ownerEmail" value="${h(S.ownerEmail)}">
     <label><b>Renewal reminder</b><div class="help">days before plan end</div></label><input type="number" id="s_renewalDays" value="${h(S.renewalDays)}">
@@ -1253,22 +1334,34 @@ function pageSettings() {
     <label><b>Cashfree minimum</b><div class="help">payments below this (lead / workshop purchases, tests) are skipped, not listed or counted</div></label><input type="number" id="s_cashfreeMinAmount" value="${h(S.cashfreeMinAmount)}">
     <label><b>Tracker link</b><div class="help">put in the daily email to account managers</div></label><input type="url" id="s_trackerUrl" value="${h(S.trackerUrl || "")}">
   </div>
-  <h2>Plans</h2>${rowsEditor("ed_plans", PLAN_COLS, S.plans)}
-  <h2>Delivery steps</h2><p class="help">The same for every client. Due dates add up from the start date; 0 days = ongoing, no deadline. Existing clients keep their own steps (edit them on the client's Milestones tab).</p>${rowsEditor("ed_stages", STAGE_COLS, S.stages)}
-  <h2>Team</h2><p class="help">Account managers and people responsible for steps. Each one gets a daily 9 AM email listing their clients to update, plus the "stuck" reminders for our steps. Clients with no account manager go to your email.</p>${rowsEditor("ed_team", TEAM_COLS, S.team)}
-  <h2>Attendance: how Zoom meetings are sorted</h2><p class="help">Every past meeting on your Zoom account is checked every 3 hours (Zoom keys in the Apps Script). A meeting counts as a session when it has the fixed meeting ID, or its topic contains the word, or it starts on one of the days within 90 minutes of the start time with at least "Min clients" clients in it. A meeting with exactly one client counts as that client's 1:1 review call and is logged as held. Meetings that match nothing (sales calls) are ignored.</p>${rowsEditor("ed_sessions", SESSION_COLS, S.sessionTypes || [])}
   <div class="row" style="margin-top:20px"><button class="primary" onclick="saveSettingsForm()">Save settings</button></div></div>
-
-  <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">Reminder emails</h2>
+  </section>
+  <section class="stab" data-tab="plans" ${stab === "plans" ? "" : "hidden"}>
+  <div class="panel"><h2 style="margin-top:0">Plans</h2>${rowsEditor("ed_plans", PLAN_COLS, S.plans)}
+  <h2>Delivery steps</h2><p class="help">The same for every client. Due dates add up from the start date; 0 days = ongoing, no deadline. Existing clients keep their own steps (edit them on the client's Milestones tab).</p>${rowsEditor("ed_stages", STAGE_COLS, S.stages)}
+  <div class="row" style="margin-top:20px"><button class="primary" onclick="saveSettingsForm()">Save settings</button></div></div>
+  </section>
+  <section class="stab" data-tab="team" ${stab === "team" ? "" : "hidden"}>
+  <div class="panel"><h2 style="margin-top:0">Team members</h2><p class="help">Account managers and people responsible for steps. Each one gets a daily 9 AM email listing their clients to update, plus the "stuck" reminders for our steps. Clients with no account manager go to your email.</p>${rowsEditor("ed_team", TEAM_COLS, S.team)}
+  <div class="row" style="margin-top:20px"><button class="primary" onclick="saveSettingsForm()">Save settings</button></div></div>
+  </section>
+  <section class="stab" data-tab="attendance" ${stab === "attendance" ? "" : "hidden"}>
+  <div class="panel"><h2 style="margin-top:0">Zoom attendance: how meetings are sorted</h2><p class="help">Every past meeting on your Zoom account is checked every 3 hours (Zoom keys in the Apps Script). A meeting counts as a session when it has the fixed meeting ID, or its topic contains the word, or it starts on one of the days within 90 minutes of the start time with at least "Min clients" clients in it. A meeting with exactly one client counts as that client's 1:1 review call and is logged as held. Meetings that match nothing (sales calls) are ignored.</p>${rowsEditor("ed_sessions", SESSION_COLS, S.sessionTypes || [])}
+  <div class="row" style="margin-top:20px"><button class="primary" onclick="saveSettingsForm()">Save settings</button></div></div>
+  </section>
+  <section class="stab" data-tab="emails" ${stab === "emails" ? "" : "hidden"}>
+  <div class="panel"><h2 style="margin-top:0">Reminder emails</h2>
     <p class="help">Placeholders: {{client}} {{plan}} {{stage}} {{days}} {{dueDate}} {{endDate}} {{remaining}} {{daysLeft}} {{amount}} {{manager}} {{assignee}} {{agency}}</p>
     <select style="width:auto" onchange="UI.filters.tpl=this.value;rerender()">${Object.keys(REM_LABEL).map((k) => `<option value="${k}" ${k === tk ? "selected" : ""}>${REM_LABEL[k]}</option>`).join("")}</select>
     <label class="q">Subject</label><input type="text" id="t_subject" value="${h(t.subject)}"><label class="q">Body</label><textarea id="t_body" rows="9">${h(t.body)}</textarea>
     <div class="row" style="margin-top:12px"><button class="primary" onclick="saveTemplate('${tk}')">Save this email</button><button onclick="resetTemplate('${tk}')">Reset to default</button></div></div>
-
-  <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">Data</h2><div class="row">
+  </section>
+  <section class="stab" data-tab="data" ${stab === "data" ? "" : "hidden"}>
+  <div class="panel"><h2 style="margin-top:0">Data</h2><div class="row">
     <button onclick="exportJson()">Download a backup (JSON)</button><button onclick="importJson()">Restore from backup</button>
-    ${isSheet() && localStorage.getItem("dt_db") ? `<button onclick="pushLocalToSheet()">Copy this browser's data to the Sheet</button>` : ""}
-    <button onclick="loadDemo()">Load sample data</button>${!isSheet() ? `<button class="danger" onclick="if(confirm('Delete all data in this browser?')){localStorage.removeItem('dt_db');DB=emptyDb();normalise();render()}">Clear this browser's data</button>` : ""}</div></div>`;
+    ${isSheet() && hasLocalDb() ? `<button onclick="pushLocalToSheet()">Copy this browser's data to the Sheet</button>` : ""}
+    <button onclick="loadDemo()">Load sample data</button>${!isSheet() ? `<button class="danger" onclick="if(confirm('Delete all data in this browser?')){delLocal('dt_db');DB=emptyDb();normalise();render()}">Clear this browser's data</button>` : ""}</div></div>
+  </section>`;
 }
 function pageLogin() {
   return `<div class="panel" style="max-width:420px;margin:60px auto"><h1 style="margin-top:0">Team login</h1><p class="muted">Enter the team password to open the HT Syndicate Delivery Tracker. You only need to do this once on this browser.</p>
@@ -1327,7 +1420,7 @@ async function changeTeamPassword() {
   try { await api({ action: "setPasscode", passcode: a }); } catch (e) { return toast(/unknown action/i.test(e.message) ? "The Sheet is running the old script. Paste the new Code.gs and deploy a new version first." : e.message, true); }
   CONN.key = a; localStorage.setItem("dt_conn", JSON.stringify(CONN)); toast("Team password changed"); rerender();
 }
-function logout() { if (!confirm("Log out of the tracker on this browser?")) return; CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); localStorage.removeItem("dt_cache"); DB = emptyDb(); normalise(); render(); }
+function logout() { if (!confirm("Log out of the tracker on this browser?")) return; CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); delLocal("dt_cache"); DB = emptyDb(); normalise(); render(); }
 async function connectSheet() {
   const url = document.getElementById("c_url").value.trim(), key = document.getElementById("c_key").value.trim();
   if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) return toast("That doesn't look like an Apps Script web app URL", true);
@@ -1338,11 +1431,11 @@ async function connectSheet() {
 }
 function disconnectSheet() { if (!confirm("Disconnect? The page will go back to data saved in this browser.")) return; CONN = {}; localStorage.removeItem("dt_conn"); loadAll().then(render); }
 async function pushLocalToSheet() {
-  const local = JSON.parse(localStorage.getItem("dt_db") || "{}");
+  const local = (await readLocal("dt_db")) || {};
   if (!confirm("Copy everything saved in this browser into the Google Sheet? Records with the same id are overwritten.")) return;
   toast("Copying…");
   for (const t of TABLE_NAMES) if ((local[t] || []).length) { DB[t] = DB[t].filter((r) => !local[t].some((x) => x.id === r.id)); await saveRecs(t, local[t]); }
-  localStorage.removeItem("dt_db"); await loadAll(); render(); toast("Copied to the Sheet");
+  await synced(); await delLocal("dt_db"); await loadAll(); render(); toast("Copied to the Sheet");
 }
 async function saveSettingsForm() {
   ["agencyName", "ownerEmail", "trackerUrl"].forEach((k) => (S[k] = document.getElementById("s_" + k).value.trim()));
@@ -1380,7 +1473,7 @@ async function pullForm(quiet) {
     if (out.milestones.length) await saveRecs("milestones", out.milestones);
     out.ids.forEach((id) => (done[id] = 1)); localStorage.setItem("dt_form_done", JSON.stringify(done));
     localStorage.setItem("dt_form_checked", new Date().toISOString());
-    if (out.ids.length) { toast(`Onboarding form: ${out.ids.length} new response${out.ids.length > 1 ? "s" : ""} added to the tracker`); rerender(); }
+    if (out.ids.length) { toast(`Onboarding form: ${out.ids.length} new response${out.ids.length > 1 ? "s" : ""} added to the tracker`); softRerender(); }
     else if (!quiet) toast("Onboarding form checked: nothing new");
   } catch (e) { if (!quiet) toast("Onboarding form: " + e.message, true); }
   finally { pullForm.busy = false; }
@@ -1396,7 +1489,7 @@ async function syncFormServer() { toast("Checking the onboarding form…"); try 
 const FOUNDATION_URL = "__FOUNDATION_URL__";
 function pageFoundation() {
   return `<div class="head" style="margin-bottom:10px"><div><h1>Build foundation</h1><p class="sub">The Foundation Builder: niche, offer, avatar, ad scripts, landing page and VSLs for each client. <a href="${FOUNDATION_URL}" target="_blank">Open in its own tab</a></p></div></div>
-  <iframe src="${FOUNDATION_URL}" title="Foundation Builder" style="width:100%;height:calc(100vh - 170px);min-height:640px;border:1px solid var(--line);border-radius:12px;background:#fff"></iframe>`;
+  <iframe src="${FOUNDATION_URL}" title="Foundation Builder" style="width:100%;height:calc(100vh - 130px);min-height:640px;border:1px solid var(--line);border-radius:12px;background:#fff"></iframe>`;
 }
 
 // ====================== sample data ======================
@@ -1477,4 +1570,13 @@ async function loadDemo() {
 
 // ====================== start ======================
 async function addWhatsappCharges() { const wa = whatsappCharges(DB, S, TODAY); if (wa.length) { await saveRecs("payments", wa); rerender(); } }
-(async function start() { await loadAll(); render(); if (!needsLogin()) addWhatsappCharges(); metaAutoPull(); setInterval(metaAutoPull, 15 * 60e3); pullForm(true); setInterval(() => pullForm(true), 5 * 60e3); })();
+(async function start() {
+  // Open instantly from the copy in this browser, then refresh from the Google Sheet in the background.
+  const cached = isSheet() && CONN.key ? await readLocal("dt_cache") : null;
+  if (cached && cached.clients) {
+    DB = Object.assign(emptyDb(), cached); normalise(); render();
+    const el = document.getElementById("conn"); if (el) { el.textContent = "● Updating…"; el.className = "saving"; }
+    await loadAll(); if (needsLogin()) render(); else softRerender(); syncBadge();
+  } else { await loadAll(); render(); }
+  if (!needsLogin()) addWhatsappCharges(); metaAutoPull(); setInterval(metaAutoPull, 15 * 60e3); pullForm(true); setInterval(() => pullForm(true), 5 * 60e3);
+})();

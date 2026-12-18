@@ -142,3 +142,11 @@ input[type=file]::file-selector-button:hover { border-color: var(--gold); backgr
   body.has-dock main { padding-bottom: 58vh; }
 }
 @media print { .dock { display: none; } }
+
+/* inside the Delivery Tracker (iframe): a light sub-menu instead of a second navy header */
+.embedded .topbar { position: static; background: #fff; box-shadow: none; border-bottom: 1px solid var(--line); padding: 8px 18px; gap: 16px; }
+.embedded .topbar .brand { display: none; }
+.embedded .topbar nav a { color: var(--muted); }
+.embedded .topbar nav a:hover { background: var(--soft); color: var(--heading); }
+.embedded #model { background: var(--gold-soft); color: var(--gold-dark); border-color: var(--gold-line); }
+.embedded main { padding-top: 22px; }
