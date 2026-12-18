@@ -235,31 +235,73 @@ details.fold > .tbl-wrap { margin-top: 12px; }
 #conn.saving { background: rgba(201, 164, 92, .25); color: #fff; border-color: var(--gold); }
 #conn.saving::first-letter { color: var(--gold); }
 
+/* ===== side menu: icons + shrink to an icon strip ===== */
+.sidebar, body { transition: width .18s ease, padding-left .18s ease; }
+.side-top { display: flex; align-items: center; gap: 6px; padding-bottom: 14px; }
+.sidebar .brand { padding: 4px 8px; flex: 1; min-width: 0; }
+.sidebar nav a { display: flex; align-items: center; gap: 11px; position: relative; white-space: nowrap; }
+.sidebar nav a svg { width: 19px; height: 19px; flex: 0 0 19px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; opacity: .85; }
+.sidebar nav a.on svg { opacity: 1; color: var(--gold); }
+.sidetoggle { flex: 0 0 auto; padding: 6px; border-radius: 8px; background: transparent; border: 1px solid transparent; color: #a9adc8; line-height: 0; }
+.sidetoggle:hover { background: var(--navy-2); border-color: rgba(255,255,255,.12); color: #fff; }
+.sidetoggle svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+body.side-min { padding-left: 72px; }
+body.side-min .sidebar { width: 72px; padding: 18px 10px; overflow: visible; }
+body.side-min .side-top { flex-direction: column; gap: 10px; }
+body.side-min .sidebar .brand { padding: 0; justify-content: center; }
+body.side-min .sidebar .brand span, body.side-min .sidebar nav a span, body.side-min .sidebar .navh { display: none; }
+body.side-min .sidebar nav a { justify-content: center; padding: 10px 0; }
+body.side-min .sidebar .navh + a, body.side-min .sidebar nav a + .navh { margin-top: 0; }
+body.side-min .sidebar nav .navh { display: block; height: 1px; padding: 0; margin: 8px 10px; background: rgba(255,255,255,.1); font-size: 0; }
+body.side-min .sidetoggle .chev { transform: translateX(-1.5px) scaleX(-1); transform-origin: 13px 12px; }
+body.side-min #conn { margin: 12px 0 0; padding: 6px 0; font-size: 0; }
+body.side-min #conn::first-letter { font-size: 13px; }
+/* name of each icon on hover when the menu is shrunk */
+body.side-min .sidebar nav a:hover::after { content: attr(data-label); position: absolute; left: calc(100% + 12px); top: 50%; transform: translateY(-50%); background: var(--navy); color: #fff; font-size: 13px; font-weight: 500; padding: 6px 11px; border-radius: 8px; box-shadow: 0 6px 18px rgba(0,0,0,.25), inset 0 -2px 0 var(--gold); z-index: 40; pointer-events: none; }
+@media (max-width: 960px) {
+  .sidetoggle { display: none; }
+  body.side-min { padding-left: 0; }
+  body.side-min .sidebar { width: auto; padding: 10px 14px; }
+  body.side-min .side-top { flex-direction: row; }
+  body.side-min .sidebar .brand span, body.side-min .sidebar nav a span { display: flex; }
+  body.side-min .sidebar nav a span { display: inline; }
+  body.side-min .sidebar nav a { justify-content: flex-start; padding: 8px 12px; }
+  body.side-min .sidebar nav .navh { display: block; height: auto; background: none; font-size: 10.5px; margin: 0; padding: 16px 12px 4px; }
+  .side-top { padding-bottom: 0; }
+}
+.sidebar { width: 240px; } body { padding-left: 240px; }
+.sidebar .brand { font-size: 14.5px; gap: 9px; white-space: nowrap; }
+body.side-min #conn { width: 34px; height: 34px; margin: 12px auto 0; border-radius: 50%; display: grid; place-items: center; }
+@media (max-width: 960px) { body { padding-left: 0; } .sidebar { width: auto; } }
+body.side-min #conn::after { content: "●"; font-size: 14px; }
+
 </style>
 </head>
 <body>
+<script>try { if (localStorage.getItem("dt_side") === "min") document.body.classList.add("side-min"); } catch (e) {}</script>
 <aside class="sidebar">
   <div class="side-top">
     <a href="#/" class="brand"><img src="data:image/jpeg;base64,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" alt="HT Syndicate"><span><small>HT SYNDICATE</small>Delivery Tracker</span></a>
+    <button class="sidetoggle" onclick="toggleSide()" title="Shrink or expand the menu" aria-label="Shrink or expand the menu"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="M9 4v16"/><path class="chev" d="m15.5 9.5-2.5 2.5 2.5 2.5"/></svg></button>
     <button class="menubtn" onclick="document.body.classList.toggle('navopen')" aria-label="Menu">☰ Menu</button>
   </div>
   <nav id="nav">
-    <a href="#/">Dashboard</a>
+    <a href="#/" data-label="Dashboard"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Dashboard</span></a>
     <div class="navh">Clients</div>
-    <a href="#/clients">All clients</a>
-    <a href="#/milestones">Milestones</a>
-    <a href="#/foundation">Build foundation</a>
+    <a href="#/clients" data-label="All clients"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.4 3.3-5.5 6.5-5.5s5.9 2.1 6.5 5.5"/><circle cx="17.5" cy="9" r="2.6"/><path d="M17 14.6c2.4.2 4.1 1.9 4.5 4.6"/></svg><span>All clients</span></a>
+    <a href="#/milestones" data-label="Milestones"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/></svg><span>Milestones</span></a>
+    <a href="#/foundation" data-label="Build foundation"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 8 12 13l9.5-5L12 3Z"/><path d="m2.5 12.5 9.5 5 9.5-5"/><path d="m2.5 17 9.5 5 9.5-5"/></svg><span>Build foundation</span></a>
     <div class="navh">Performance</div>
-    <a href="#/meta">Meta ads</a>
-    <a href="#/results">Client results</a>
+    <a href="#/meta" data-label="Meta ads"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg><span>Meta ads</span></a>
+    <a href="#/results" data-label="Client results"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21h18"/><rect x="5" y="11" width="3.2" height="7" rx="1"/><rect x="10.4" y="6" width="3.2" height="12" rx="1"/><rect x="15.8" y="13" width="3.2" height="5" rx="1"/></svg><span>Client results</span></a>
     <div class="navh">Calls</div>
-    <a href="#/calls">Review calls</a>
-    <a href="#/attendance">Attendance</a>
+    <a href="#/calls" data-label="Review calls"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="m15.5 10.5 6-3.5v10l-6-3.5"/></svg><span>Review calls</span></a>
+    <a href="#/attendance" data-label="Attendance"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="16.5" rx="2.5"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/><path d="m8.5 15 2.5 2.5 4.5-4.5"/></svg><span>Attendance</span></a>
     <div class="navh">Money</div>
-    <a href="#/payments">Payments</a>
-    <a href="#/reminders">Reminders</a>
+    <a href="#/payments" data-label="Payments"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19"/><path d="M6.5 15h4"/></svg><span>Payments</span></a>
+    <a href="#/reminders" data-label="Reminders"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9a6 6 0 1 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9Z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/></svg><span>Reminders</span></a>
     <div class="navsep"></div>
-    <a href="#/settings">Settings</a>
+    <a href="#/settings" data-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg><span>Settings</span></a>
   </nav>
   <span id="conn" title="Where the data is saved"></span>
 </aside>
@@ -1013,6 +1055,8 @@ const ROUTES = {
 function route() { const p = location.hash.replace(/^#\/?/, "").split("/"); return { name: p[0] || "", arg: decodeURIComponent(p[1] || "") }; }
 // The menu (and the phone "Menu" button) is hidden on the login and "open the team link" screens.
 function navVisible(on) { ["nav"].map((id) => document.getElementById(id)).concat([...document.querySelectorAll(".menubtn")]).forEach((el) => el && (el.style.visibility = on ? "" : "hidden")); }
+// Shrink the side menu to icons only (remembered on this browser).
+function toggleSide() { const min = document.body.classList.toggle("side-min"); try { localStorage.setItem("dt_side", min ? "min" : ""); } catch (e) {} }
 function render() {
   document.body.classList.remove("navopen"); // phone menu closes after picking a page
   TODAY = todayStr();

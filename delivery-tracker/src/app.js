@@ -174,6 +174,8 @@ const ROUTES = {
 function route() { const p = location.hash.replace(/^#\/?/, "").split("/"); return { name: p[0] || "", arg: decodeURIComponent(p[1] || "") }; }
 // The menu (and the phone "Menu" button) is hidden on the login and "open the team link" screens.
 function navVisible(on) { ["nav"].map((id) => document.getElementById(id)).concat([...document.querySelectorAll(".menubtn")]).forEach((el) => el && (el.style.visibility = on ? "" : "hidden")); }
+// Shrink the side menu to icons only (remembered on this browser).
+function toggleSide() { const min = document.body.classList.toggle("side-min"); try { localStorage.setItem("dt_side", min ? "min" : ""); } catch (e) {} }
 function render() {
   document.body.classList.remove("navopen"); // phone menu closes after picking a page
   TODAY = todayStr();
