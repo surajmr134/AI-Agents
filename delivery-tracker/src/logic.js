@@ -29,6 +29,7 @@ var DEFAULT_SETTINGS = {
   whatsappSetupFee: 1000,
   whatsappMonthlyFee: 2000,
   cashfreeMinAmount: 5000,
+  cashfreeClientMinAmount: 1000,
   metaApiVersion: "v26.0",
   // Link put in the daily email to account managers.
   trackerUrl: "https://surajmr134.github.io/AI-Agents/",
@@ -338,19 +339,13 @@ function cashfreeApply(db, txns, S) {
   var touched = {}, out = [], matched = 0, unmatched = 0;
   var label = function (t) { return "Cashfree " + (t.mode ? t.mode + " " : "") + "₹" + num(t.amount) + " on " + t.date + " (payment " + t.id + (t.orderId ? ", order " + t.orderId : "") + ")"; };
   var min = S && S.cashfreeMinAmount !== undefined && S.cashfreeMinAmount !== "" ? num(S.cashfreeMinAmount) : 5000;
-  (txns || []).forEach(function (t) {
-    if (!t.clientId && num(t.amount) < min) return; // small Cashfree payments (workshop / lead purchases, tests) aren't client fees
-    var tag = "payment " + t.id;
-    if (pays.some(function (p) { var n = String(p.notes || ""), i = n.indexOf(tag); return p.id === "p_cf_" + t.id || (i >= 0 && /[,)]/.test(n.charAt(i + tag.length))); })) return; // already applied
-    var cid = t.clientId || byEmail[String(t.email || "").trim().toLowerCase()] || byPhone[phone10(t.phone)] || byName(t.name, "");
-    if (!cid) {
-      unmatched++;
-      var row = { id: "p_cf_" + t.id, clientId: "", kind: "other", description: "Cashfree payment from " + (t.name || "?") + " · " + [t.email, t.phone].filter(Boolean).join(" · "), amount: num(t.amount), dueDate: t.date, paidAmount: num(t.amount), paidDate: t.date, method: "Cashfree", notes: label(t) + ". Not matched to a client: pick the client here." };
-      pays.push(row); touched[row.id] = row; return;
-    }
-    matched++;
+  // A known client's payment counts from this amount (a token / booking amount), so ₹47 / ₹97 workshop or call purchases by clients stay out.
+  var clientMin = S && S.cashfreeClientMinAmount !== undefined && S.cashfreeClientMinAmount !== "" ? num(S.cashfreeClientMinAmount) : 1000;
+  var nameOf = function (cid) { var c = (db.clients || []).filter(function (x) { return x.id === cid; })[0]; return c ? c.name : ""; };
+  // Puts a payment on the client's unpaid charges, oldest due date first (no due date counts as last). Returns what is left over.
+  var applyTo = function (cid, t) {
     var left = num(t.amount);
-    pays.filter(function (p) { return p.clientId === cid && paymentOutstanding(p) > 0; })
+    pays.filter(function (p) { return p.clientId === cid && paymentOutstanding(p) > 0 && p.kind !== "ignored"; })
       .sort(function (a, b) { return String(normDate(a.dueDate) || "9999") < String(normDate(b.dueDate) || "9999") ? -1 : 1; })
       .forEach(function (p) {
         if (left <= 0) return;
@@ -359,10 +354,40 @@ function cashfreeApply(db, txns, S) {
         p.notes = (p.notes ? p.notes + "; " : "") + label(t) + (use < num(t.amount) ? ", ₹" + use + " applied here" : "");
         touched[p.id] = p;
       });
+    return left;
+  };
+  (txns || []).forEach(function (t) {
+    var tag = "payment " + t.id;
+    if (pays.some(function (p) { var n = String(p.notes || ""), i = n.indexOf(tag); return p.id === "p_cf_" + t.id || (i >= 0 && /[,)]/.test(n.charAt(i + tag.length))); })) return; // already applied
+    var cid = t.clientId || byEmail[String(t.email || "").trim().toLowerCase()] || byPhone[phone10(t.phone)] || byName(t.name, "");
+    if (!cid && num(t.amount) < min) return; // small Cashfree payments (workshop / lead purchases, tests) aren't client fees
+    if (cid && !t.clientId && num(t.amount) < clientMin) return; // a client's ₹47 / ₹97 purchase isn't a fee payment
+    if (!cid) {
+      unmatched++;
+      var row = { id: "p_cf_" + t.id, clientId: "", kind: "other", description: "Cashfree payment from " + (t.name || "?") + " · " + [t.email, t.phone].filter(Boolean).join(" · "), amount: num(t.amount), dueDate: t.date, paidAmount: num(t.amount), paidDate: t.date, method: "Cashfree", notes: label(t) + ". Not matched to a client: pick the client here." };
+      pays.push(row); touched[row.id] = row; return;
+    }
+    matched++;
+    var left = applyTo(cid, t);
     if (left > 0) {
       var extra = { id: "p_cf_" + t.id, clientId: cid, kind: "other", description: "Cashfree payment", amount: left, dueDate: t.date, paidAmount: left, paidDate: t.date, method: "Cashfree", notes: label(t) + (left < num(t.amount) ? ", ₹" + left + " not owed on any charge" : ", nothing was owed when it came in") };
       pays.push(extra); touched[extra.id] = extra;
     }
+  });
+  // Payments that came in before the client existed (paid first, filled the onboarding form later): once the form adds
+  // the client, match the waiting row by the email or phone Cashfree gave and put it on their fee.
+  pays.filter(function (p) { return /^p_cf_/.test(String(p.id)) && !p.clientId && p.kind === "other" && !touched[p.id]; }).forEach(function (p) {
+    var bits = String(p.description || "").split(" · ").slice(1), email = "", ph = "";
+    bits.forEach(function (b) { if (b.indexOf("@") > 0) email = b.trim().toLowerCase(); else if (phone10(b)) ph = phone10(b); });
+    var cid = (email && byEmail[email]) || (ph && byPhone[ph]);
+    if (!cid) return;
+    var t = { id: String(p.id).slice(5), amount: num(p.amount), date: normDate(p.paidDate) || normDate(p.dueDate), mode: "" };
+    var left = applyTo(cid, t);
+    if (left >= num(p.amount)) return; // nothing owed yet: leave it waiting
+    matched++;
+    p.notes = "Counted in " + nameOf(cid) + "'s fee line (matched after the client was added); " + (p.notes || "");
+    if (left > 0) { p.clientId = cid; p.amount = left; p.paidAmount = left; p.description = "Cashfree payment"; } else p.kind = "ignored";
+    touched[p.id] = p;
   });
   for (var k in touched) out.push(touched[k]);
   return { payments: out, matched: matched, unmatched: unmatched };
@@ -392,6 +417,7 @@ function withSlots(p, slots) {
 function paymentState(p, today) {
   var out = paymentOutstanding(p);
   if (out <= 0) return "Paid";
+  if (!p.dueDate) return num(p.paidAmount) > 0 ? "Part paid, set due date" : "Not paid yet, set due date";
   if (num(p.paidAmount) > 0) return p.dueDate && normDate(p.dueDate) < today ? "Part paid, overdue" : "Part paid";
   if (p.dueDate && normDate(p.dueDate) < today) return "Overdue";
   return "Due";
@@ -453,7 +479,7 @@ function formIntake(db, responses, S, skip, makeId) {
     if (isNew) {
       c = { id: makeId("c", r.id), name: name || email, business: formAnswer(r, /brand|business name/i), email: email, phone: formAnswer(r, /whatsapp|phone|mobile/i), aliases: "", plan: defPlan.name, manager: "", startDate: date, firstLeadDate: "", endDate: "", contractValue: num(defPlan.price) || "", adAccountId: "", status: "active", notes: "Added automatically from the onboarding form.", createdAt: date, formResponseId: r.id };
       out.clients.push(c); byEmail[email] = c; byName[normName(c.name)] = c;
-      if (num(defPlan.price) > 0) out.payments.push({ id: makeId("p", r.id), clientId: c.id, kind: "new", description: defPlan.name + " fee", amount: num(defPlan.price), dueDate: date, paidAmount: "", paidDate: "", method: "", notes: "Added automatically from the onboarding form", slots: "" });
+      if (num(defPlan.price) > 0) out.payments.push({ id: makeId("p", r.id), clientId: c.id, kind: "new", description: defPlan.name + " fee", amount: num(defPlan.price), dueDate: "", paidAmount: "", paidDate: "", method: "", notes: "Added automatically from the onboarding form (" + date + "); set the due date for the remaining amount", slots: "" });
     } else if (!c.formResponseId) {
       var u = {}; for (var k in c) u[k] = c[k];
       u.formResponseId = r.id; if (!u.email) u.email = email; if (!u.phone) u.phone = formAnswer(r, /whatsapp|phone|mobile/i);
@@ -588,4 +614,4 @@ function computeReminders(db, today, S) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots };
+if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState };
