@@ -405,7 +405,7 @@ function pageDashboard() {
   const g = UI.gran, sel = selectedPeriod(), prevK = shiftPeriod(sel, g, -1);
   // our money
   const booked = (k) => sum(clientPays().filter((p) => inPeriod(p.dueDate, k, g)), "amount");
-  const cash = (k) => sum(clientPays().filter((p) => inPeriod(p.paidDate, k, g)), "paidAmount");
+  const cash = (k) => receivedIn(k, g);
   const outstanding = sum(clientPays(), (p) => paymentOutstanding(p));
   // plans + stages
   const plans = (S.plans || []).map((p) => ({ name: p.name, n: live.filter((c) => c.plan === p.name).length, v: sum(live.filter((c) => c.plan === p.name), "contractValue") }));
@@ -440,8 +440,8 @@ function pageDashboard() {
   ${periodControls()}
   <h3 style="margin:8px 0">Our revenue (HT Syndicate)</h3>
   <div class="tiles">
-    ${tile("Revenue billed", fmtMoney(booked(sel), true), change(booked(sel), booked(prevK)) + " vs prev")}
-    ${tile("Cash collected", fmtMoney(cash(sel), true), change(cash(sel), cash(prevK)) + " vs prev")}
+    ${tile("Fees due", fmtMoney(booked(sel), true), change(booked(sel), booked(prevK)) + " vs prev")}
+    ${tile("Received", fmtMoney(cash(sel), true), change(cash(sel), cash(prevK)) + " vs prev")}
     ${tile("Outstanding (all time)", fmtMoney(outstanding, true), `${overdue.length} overdue`, "", "location.hash='#/payments'")}
     ${tile("Live contract value", fmtMoney(sum(live, "contractValue"), true), `${live.length} live clients`)}
   </div>
@@ -782,33 +782,56 @@ function editBudget(cid, id) {
     async (v) => { await save("budgets", Object.assign({}, x || { id: uid("b") }, v)); toast("Saved"); }, x ? { danger: "Delete", onDelete: () => remove("budgets", x.id) } : {});
 }
 
+const FEE_KINDS = ["new", "renewal", "upgrade", "instalment"];
+// Program of a charge: the client's plan for fee rows, otherwise what the charge is for.
+function paymentProgram(p) {
+  const c = clientById(p.clientId) || {};
+  return FEE_KINDS.includes(p.kind) && c.plan ? c.plan : p.description || p.kind || "";
+}
+function fmtSlots(p) {
+  const s = paymentSlots(p);
+  return s.length > 1 || (s.length === 1 && s[0].date) ? s.map((x, i) => `${s.length > 1 ? "Slot " + (i + 1) + ": " : ""}${fmtMoney(x.amount)}${x.date ? " · " + fmtDate(x.date) : ""}`).join("<br>") : "";
+}
 function paymentRows(pays, showClient) {
-  return `<div class="tbl-wrap"><table class="t"><thead><tr>${showClient ? "<th>Client</th>" : ""}<th>For</th><th>Due</th><th class="n">Amount</th><th class="n">Paid</th><th>Paid on</th><th>Status</th><th></th></tr></thead><tbody>${pays.length ? pays.map((p) => {
-    const s = paymentState(p, TODAY);
-    return `<tr>${showClient ? `<td><a href="#/client/${h(p.clientId)}" onclick="UI.clientTab='payments'"><b>${h(clientName(p.clientId))}</b></a></td>` : ""}<td>${h(p.description || "")}<div class="small muted">${h(p.kind || "")}${p.method ? " · " + h(p.method) : ""}</div></td><td>${fmtDate(p.dueDate)}</td><td class="n">${fmtMoney(num(p.amount))}</td><td class="n">${fmtMoney(num(p.paidAmount))}</td><td>${fmtDate(p.paidDate)}</td>
-    <td><span class="badge ${s === "Paid" ? "green" : /Overdue|overdue/.test(s) ? "red" : "amber"}">${s}</span></td><td style="white-space:nowrap">${s !== "Paid" ? `<button class="sm" onclick="markPaid('${h(p.id)}')">Mark paid</button> ` : ""}<button class="sm" onclick="editPayment('${h(p.clientId)}','${h(p.id)}')">Edit</button></td></tr>`;
+  return `<div class="tbl-wrap"><table class="t"><thead><tr>${showClient ? "<th>Client</th>" : ""}<th>Program</th><th class="n">Ticket size</th><th class="n">Paid</th><th class="n">Remaining amount</th><th>Due on</th><th>Status</th><th></th></tr></thead><tbody>${pays.length ? pays.map((p) => {
+    const s = paymentState(p, TODAY), left = paymentOutstanding(p), prog = paymentProgram(p);
+    return `<tr>${showClient ? `<td><a href="#/client/${h(p.clientId)}" onclick="UI.clientTab='payments'"><b>${h(clientName(p.clientId))}</b></a></td>` : ""}<td>${h(prog)}${p.description && !String(p.description).startsWith(prog) ? `<div class="small muted">${h(p.description)}</div>` : ""}</td><td class="n">${fmtMoney(num(p.amount))}</td><td class="n">${fmtMoney(num(p.paidAmount))}${fmtSlots(p) ? `<div class="small muted">${fmtSlots(p)}</div>` : ""}</td><td class="n">${left > 0 ? `<b>${fmtMoney(left)}</b>` : fmtMoney(0)}</td><td>${left > 0 ? fmtDate(p.dueDate) : '<span class="muted">–</span>'}</td>
+    <td><span class="badge ${s === "Paid" ? "green" : /Overdue|overdue/.test(s) ? "red" : "amber"}">${s}</span></td><td style="white-space:nowrap">${s !== "Paid" ? `<button class="sm" onclick="markPaid('${h(p.id)}')">Add payment</button> ` : ""}<button class="sm" onclick="editPayment('${h(p.clientId)}','${h(p.id)}')">Edit</button></td></tr>`;
   }).join("") : `<tr><td colspan="${showClient ? 8 : 7}" class="empty">No payments yet.</td></tr>`}</tbody></table></div>`;
 }
 function clientPayments(c) {
   const pays = byClient(DB, "payments", c.id).sort((a, b) => (normDate(a.dueDate) < normDate(b.dueDate) ? 1 : -1));
-  return `<div class="tiles">${tile("Contract value", fmtMoney(num(c.contractValue)))}${tile("Billed", fmtMoney(sum(pays, "amount")))}${tile("Cash collected", fmtMoney(sum(pays, "paidAmount")))}${tile("Outstanding", fmtMoney(sum(pays, (p) => paymentOutstanding(p))), "", sum(pays, (p) => paymentOutstanding(p)) ? "warnt" : "")}</div>
+  return `<div class="tiles">${tile("Contract value", fmtMoney(num(c.contractValue)))}${tile("Total fee", fmtMoney(sum(pays, "amount")))}${tile("Received", fmtMoney(sum(pays, "paidAmount")))}${tile("Still due", fmtMoney(sum(pays, (p) => paymentOutstanding(p))), "", sum(pays, (p) => paymentOutstanding(p)) ? "warnt" : "")}</div>
   <div class="section"><h2>Payments to ${h(S.agencyName)}</h2><button class="primary sm" onclick="editPayment('${h(c.id)}')">+ Add payment</button></div>${paymentRows(pays, false)}`;
 }
+const SLOT_ROWS = 4;
 function editPayment(cid, id) {
   const x = id ? DB.payments.find((r) => r.id === id) : null;
+  const slots = x ? paymentSlots(x) : [];
+  const n = Math.max(SLOT_ROWS, slots.length + 1);
+  const vals = Object.assign({}, x || { clientId: cid, kind: "new", dueDate: TODAY });
+  slots.forEach((sl, i) => { vals["slot" + i + "a"] = sl.amount; vals["slot" + i + "d"] = sl.date; });
+  const slotFields = [];
+  for (let i = 0; i < n; i++) slotFields.push({ k: "slot" + i + "a", label: "Slot " + (i + 1) + " amount (" + cur() + ")", type: "number" }, { k: "slot" + i + "d", label: "Slot " + (i + 1) + " paid on", type: "date" });
   openForm(x ? "Edit payment" : "Add payment", [
     { k: "clientId", label: "Client", type: "select", options: clientOptions(), req: 1 },
-    { k: "kind", label: "Type", type: "select", options: [["new", "New client"], ["instalment", "Instalment"], ["renewal", "Renewal"], ["upgrade", "Upgrade"], ["whatsapp", "WhatsApp automation"], ["other", "Other"]] },
+    { k: "kind", label: "Type", type: "select", options: [["new", "Program fee"], ["instalment", "Instalment"], ["renewal", "Renewal"], ["upgrade", "Upgrade"], ["whatsapp", "WhatsApp automation"], ["other", "Other"]] },
     { k: "description", label: "Description", full: 1 },
-    { k: "amount", label: "Amount billed (" + cur() + ")", type: "number", req: 1 }, { k: "dueDate", label: "Due date", type: "date", req: 1 },
-    { k: "paidAmount", label: "Amount received (" + cur() + ")", type: "number" }, { k: "paidDate", label: "Received on", type: "date" },
-    { k: "method", label: "Method", ph: "UPI, bank transfer, Razorpay…" }, { k: "notes", label: "Notes" },
-  ], x || { clientId: cid, kind: "instalment", dueDate: TODAY }, async (v) => { await save("payments", Object.assign({}, x || { id: uid("p") }, v)); toast("Saved"); }, x ? { danger: "Delete payment", onDelete: () => remove("payments", x.id) } : {});
+    { k: "amount", label: "Ticket size (" + cur() + ")", type: "number", req: 1, help: "The full amount for this program or charge." }, { k: "dueDate", label: "Due on", type: "date", help: "When the remaining amount is due." },
+    { k: "_slots", type: "heading", label: "Payments received", help: "One slot per part payment. Paid = the total of the slots." },
+    ...slotFields,
+    { k: "method", label: "Method", ph: "UPI, Cashfree, bank transfer…" }, { k: "notes", label: "Notes" },
+  ], vals, async (v) => {
+    const old = x ? paymentSlots(x) : [], sl = [];
+    for (let i = 0; i < n; i++) { if (num(v["slot" + i + "a"]) > 0) sl.push({ amount: num(v["slot" + i + "a"]), date: v["slot" + i + "d"], method: (old[i] && num(old[i].amount) === num(v["slot" + i + "a"]) && old[i].method) || v.method || "" }); delete v["slot" + i + "a"]; delete v["slot" + i + "d"]; }
+    const rec = withSlots(Object.assign({}, x || { id: uid("p") }, v), sl);
+    await save("payments", rec); toast("Saved");
+  }, x ? { danger: "Delete payment", onDelete: () => remove("payments", x.id) } : {});
 }
 function markPaid(id) {
   const p = DB.payments.find((r) => r.id === id);
-  openForm("Record payment received", [{ k: "paidAmount", label: "Total received so far (" + cur() + ")", type: "number", req: 1 }, { k: "paidDate", label: "Received on", type: "date", req: 1 }, { k: "method", label: "Method" }], { paidAmount: num(p.amount), paidDate: TODAY, method: p.method },
-    async (v) => { await save("payments", Object.assign({}, p, v)); toast("Payment recorded"); });
+  openForm("Add a payment received", [{ k: "amount", label: "Amount received now (" + cur() + ")", type: "number", req: 1, help: "Added as a new slot. Already paid: " + fmtMoney(num(p.paidAmount)) + " of " + fmtMoney(num(p.amount)) + "." }, { k: "date", label: "Received on", type: "date", req: 1 }, { k: "method", label: "Method" }], { amount: paymentOutstanding(p), date: TODAY, method: "" },
+    async (v) => { const rec = withSlots(p, paymentSlots(p).concat([{ amount: num(v.amount), date: v.date, method: v.method }])); if (v.method) rec.method = v.method; await save("payments", rec); toast("Payment recorded"); });
 }
 
 function clientReminders(c) {
@@ -1226,27 +1249,28 @@ async function assignCashfree(pid, cid) {
   if (Object.keys(upd).length) await save("clients", Object.assign({}, c, upd));
   toast(`${fmtMoney(t.amount)} marked as paid by ${c.name}`); rerender();
 }
+// Money received in a period: each part payment (slot) counts on its own date.
+function receivedIn(k, g) { let t = 0; clientPays().forEach((p) => paymentSlots(p).forEach((x) => { if (inPeriod(x.date, k, g)) t += num(x.amount); })); return t; }
 // Payments that belong to a client (unmatched / ignored Cashfree rows don't count in totals).
 function clientPays() { return DB.payments.filter((p) => p.clientId); }
 function pagePayments() {
   const g = UI.gran, sel = selectedPeriod(), prevK = shiftPeriod(sel, g, -1);
-  const f = UI.filters.payShow || "open";
+  const f = UI.filters.payShow === "all" ? "all" : "open";
   const billed = (k) => sum(clientPays().filter((p) => inPeriod(p.dueDate, k, g)), "amount");
-  const cash = (k) => sum(clientPays().filter((p) => inPeriod(p.paidDate, k, g)), "paidAmount");
+  const cash = (k) => receivedIn(k, g);
   const keys = lastKeys(g, periodCount(g), periodKey(TODAY, g));
   let list = clientPays();
   if (f === "open") list = list.filter((p) => paymentOutstanding(p) > 0);
-  if (f === "period") list = list.filter((p) => inPeriod(p.dueDate, sel, g) || inPeriod(p.paidDate, sel, g));
   list.sort((a, b) => (normDate(a.dueDate) < normDate(b.dueDate) ? (f === "open" ? -1 : 1) : f === "open" ? 1 : -1));
   const overdue = clientPays().filter((p) => paymentOutstanding(p) > 0 && p.dueDate && normDate(p.dueDate) < TODAY);
-  const byPlan = (S.plans || []).map((pl) => { const ids = DB.clients.filter((c) => c.plan === pl.name).map((c) => c.id); const ps = DB.payments.filter((p) => ids.includes(p.clientId)); return { name: pl.name, billed: sum(ps.filter((p) => inPeriod(p.dueDate, sel, g)), "amount"), cash: sum(ps.filter((p) => inPeriod(p.paidDate, sel, g)), "paidAmount") }; });
+  const byPlan = (S.plans || []).map((pl) => { const ids = DB.clients.filter((c) => c.plan === pl.name).map((c) => c.id); const ps = DB.payments.filter((p) => ids.includes(p.clientId) && FEE_KINDS.includes(p.kind)); return { name: pl.name, n: ids.length, total: sum(ps, "amount"), cash: sum(ps, "paidAmount"), left: sum(ps, (p) => paymentOutstanding(p)) }; });
   return `<div class="head"><div><h1>Payments</h1><p class="sub">What clients owe ${h(S.agencyName)} and what has actually been collected.</p></div><div class="row"><button class="sm" onclick="syncCashfreeNow()">Pull from Cashfree now</button><button class="primary" onclick="editPayment('${h((DB.clients[0] || {}).id || "")}')">+ Add payment</button></div></div>
   ${cashfreePanel()}${periodControls()}
-  <div class="tiles">${tile("Revenue billed", fmtMoney(billed(sel), true), change(billed(sel), billed(prevK)) + " vs prev")}${tile("Cash collected", fmtMoney(cash(sel), true), change(cash(sel), cash(prevK)) + " vs prev")}${tile("Collection rate", billed(sel) ? Math.round((sum(clientPays().filter((p) => inPeriod(p.dueDate, sel, g)), "paidAmount") / billed(sel)) * 100) + "%" : "–", "of this period's bills")}${tile("Outstanding", fmtMoney(sum(DB.payments, (p) => paymentOutstanding(p)), true), "all time")}${tile("Overdue", fmtMoney(sum(overdue, (p) => paymentOutstanding(p)), true), overdue.length + " payments", overdue.length ? "alert" : "")}</div>
-  <div style="margin-top:16px">${barChart("Cash collected by " + g, keys.map((k) => ({ label: periodLabel(k, g), short: shortLabel(k, g), value: cash(k), cur: k === sel })), "money")}</div>
-  <div class="section"><h2>By plan · ${h(periodLabel(sel, g))}</h2></div>
-  <div class="tbl-wrap"><table class="t"><thead><tr><th>Plan</th><th class="n">Billed</th><th class="n">Collected</th></tr></thead><tbody>${byPlan.map((p) => `<tr><td>${h(p.name)}</td><td class="n">${fmtMoney(p.billed)}</td><td class="n">${fmtMoney(p.cash)}</td></tr>`).join("")}</tbody></table></div>
-  <div class="section"><h2>Payments</h2><div class="seg">${[["open", "Outstanding"], ["period", "This period"], ["all", "All"]].map(([v, l]) => `<button class="${f === v ? "on" : ""}" onclick="UI.filters.payShow='${v}';rerender()">${l}</button>`).join("")}</div></div>
+  <div class="tiles">${tile("Fees due", fmtMoney(billed(sel), true), "ticket sizes due in " + periodLabel(sel, g))}${tile("Received", fmtMoney(cash(sel), true), change(cash(sel), cash(prevK)) + " vs prev")}${tile("Still due", fmtMoney(sum(clientPays(), (p) => paymentOutstanding(p)), true), "all clients, all time")}${tile("Overdue", fmtMoney(sum(overdue, (p) => paymentOutstanding(p)), true), overdue.length + " payments", overdue.length ? "alert" : "")}</div>
+  <div style="margin-top:16px">${barChart("Received by " + g, keys.map((k) => ({ label: periodLabel(k, g), short: shortLabel(k, g), value: cash(k), cur: k === sel })), "money")}</div>
+  <div class="section"><h2>By program (all time, program fees only)</h2></div>
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Program</th><th class="n">Clients</th><th class="n">Total fee</th><th class="n">Received</th><th class="n">Still due</th></tr></thead><tbody>${byPlan.map((p) => `<tr><td>${h(p.name)}</td><td class="n">${p.n}</td><td class="n">${fmtMoney(p.total)}</td><td class="n">${fmtMoney(p.cash)}</td><td class="n">${fmtMoney(p.left)}</td></tr>`).join("")}</tbody></table></div>
+  <div class="section"><h2>Payments</h2><div class="seg">${[["open", "Outstanding"], ["all", "All"]].map(([v, l]) => `<button class="${f === v ? "on" : ""}" onclick="UI.filters.payShow='${v}';rerender()">${l}</button>`).join("")}</div></div>
   ${paymentRows(list, true)}`;
 }
 
@@ -1489,6 +1513,7 @@ async function pullForm(quiet) {
     const out = formIntake(DB, res, S, done, (p, k) => p + "_f" + String(k).replace(/[^A-Za-z0-9_]/g, "").slice(-24));
     if (out.clients.length) await saveRecs("clients", out.clients);
     if (out.milestones.length) await saveRecs("milestones", out.milestones);
+    if (out.payments && out.payments.length) await saveRecs("payments", out.payments);
     out.ids.forEach((id) => (done[id] = 1)); localStorage.setItem("dt_form_done", JSON.stringify(done));
     localStorage.setItem("dt_form_checked", new Date().toISOString());
     if (out.ids.length) { toast(`Onboarding form: ${out.ids.length} new response${out.ids.length > 1 ? "s" : ""} added to the tracker`); softRerender(); }
