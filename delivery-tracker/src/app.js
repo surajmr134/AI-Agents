@@ -1250,27 +1250,30 @@ async function assignCashfree(pid, cid) {
   toast(`${fmtMoney(t.amount)} marked as paid by ${c.name}`); rerender();
 }
 // Money received in a period: each part payment (slot) counts on its own date.
-function receivedIn(k, g) { let t = 0; clientPays().forEach((p) => paymentSlots(p).forEach((x) => { if (inPeriod(x.date, k, g)) t += num(x.amount); })); return t; }
+function receivedIn(k, g, pays) { let t = 0; (pays || clientPays()).forEach((p) => paymentSlots(p).forEach((x) => { if (inPeriod(x.date, k, g)) t += num(x.amount); })); return t; }
 // Payments that belong to a client (unmatched / ignored Cashfree rows don't count in totals).
 function clientPays() { return DB.payments.filter((p) => p.clientId); }
 function pagePayments() {
   const g = UI.gran, sel = selectedPeriod(), prevK = shiftPeriod(sel, g, -1);
   const f = UI.filters.payShow === "all" ? "all" : "open";
-  const billed = (k) => sum(clientPays().filter((p) => inPeriod(p.dueDate, k, g)), "amount");
-  const cash = (k) => receivedIn(k, g);
+  // Program filter: limits the tiles, the chart and the list to clients on one plan.
+  const prog = (S.plans || []).some((pl) => pl.name === UI.filters.payPlan) ? UI.filters.payPlan : "";
+  const pays = clientPays().filter((p) => !prog || (clientById(p.clientId) || {}).plan === prog);
+  const billed = (k) => sum(pays.filter((p) => inPeriod(p.dueDate, k, g)), "amount");
+  const cash = (k) => receivedIn(k, g, pays);
   const keys = lastKeys(g, periodCount(g), periodKey(TODAY, g));
-  let list = clientPays();
+  let list = pays.slice();
   if (f === "open") list = list.filter((p) => paymentOutstanding(p) > 0);
   list.sort((a, b) => (normDate(a.dueDate) < normDate(b.dueDate) ? (f === "open" ? -1 : 1) : f === "open" ? 1 : -1));
-  const overdue = clientPays().filter((p) => paymentOutstanding(p) > 0 && p.dueDate && normDate(p.dueDate) < TODAY);
+  const overdue = pays.filter((p) => paymentOutstanding(p) > 0 && p.dueDate && normDate(p.dueDate) < TODAY);
   const byPlan = (S.plans || []).map((pl) => { const ids = DB.clients.filter((c) => c.plan === pl.name).map((c) => c.id); const ps = DB.payments.filter((p) => ids.includes(p.clientId) && FEE_KINDS.includes(p.kind)); return { name: pl.name, n: ids.length, total: sum(ps, "amount"), cash: sum(ps, "paidAmount"), left: sum(ps, (p) => paymentOutstanding(p)) }; });
   return `<div class="head"><div><h1>Payments</h1><p class="sub">What clients owe ${h(S.agencyName)} and what has actually been collected.</p></div><div class="row"><button class="sm" onclick="syncCashfreeNow()">Pull from Cashfree now</button><button class="primary" onclick="editPayment('${h((DB.clients[0] || {}).id || "")}')">+ Add payment</button></div></div>
-  ${cashfreePanel()}${periodControls()}
-  <div class="tiles">${tile("Fees due", fmtMoney(billed(sel), true), "ticket sizes due in " + periodLabel(sel, g))}${tile("Received", fmtMoney(cash(sel), true), change(cash(sel), cash(prevK)) + " vs prev")}${tile("Still due", fmtMoney(sum(clientPays(), (p) => paymentOutstanding(p)), true), "all clients, all time")}${tile("Overdue", fmtMoney(sum(overdue, (p) => paymentOutstanding(p)), true), overdue.length + " payments", overdue.length ? "alert" : "")}</div>
+  ${cashfreePanel()}<div class="row" style="margin:10px 0"><label class="q" style="margin:0">Program</label><select onchange="UI.filters.payPlan=this.value;rerender()"><option value="">All programs</option>${planOptions().map(([v]) => `<option ${prog === v ? "selected" : ""}>${h(v)}</option>`).join("")}</select></div>${periodControls()}
+  <div class="tiles">${tile("Fees due", fmtMoney(billed(sel), true), "ticket sizes due in " + periodLabel(sel, g))}${tile("Received", fmtMoney(cash(sel), true), change(cash(sel), cash(prevK)) + " vs prev")}${tile("Still due", fmtMoney(sum(pays, (p) => paymentOutstanding(p)), true), (prog || "all programs") + ", all time")}${tile("Overdue", fmtMoney(sum(overdue, (p) => paymentOutstanding(p)), true), overdue.length + " payments", overdue.length ? "alert" : "")}</div>
   <div style="margin-top:16px">${barChart("Received by " + g, keys.map((k) => ({ label: periodLabel(k, g), short: shortLabel(k, g), value: cash(k), cur: k === sel })), "money")}</div>
   <div class="section"><h2>By program (all time, program fees only)</h2></div>
   <div class="tbl-wrap"><table class="t"><thead><tr><th>Program</th><th class="n">Clients</th><th class="n">Total fee</th><th class="n">Received</th><th class="n">Still due</th></tr></thead><tbody>${byPlan.map((p) => `<tr><td>${h(p.name)}</td><td class="n">${p.n}</td><td class="n">${fmtMoney(p.total)}</td><td class="n">${fmtMoney(p.cash)}</td><td class="n">${fmtMoney(p.left)}</td></tr>`).join("")}</tbody></table></div>
-  <div class="section"><h2>Payments</h2><div class="seg">${[["open", "Outstanding"], ["all", "All"]].map(([v, l]) => `<button class="${f === v ? "on" : ""}" onclick="UI.filters.payShow='${v}';rerender()">${l}</button>`).join("")}</div></div>
+  <div class="section"><h2>Payments${prog ? " · " + h(prog) : ""}</h2><div class="seg">${[["open", "Outstanding"], ["all", "All"]].map(([v, l]) => `<button class="${f === v ? "on" : ""}" onclick="UI.filters.payShow='${v}';rerender()">${l}</button>`).join("")}</div></div>
   ${paymentRows(list, true)}`;
 }
 
