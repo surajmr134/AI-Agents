@@ -340,6 +340,7 @@ var DEFAULT_SETTINGS = {
   whatsappSetupFee: 1000,
   whatsappMonthlyFee: 2000,
   cashfreeMinAmount: 5000,
+  cashfreeClientMinAmount: 1000,
   metaApiVersion: "v26.0",
   // Link put in the daily email to account managers.
   trackerUrl: "https://surajmr134.github.io/AI-Agents/",
@@ -649,19 +650,13 @@ function cashfreeApply(db, txns, S) {
   var touched = {}, out = [], matched = 0, unmatched = 0;
   var label = function (t) { return "Cashfree " + (t.mode ? t.mode + " " : "") + "₹" + num(t.amount) + " on " + t.date + " (payment " + t.id + (t.orderId ? ", order " + t.orderId : "") + ")"; };
   var min = S && S.cashfreeMinAmount !== undefined && S.cashfreeMinAmount !== "" ? num(S.cashfreeMinAmount) : 5000;
-  (txns || []).forEach(function (t) {
-    if (!t.clientId && num(t.amount) < min) return; // small Cashfree payments (workshop / lead purchases, tests) aren't client fees
-    var tag = "payment " + t.id;
-    if (pays.some(function (p) { var n = String(p.notes || ""), i = n.indexOf(tag); return p.id === "p_cf_" + t.id || (i >= 0 && /[,)]/.test(n.charAt(i + tag.length))); })) return; // already applied
-    var cid = t.clientId || byEmail[String(t.email || "").trim().toLowerCase()] || byPhone[phone10(t.phone)] || byName(t.name, "");
-    if (!cid) {
-      unmatched++;
-      var row = { id: "p_cf_" + t.id, clientId: "", kind: "other", description: "Cashfree payment from " + (t.name || "?") + " · " + [t.email, t.phone].filter(Boolean).join(" · "), amount: num(t.amount), dueDate: t.date, paidAmount: num(t.amount), paidDate: t.date, method: "Cashfree", notes: label(t) + ". Not matched to a client: pick the client here." };
-      pays.push(row); touched[row.id] = row; return;
-    }
-    matched++;
+  // A known client's payment counts from this amount (a token / booking amount), so ₹47 / ₹97 workshop or call purchases by clients stay out.
+  var clientMin = S && S.cashfreeClientMinAmount !== undefined && S.cashfreeClientMinAmount !== "" ? num(S.cashfreeClientMinAmount) : 1000;
+  var nameOf = function (cid) { var c = (db.clients || []).filter(function (x) { return x.id === cid; })[0]; return c ? c.name : ""; };
+  // Puts a payment on the client's unpaid charges, oldest due date first (no due date counts as last). Returns what is left over.
+  var applyTo = function (cid, t) {
     var left = num(t.amount);
-    pays.filter(function (p) { return p.clientId === cid && paymentOutstanding(p) > 0; })
+    pays.filter(function (p) { return p.clientId === cid && paymentOutstanding(p) > 0 && p.kind !== "ignored"; })
       .sort(function (a, b) { return String(normDate(a.dueDate) || "9999") < String(normDate(b.dueDate) || "9999") ? -1 : 1; })
       .forEach(function (p) {
         if (left <= 0) return;
@@ -670,10 +665,40 @@ function cashfreeApply(db, txns, S) {
         p.notes = (p.notes ? p.notes + "; " : "") + label(t) + (use < num(t.amount) ? ", ₹" + use + " applied here" : "");
         touched[p.id] = p;
       });
+    return left;
+  };
+  (txns || []).forEach(function (t) {
+    var tag = "payment " + t.id;
+    if (pays.some(function (p) { var n = String(p.notes || ""), i = n.indexOf(tag); return p.id === "p_cf_" + t.id || (i >= 0 && /[,)]/.test(n.charAt(i + tag.length))); })) return; // already applied
+    var cid = t.clientId || byEmail[String(t.email || "").trim().toLowerCase()] || byPhone[phone10(t.phone)] || byName(t.name, "");
+    if (!cid && num(t.amount) < min) return; // small Cashfree payments (workshop / lead purchases, tests) aren't client fees
+    if (cid && !t.clientId && num(t.amount) < clientMin) return; // a client's ₹47 / ₹97 purchase isn't a fee payment
+    if (!cid) {
+      unmatched++;
+      var row = { id: "p_cf_" + t.id, clientId: "", kind: "other", description: "Cashfree payment from " + (t.name || "?") + " · " + [t.email, t.phone].filter(Boolean).join(" · "), amount: num(t.amount), dueDate: t.date, paidAmount: num(t.amount), paidDate: t.date, method: "Cashfree", notes: label(t) + ". Not matched to a client: pick the client here." };
+      pays.push(row); touched[row.id] = row; return;
+    }
+    matched++;
+    var left = applyTo(cid, t);
     if (left > 0) {
       var extra = { id: "p_cf_" + t.id, clientId: cid, kind: "other", description: "Cashfree payment", amount: left, dueDate: t.date, paidAmount: left, paidDate: t.date, method: "Cashfree", notes: label(t) + (left < num(t.amount) ? ", ₹" + left + " not owed on any charge" : ", nothing was owed when it came in") };
       pays.push(extra); touched[extra.id] = extra;
     }
+  });
+  // Payments that came in before the client existed (paid first, filled the onboarding form later): once the form adds
+  // the client, match the waiting row by the email or phone Cashfree gave and put it on their fee.
+  pays.filter(function (p) { return /^p_cf_/.test(String(p.id)) && !p.clientId && p.kind === "other" && !touched[p.id]; }).forEach(function (p) {
+    var bits = String(p.description || "").split(" · ").slice(1), email = "", ph = "";
+    bits.forEach(function (b) { if (b.indexOf("@") > 0) email = b.trim().toLowerCase(); else if (phone10(b)) ph = phone10(b); });
+    var cid = (email && byEmail[email]) || (ph && byPhone[ph]);
+    if (!cid) return;
+    var t = { id: String(p.id).slice(5), amount: num(p.amount), date: normDate(p.paidDate) || normDate(p.dueDate), mode: "" };
+    var left = applyTo(cid, t);
+    if (left >= num(p.amount)) return; // nothing owed yet: leave it waiting
+    matched++;
+    p.notes = "Counted in " + nameOf(cid) + "'s fee line (matched after the client was added); " + (p.notes || "");
+    if (left > 0) { p.clientId = cid; p.amount = left; p.paidAmount = left; p.description = "Cashfree payment"; } else p.kind = "ignored";
+    touched[p.id] = p;
   });
   for (var k in touched) out.push(touched[k]);
   return { payments: out, matched: matched, unmatched: unmatched };
@@ -703,6 +728,7 @@ function withSlots(p, slots) {
 function paymentState(p, today) {
   var out = paymentOutstanding(p);
   if (out <= 0) return "Paid";
+  if (!p.dueDate) return num(p.paidAmount) > 0 ? "Part paid, set due date" : "Not paid yet, set due date";
   if (num(p.paidAmount) > 0) return p.dueDate && normDate(p.dueDate) < today ? "Part paid, overdue" : "Part paid";
   if (p.dueDate && normDate(p.dueDate) < today) return "Overdue";
   return "Due";
@@ -764,7 +790,7 @@ function formIntake(db, responses, S, skip, makeId) {
     if (isNew) {
       c = { id: makeId("c", r.id), name: name || email, business: formAnswer(r, /brand|business name/i), email: email, phone: formAnswer(r, /whatsapp|phone|mobile/i), aliases: "", plan: defPlan.name, manager: "", startDate: date, firstLeadDate: "", endDate: "", contractValue: num(defPlan.price) || "", adAccountId: "", status: "active", notes: "Added automatically from the onboarding form.", createdAt: date, formResponseId: r.id };
       out.clients.push(c); byEmail[email] = c; byName[normName(c.name)] = c;
-      if (num(defPlan.price) > 0) out.payments.push({ id: makeId("p", r.id), clientId: c.id, kind: "new", description: defPlan.name + " fee", amount: num(defPlan.price), dueDate: date, paidAmount: "", paidDate: "", method: "", notes: "Added automatically from the onboarding form", slots: "" });
+      if (num(defPlan.price) > 0) out.payments.push({ id: makeId("p", r.id), clientId: c.id, kind: "new", description: defPlan.name + " fee", amount: num(defPlan.price), dueDate: "", paidAmount: "", paidDate: "", method: "", notes: "Added automatically from the onboarding form (" + date + "); set the due date for the remaining amount", slots: "" });
     } else if (!c.formResponseId) {
       var u = {}; for (var k in c) u[k] = c[k];
       u.formResponseId = r.id; if (!u.email) u.email = email; if (!u.phone) u.phone = formAnswer(r, /whatsapp|phone|mobile/i);
@@ -899,7 +925,7 @@ function computeReminders(db, today, S) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots };
+if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState };
 
 </script>
 <script>
@@ -2155,27 +2181,45 @@ async function assignCashfree(pid, cid) {
   toast(`${fmtMoney(t.amount)} marked as paid by ${c.name}`); rerender();
 }
 // Money received in a period: each part payment (slot) counts on its own date.
-function receivedIn(k, g) { let t = 0; clientPays().forEach((p) => paymentSlots(p).forEach((x) => { if (inPeriod(x.date, k, g)) t += num(x.amount); })); return t; }
+function receivedIn(k, g, pays) { let t = 0; (pays || clientPays()).forEach((p) => paymentSlots(p).forEach((x) => { if (inPeriod(x.date, k, g)) t += num(x.amount); })); return t; }
 // Payments that belong to a client (unmatched / ignored Cashfree rows don't count in totals).
 function clientPays() { return DB.payments.filter((p) => p.clientId); }
+// New clients from the onboarding form start with their full fee and no due date. Once they've paid part of it
+// (or nothing yet), the team sets when the rest is due here, so it moves into the due / overdue lists.
+function needsDueDate(list) {
+  if (!list.length) return "";
+  return `<div class="card" style="margin:12px 0;border-color:var(--amber,#d97706)"><h3 style="margin-top:0">Set a due date (${list.length})</h3><p class="small muted" style="margin:0 0 8px">New clients with an amount still to pay and no due date yet. Pick when the rest is due.</p>
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th><th>Program</th><th class="n">Ticket size</th><th class="n">Paid</th><th class="n">Remaining amount</th><th>Due on</th><th></th></tr></thead><tbody>${list.map((p) => `<tr><td><a href="#/client/${h(p.clientId)}" onclick="UI.clientTab='payments'"><b>${h(clientName(p.clientId))}</b></a></td><td>${h(paymentProgram(p))}</td><td class="n">${fmtMoney(num(p.amount))}</td><td class="n">${fmtMoney(num(p.paidAmount))}${fmtSlots(p) ? `<div class="small muted">${fmtSlots(p)}</div>` : ""}</td><td class="n"><b>${fmtMoney(paymentOutstanding(p))}</b></td><td><input type="date" id="due_${h(p.id)}"></td><td><button class="sm primary" onclick="setPaymentDue('${h(p.id)}')">Save</button></td></tr>`).join("")}</tbody></table></div></div>`;
+}
+async function setPaymentDue(pid) {
+  const p = DB.payments.find((x) => x.id === pid), el = document.getElementById("due_" + pid), d = el && el.value;
+  if (!p) return;
+  if (!isDate(d)) return toast("Pick a date first", true);
+  await save("payments", Object.assign({}, p, { dueDate: d }));
+  toast(`${clientName(p.clientId)}: ${fmtMoney(paymentOutstanding(p))} due ${fmtDate(d)}`); rerender();
+}
 function pagePayments() {
   const g = UI.gran, sel = selectedPeriod(), prevK = shiftPeriod(sel, g, -1);
   const f = UI.filters.payShow === "all" ? "all" : "open";
-  const billed = (k) => sum(clientPays().filter((p) => inPeriod(p.dueDate, k, g)), "amount");
-  const cash = (k) => receivedIn(k, g);
+  // Program filter: limits the tiles, the chart and the list to clients on one plan.
+  const prog = (S.plans || []).some((pl) => pl.name === UI.filters.payPlan) ? UI.filters.payPlan : "";
+  const pays = clientPays().filter((p) => !prog || (clientById(p.clientId) || {}).plan === prog);
+  const billed = (k) => sum(pays.filter((p) => inPeriod(p.dueDate, k, g)), "amount");
+  const cash = (k) => receivedIn(k, g, pays);
   const keys = lastKeys(g, periodCount(g), periodKey(TODAY, g));
-  let list = clientPays();
+  let list = pays.slice();
   if (f === "open") list = list.filter((p) => paymentOutstanding(p) > 0);
   list.sort((a, b) => (normDate(a.dueDate) < normDate(b.dueDate) ? (f === "open" ? -1 : 1) : f === "open" ? 1 : -1));
-  const overdue = clientPays().filter((p) => paymentOutstanding(p) > 0 && p.dueDate && normDate(p.dueDate) < TODAY);
+  const overdue = pays.filter((p) => paymentOutstanding(p) > 0 && p.dueDate && normDate(p.dueDate) < TODAY);
+  const noDue = pays.filter((p) => paymentOutstanding(p) > 0 && !p.dueDate);
   const byPlan = (S.plans || []).map((pl) => { const ids = DB.clients.filter((c) => c.plan === pl.name).map((c) => c.id); const ps = DB.payments.filter((p) => ids.includes(p.clientId) && FEE_KINDS.includes(p.kind)); return { name: pl.name, n: ids.length, total: sum(ps, "amount"), cash: sum(ps, "paidAmount"), left: sum(ps, (p) => paymentOutstanding(p)) }; });
   return `<div class="head"><div><h1>Payments</h1><p class="sub">What clients owe ${h(S.agencyName)} and what has actually been collected.</p></div><div class="row"><button class="sm" onclick="syncCashfreeNow()">Pull from Cashfree now</button><button class="primary" onclick="editPayment('${h((DB.clients[0] || {}).id || "")}')">+ Add payment</button></div></div>
-  ${cashfreePanel()}${periodControls()}
-  <div class="tiles">${tile("Fees due", fmtMoney(billed(sel), true), "ticket sizes due in " + periodLabel(sel, g))}${tile("Received", fmtMoney(cash(sel), true), change(cash(sel), cash(prevK)) + " vs prev")}${tile("Still due", fmtMoney(sum(clientPays(), (p) => paymentOutstanding(p)), true), "all clients, all time")}${tile("Overdue", fmtMoney(sum(overdue, (p) => paymentOutstanding(p)), true), overdue.length + " payments", overdue.length ? "alert" : "")}</div>
+  ${cashfreePanel()}${needsDueDate(noDue)}<div class="row" style="margin:10px 0"><label class="q" style="margin:0">Program</label><select onchange="UI.filters.payPlan=this.value;rerender()"><option value="">All programs</option>${planOptions().map(([v]) => `<option ${prog === v ? "selected" : ""}>${h(v)}</option>`).join("")}</select></div>${periodControls()}
+  <div class="tiles">${tile("Fees due", fmtMoney(billed(sel), true), "ticket sizes due in " + periodLabel(sel, g))}${tile("Received", fmtMoney(cash(sel), true), change(cash(sel), cash(prevK)) + " vs prev")}${tile("Still due", fmtMoney(sum(pays, (p) => paymentOutstanding(p)), true), (prog || "all programs") + ", all time")}${tile("Overdue", fmtMoney(sum(overdue, (p) => paymentOutstanding(p)), true), overdue.length + " payments", overdue.length ? "alert" : "")}</div>
   <div style="margin-top:16px">${barChart("Received by " + g, keys.map((k) => ({ label: periodLabel(k, g), short: shortLabel(k, g), value: cash(k), cur: k === sel })), "money")}</div>
   <div class="section"><h2>By program (all time, program fees only)</h2></div>
   <div class="tbl-wrap"><table class="t"><thead><tr><th>Program</th><th class="n">Clients</th><th class="n">Total fee</th><th class="n">Received</th><th class="n">Still due</th></tr></thead><tbody>${byPlan.map((p) => `<tr><td>${h(p.name)}</td><td class="n">${p.n}</td><td class="n">${fmtMoney(p.total)}</td><td class="n">${fmtMoney(p.cash)}</td><td class="n">${fmtMoney(p.left)}</td></tr>`).join("")}</tbody></table></div>
-  <div class="section"><h2>Payments</h2><div class="seg">${[["open", "Outstanding"], ["all", "All"]].map(([v, l]) => `<button class="${f === v ? "on" : ""}" onclick="UI.filters.payShow='${v}';rerender()">${l}</button>`).join("")}</div></div>
+  <div class="section"><h2>Payments${prog ? " · " + h(prog) : ""}</h2><div class="seg">${[["open", "Outstanding"], ["all", "All"]].map(([v, l]) => `<button class="${f === v ? "on" : ""}" onclick="UI.filters.payShow='${v}';rerender()">${l}</button>`).join("")}</div></div>
   ${paymentRows(list, true)}`;
 }
 
@@ -2263,6 +2307,7 @@ function pageSettings() {
     <label><b>WhatsApp setup fee</b><div class="help">charged once when a client's WhatsApp automation starts</div></label><input type="number" id="s_whatsappSetupFee" value="${h(S.whatsappSetupFee)}">
     <label><b>WhatsApp monthly fee</b><div class="help">charged every month after setup</div></label><input type="number" id="s_whatsappMonthlyFee" value="${h(S.whatsappMonthlyFee)}">
     <label><b>Cashfree minimum</b><div class="help">payments below this (lead / workshop purchases, tests) are skipped, not listed or counted</div></label><input type="number" id="s_cashfreeMinAmount" value="${h(S.cashfreeMinAmount)}">
+    <label><b>Cashfree minimum for clients</b><div class="help">a known client's payment counts from this amount (a token or booking amount); smaller ones, like ₹97 call fees, are skipped</div></label><input type="number" id="s_cashfreeClientMinAmount" value="${h(S.cashfreeClientMinAmount)}">
     <label><b>Tracker link</b><div class="help">put in the daily email to account managers</div></label><input type="url" id="s_trackerUrl" value="${h(S.trackerUrl || "")}">
   </div>
   <div class="row" style="margin-top:20px"><button class="primary" onclick="saveSettingsForm()">Save settings</button></div></div>
@@ -2370,7 +2415,7 @@ async function pushLocalToSheet() {
 }
 async function saveSettingsForm() {
   ["agencyName", "ownerEmail", "trackerUrl"].forEach((k) => (S[k] = document.getElementById("s_" + k).value.trim()));
-  ["renewalDays", "stuckGraceDays", "budgetDaysWarn", "repeatDays", "newClientDays", "whatsappSetupFee", "whatsappMonthlyFee", "cashfreeMinAmount"].forEach((k) => (S[k] = num(document.getElementById("s_" + k).value)));
+  ["renewalDays", "stuckGraceDays", "budgetDaysWarn", "repeatDays", "newClientDays", "whatsappSetupFee", "whatsappMonthlyFee", "cashfreeMinAmount", "cashfreeClientMinAmount"].forEach((k) => (S[k] = num(document.getElementById("s_" + k).value)));
   S.plans = readEditor("ed_plans", PLAN_COLS); S.stages = readEditor("ed_stages", STAGE_COLS); S.team = readEditor("ed_team", TEAM_COLS); S.sessionTypes = readEditor("ed_sessions", SESSION_COLS).map((t) => Object.assign(t, { key: t.key || normName(t.label).replace(/\s+/g, "_").slice(0, 12) }));
   await saveSettings(); toast("Settings saved"); rerender();
 }

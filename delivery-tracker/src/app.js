@@ -1250,27 +1250,45 @@ async function assignCashfree(pid, cid) {
   toast(`${fmtMoney(t.amount)} marked as paid by ${c.name}`); rerender();
 }
 // Money received in a period: each part payment (slot) counts on its own date.
-function receivedIn(k, g) { let t = 0; clientPays().forEach((p) => paymentSlots(p).forEach((x) => { if (inPeriod(x.date, k, g)) t += num(x.amount); })); return t; }
+function receivedIn(k, g, pays) { let t = 0; (pays || clientPays()).forEach((p) => paymentSlots(p).forEach((x) => { if (inPeriod(x.date, k, g)) t += num(x.amount); })); return t; }
 // Payments that belong to a client (unmatched / ignored Cashfree rows don't count in totals).
 function clientPays() { return DB.payments.filter((p) => p.clientId); }
+// New clients from the onboarding form start with their full fee and no due date. Once they've paid part of it
+// (or nothing yet), the team sets when the rest is due here, so it moves into the due / overdue lists.
+function needsDueDate(list) {
+  if (!list.length) return "";
+  return `<div class="card" style="margin:12px 0;border-color:var(--amber,#d97706)"><h3 style="margin-top:0">Set a due date (${list.length})</h3><p class="small muted" style="margin:0 0 8px">New clients with an amount still to pay and no due date yet. Pick when the rest is due.</p>
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th><th>Program</th><th class="n">Ticket size</th><th class="n">Paid</th><th class="n">Remaining amount</th><th>Due on</th><th></th></tr></thead><tbody>${list.map((p) => `<tr><td><a href="#/client/${h(p.clientId)}" onclick="UI.clientTab='payments'"><b>${h(clientName(p.clientId))}</b></a></td><td>${h(paymentProgram(p))}</td><td class="n">${fmtMoney(num(p.amount))}</td><td class="n">${fmtMoney(num(p.paidAmount))}${fmtSlots(p) ? `<div class="small muted">${fmtSlots(p)}</div>` : ""}</td><td class="n"><b>${fmtMoney(paymentOutstanding(p))}</b></td><td><input type="date" id="due_${h(p.id)}"></td><td><button class="sm primary" onclick="setPaymentDue('${h(p.id)}')">Save</button></td></tr>`).join("")}</tbody></table></div></div>`;
+}
+async function setPaymentDue(pid) {
+  const p = DB.payments.find((x) => x.id === pid), el = document.getElementById("due_" + pid), d = el && el.value;
+  if (!p) return;
+  if (!isDate(d)) return toast("Pick a date first", true);
+  await save("payments", Object.assign({}, p, { dueDate: d }));
+  toast(`${clientName(p.clientId)}: ${fmtMoney(paymentOutstanding(p))} due ${fmtDate(d)}`); rerender();
+}
 function pagePayments() {
   const g = UI.gran, sel = selectedPeriod(), prevK = shiftPeriod(sel, g, -1);
   const f = UI.filters.payShow === "all" ? "all" : "open";
-  const billed = (k) => sum(clientPays().filter((p) => inPeriod(p.dueDate, k, g)), "amount");
-  const cash = (k) => receivedIn(k, g);
+  // Program filter: limits the tiles, the chart and the list to clients on one plan.
+  const prog = (S.plans || []).some((pl) => pl.name === UI.filters.payPlan) ? UI.filters.payPlan : "";
+  const pays = clientPays().filter((p) => !prog || (clientById(p.clientId) || {}).plan === prog);
+  const billed = (k) => sum(pays.filter((p) => inPeriod(p.dueDate, k, g)), "amount");
+  const cash = (k) => receivedIn(k, g, pays);
   const keys = lastKeys(g, periodCount(g), periodKey(TODAY, g));
-  let list = clientPays();
+  let list = pays.slice();
   if (f === "open") list = list.filter((p) => paymentOutstanding(p) > 0);
   list.sort((a, b) => (normDate(a.dueDate) < normDate(b.dueDate) ? (f === "open" ? -1 : 1) : f === "open" ? 1 : -1));
-  const overdue = clientPays().filter((p) => paymentOutstanding(p) > 0 && p.dueDate && normDate(p.dueDate) < TODAY);
+  const overdue = pays.filter((p) => paymentOutstanding(p) > 0 && p.dueDate && normDate(p.dueDate) < TODAY);
+  const noDue = pays.filter((p) => paymentOutstanding(p) > 0 && !p.dueDate);
   const byPlan = (S.plans || []).map((pl) => { const ids = DB.clients.filter((c) => c.plan === pl.name).map((c) => c.id); const ps = DB.payments.filter((p) => ids.includes(p.clientId) && FEE_KINDS.includes(p.kind)); return { name: pl.name, n: ids.length, total: sum(ps, "amount"), cash: sum(ps, "paidAmount"), left: sum(ps, (p) => paymentOutstanding(p)) }; });
   return `<div class="head"><div><h1>Payments</h1><p class="sub">What clients owe ${h(S.agencyName)} and what has actually been collected.</p></div><div class="row"><button class="sm" onclick="syncCashfreeNow()">Pull from Cashfree now</button><button class="primary" onclick="editPayment('${h((DB.clients[0] || {}).id || "")}')">+ Add payment</button></div></div>
-  ${cashfreePanel()}${periodControls()}
-  <div class="tiles">${tile("Fees due", fmtMoney(billed(sel), true), "ticket sizes due in " + periodLabel(sel, g))}${tile("Received", fmtMoney(cash(sel), true), change(cash(sel), cash(prevK)) + " vs prev")}${tile("Still due", fmtMoney(sum(clientPays(), (p) => paymentOutstanding(p)), true), "all clients, all time")}${tile("Overdue", fmtMoney(sum(overdue, (p) => paymentOutstanding(p)), true), overdue.length + " payments", overdue.length ? "alert" : "")}</div>
+  ${cashfreePanel()}${needsDueDate(noDue)}<div class="row" style="margin:10px 0"><label class="q" style="margin:0">Program</label><select onchange="UI.filters.payPlan=this.value;rerender()"><option value="">All programs</option>${planOptions().map(([v]) => `<option ${prog === v ? "selected" : ""}>${h(v)}</option>`).join("")}</select></div>${periodControls()}
+  <div class="tiles">${tile("Fees due", fmtMoney(billed(sel), true), "ticket sizes due in " + periodLabel(sel, g))}${tile("Received", fmtMoney(cash(sel), true), change(cash(sel), cash(prevK)) + " vs prev")}${tile("Still due", fmtMoney(sum(pays, (p) => paymentOutstanding(p)), true), (prog || "all programs") + ", all time")}${tile("Overdue", fmtMoney(sum(overdue, (p) => paymentOutstanding(p)), true), overdue.length + " payments", overdue.length ? "alert" : "")}</div>
   <div style="margin-top:16px">${barChart("Received by " + g, keys.map((k) => ({ label: periodLabel(k, g), short: shortLabel(k, g), value: cash(k), cur: k === sel })), "money")}</div>
   <div class="section"><h2>By program (all time, program fees only)</h2></div>
   <div class="tbl-wrap"><table class="t"><thead><tr><th>Program</th><th class="n">Clients</th><th class="n">Total fee</th><th class="n">Received</th><th class="n">Still due</th></tr></thead><tbody>${byPlan.map((p) => `<tr><td>${h(p.name)}</td><td class="n">${p.n}</td><td class="n">${fmtMoney(p.total)}</td><td class="n">${fmtMoney(p.cash)}</td><td class="n">${fmtMoney(p.left)}</td></tr>`).join("")}</tbody></table></div>
-  <div class="section"><h2>Payments</h2><div class="seg">${[["open", "Outstanding"], ["all", "All"]].map(([v, l]) => `<button class="${f === v ? "on" : ""}" onclick="UI.filters.payShow='${v}';rerender()">${l}</button>`).join("")}</div></div>
+  <div class="section"><h2>Payments${prog ? " · " + h(prog) : ""}</h2><div class="seg">${[["open", "Outstanding"], ["all", "All"]].map(([v, l]) => `<button class="${f === v ? "on" : ""}" onclick="UI.filters.payShow='${v}';rerender()">${l}</button>`).join("")}</div></div>
   ${paymentRows(list, true)}`;
 }
 
@@ -1358,6 +1376,7 @@ function pageSettings() {
     <label><b>WhatsApp setup fee</b><div class="help">charged once when a client's WhatsApp automation starts</div></label><input type="number" id="s_whatsappSetupFee" value="${h(S.whatsappSetupFee)}">
     <label><b>WhatsApp monthly fee</b><div class="help">charged every month after setup</div></label><input type="number" id="s_whatsappMonthlyFee" value="${h(S.whatsappMonthlyFee)}">
     <label><b>Cashfree minimum</b><div class="help">payments below this (lead / workshop purchases, tests) are skipped, not listed or counted</div></label><input type="number" id="s_cashfreeMinAmount" value="${h(S.cashfreeMinAmount)}">
+    <label><b>Cashfree minimum for clients</b><div class="help">a known client's payment counts from this amount (a token or booking amount); smaller ones, like ₹97 call fees, are skipped</div></label><input type="number" id="s_cashfreeClientMinAmount" value="${h(S.cashfreeClientMinAmount)}">
     <label><b>Tracker link</b><div class="help">put in the daily email to account managers</div></label><input type="url" id="s_trackerUrl" value="${h(S.trackerUrl || "")}">
   </div>
   <div class="row" style="margin-top:20px"><button class="primary" onclick="saveSettingsForm()">Save settings</button></div></div>
@@ -1465,7 +1484,7 @@ async function pushLocalToSheet() {
 }
 async function saveSettingsForm() {
   ["agencyName", "ownerEmail", "trackerUrl"].forEach((k) => (S[k] = document.getElementById("s_" + k).value.trim()));
-  ["renewalDays", "stuckGraceDays", "budgetDaysWarn", "repeatDays", "newClientDays", "whatsappSetupFee", "whatsappMonthlyFee", "cashfreeMinAmount"].forEach((k) => (S[k] = num(document.getElementById("s_" + k).value)));
+  ["renewalDays", "stuckGraceDays", "budgetDaysWarn", "repeatDays", "newClientDays", "whatsappSetupFee", "whatsappMonthlyFee", "cashfreeMinAmount", "cashfreeClientMinAmount"].forEach((k) => (S[k] = num(document.getElementById("s_" + k).value)));
   S.plans = readEditor("ed_plans", PLAN_COLS); S.stages = readEditor("ed_stages", STAGE_COLS); S.team = readEditor("ed_team", TEAM_COLS); S.sessionTypes = readEditor("ed_sessions", SESSION_COLS).map((t) => Object.assign(t, { key: t.key || normName(t.label).replace(/\s+/g, "_").slice(0, 12) }));
   await saveSettings(); toast("Settings saved"); rerender();
 }
