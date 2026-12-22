@@ -545,6 +545,7 @@ function syncForm() {
   var r = formIntake(db, responses, S, done, function (p, k) { return p + "_f" + String(k).replace(/[^A-Za-z0-9_]/g, "").slice(-24); });
   upsertMany("clients", r.clients);
   upsertMany("milestones", r.milestones);
+  if (r.payments && r.payments.length) upsertMany("payments", r.payments);
   r.ids.forEach(function (id) { done[id] = 1; });
   var keep = {}; Object.keys(done).slice(-400).forEach(function (k) { keep[k] = 1; });
   props().setProperty("FORM_DONE", JSON.stringify(keep));

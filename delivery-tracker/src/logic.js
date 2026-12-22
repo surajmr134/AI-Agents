@@ -6,7 +6,7 @@ var SCHEMA = {
   milestones: ["id", "clientId", "order", "stage", "owner", "assignee", "dueDate", "doneDate", "doneAt", "delayBy", "delayReason", "notes"],
   calls: ["id", "clientId", "date", "status", "attendees", "discussed", "notes"],
   actions: ["id", "clientId", "callId", "text", "owner", "dueDate", "done"],
-  payments: ["id", "clientId", "kind", "description", "amount", "dueDate", "paidAmount", "paidDate", "method", "notes"],
+  payments: ["id", "clientId", "kind", "description", "amount", "dueDate", "paidAmount", "paidDate", "method", "notes", "slots"],
   performance: ["id", "clientId", "weekStart", "adSpend", "leads", "sales", "revenue", "cash", "source", "notes"],
   meta: ["id", "clientId", "date", "spend", "impressions", "reach", "clicks", "leads", "purchases", "purchaseValue"],
   budgets: ["id", "clientId", "date", "amount", "note"],
@@ -355,7 +355,7 @@ function cashfreeApply(db, txns, S) {
       .forEach(function (p) {
         if (left <= 0) return;
         var use = Math.min(left, paymentOutstanding(p)); left -= use;
-        p.paidAmount = num(p.paidAmount) + use; p.paidDate = t.date; p.method = p.method || "Cashfree";
+        var sl = paymentSlots(p); sl.push({ amount: use, date: t.date, method: "Cashfree" }); var np = withSlots(p, sl); p.slots = np.slots; p.paidAmount = np.paidAmount; p.paidDate = np.paidDate; p.method = p.method || "Cashfree";
         p.notes = (p.notes ? p.notes + "; " : "") + label(t) + (use < num(t.amount) ? ", ₹" + use + " applied here" : "");
         touched[p.id] = p;
       });
@@ -368,6 +368,27 @@ function cashfreeApply(db, txns, S) {
   return { payments: out, matched: matched, unmatched: unmatched };
 }
 function paymentOutstanding(p) { return Math.max(0, num(p.amount) - num(p.paidAmount)); }
+// Part payments ("slots") on one charge: stored as JSON in p.slots, e.g. [{"amount":75000,"date":"2026-11-17","method":"UPI"}].
+// paidAmount and paidDate are kept in step with the slots (sum and latest date), so every total keeps working.
+// A row saved before slots existed counts its paidAmount as one slot.
+function paymentSlots(p) {
+  var s = [];
+  try { s = p && p.slots ? JSON.parse(p.slots) : []; } catch (e) { s = []; }
+  if (!Array.isArray(s)) s = [];
+  s = s.filter(function (x) { return x && num(x.amount) > 0; }).map(function (x) { return { amount: num(x.amount), date: normDate(x.date) || "", method: x.method || "" }; });
+  if (!s.length && p && num(p.paidAmount) > 0) s = [{ amount: num(p.paidAmount), date: normDate(p.paidDate) || "", method: p.method || "" }];
+  return s;
+}
+function withSlots(p, slots) {
+  var o = {}; for (var k in p) o[k] = p[k];
+  var s = (slots || []).filter(function (x) { return x && num(x.amount) > 0; }).map(function (x) { return { amount: num(x.amount), date: normDate(x.date) || "", method: x.method || "" }; });
+  s.sort(function (a, b) { return String(a.date || "9999") < String(b.date || "9999") ? -1 : 1; });
+  var total = 0, last = ""; s.forEach(function (x) { total += x.amount; if (x.date && x.date > last) last = x.date; });
+  o.slots = s.length ? JSON.stringify(s) : "";
+  o.paidAmount = s.length ? Math.round(total * 100) / 100 : "";
+  o.paidDate = s.length ? last : "";
+  return o;
+}
 function paymentState(p, today) {
   var out = paymentOutstanding(p);
   if (out <= 0) return "Paid";
@@ -415,7 +436,9 @@ function tickedMilestone(m, date, stamp) {
 // onboarding-form step ticked at the submission time) and ticks for clients that already existed.
 function formAnswer(r, re) { var a = (r.answers || []).filter(function (x) { return re.test(x.question); })[0]; return a ? String(a.answer).trim() : ""; }
 function formIntake(db, responses, S, skip, makeId) {
-  var out = { clients: [], milestones: [], ids: [] };
+  var out = { clients: [], milestones: [], payments: [], ids: [] };
+  // New clients from the form start on the default plan (the first plan named VIP, else the first plan) with a fee at its price.
+  var defPlan = ((S && S.plans) || []).filter(function (p) { return /vip/i.test(p.name); })[0] || ((S && S.plans) || [])[0] || { name: "", price: 0 };
   var byEmail = {}, byName = {}, byForm = {};
   (db.clients || []).forEach(function (c) { if (c.email) byEmail[String(c.email).toLowerCase()] = c; byName[normName(c.name)] = c; if (c.formResponseId) byForm[c.formResponseId] = c; });
   (responses || []).forEach(function (r) {
@@ -428,8 +451,9 @@ function formIntake(db, responses, S, skip, makeId) {
     var c = (email && byEmail[email]) || (name && byName[normName(name)]);
     var isNew = !c;
     if (isNew) {
-      c = { id: makeId("c", r.id), name: name || email, business: formAnswer(r, /brand|business name/i), email: email, phone: formAnswer(r, /whatsapp|phone|mobile/i), aliases: "", plan: "", manager: "", startDate: date, firstLeadDate: "", endDate: "", contractValue: "", adAccountId: "", status: "active", notes: "Added automatically from the onboarding form.", createdAt: date, formResponseId: r.id };
+      c = { id: makeId("c", r.id), name: name || email, business: formAnswer(r, /brand|business name/i), email: email, phone: formAnswer(r, /whatsapp|phone|mobile/i), aliases: "", plan: defPlan.name, manager: "", startDate: date, firstLeadDate: "", endDate: "", contractValue: num(defPlan.price) || "", adAccountId: "", status: "active", notes: "Added automatically from the onboarding form.", createdAt: date, formResponseId: r.id };
       out.clients.push(c); byEmail[email] = c; byName[normName(c.name)] = c;
+      if (num(defPlan.price) > 0) out.payments.push({ id: makeId("p", r.id), clientId: c.id, kind: "new", description: defPlan.name + " fee", amount: num(defPlan.price), dueDate: date, paidAmount: "", paidDate: "", method: "", notes: "Added automatically from the onboarding form", slots: "" });
     } else if (!c.formResponseId) {
       var u = {}; for (var k in c) u[k] = c[k];
       u.formResponseId = r.id; if (!u.email) u.email = email; if (!u.phone) u.phone = formAnswer(r, /whatsapp|phone|mobile/i);
@@ -564,4 +588,4 @@ function computeReminders(db, today, S) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher };
+if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots };
