@@ -543,11 +543,21 @@ function pageClient(id) {
   if (!c) return `<div class="error">Client not found.</div><p><a href="#/clients">← All clients</a></p>`;
   const tab = UI.clientTab;
   const body = { overview: clientOverview, milestones: clientMilestonesTab, calls: clientCalls, attendance: clientAttendance, results: clientResults, meta: clientMeta, budget: clientBudget, payments: clientPayments, reminders: clientReminders }[tab] || clientOverview;
-  return `<p class="small" style="margin:0 0 8px"><a href="#/clients">← All clients</a></p>
+  const others = DB.clients.filter((x) => x.id !== c.id).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  return `<div class="row" style="justify-content:space-between;align-items:center;margin:0 0 8px"><a class="small" href="#/clients">← All clients</a>
+    <input type="search" id="jumpClient" list="jumpClientList" placeholder="Search another client…" autocomplete="off" style="width:280px;max-width:100%" oninput="jumpToClient(this.value)" onkeydown="if(event.key==='Enter')jumpToClient(this.value,true)">
+    <datalist id="jumpClientList">${others.map((x) => `<option value="${h(x.name)}">${h([x.business, x.plan].filter(Boolean).join(" · "))}</option>`).join("")}</datalist></div>
   <div class="head"><div><h1>${h(c.name)}</h1><p class="sub">${h(c.business || "")} <span class="badge navy">${h(c.plan || "")}</span> ${lcBadge(c)} ${c.manager ? "· Manager: " + h(c.manager) : ""} · ${fmtDate(c.startDate)} → ${fmtDate(c.endDate)}</p></div>
     <div class="row"><a class="btn" href="#/mirror/${h(c.id)}">Mirror report</a><button onclick="renewClient('${h(c.id)}')">Renew / upgrade</button><button onclick="editClient('${h(c.id)}')">Edit</button></div></div>
   <div class="tabs">${CLIENT_TABS.map(([k, l]) => `<button class="${tab === k ? "active" : ""}" onclick="UI.clientTab='${k}';rerender()">${l}</button>`).join("")}</div>
   ${body(c)}`;
+}
+// Search box on a client's page: picking a name (or Enter on a partial match) opens that client on the same tab.
+function jumpToClient(q, loose) {
+  const t = String(q || "").trim().toLowerCase(); if (!t) return;
+  const exact = DB.clients.find((x) => String(x.name).toLowerCase() === t);
+  const hit = exact || (loose ? DB.clients.find((x) => [x.name, x.business, x.aliases, x.email].join(" ").toLowerCase().includes(t)) : null);
+  if (hit) location.hash = "#/client/" + hit.id;
 }
 function clientOverview(c) {
   const ms = clientMilestones(DB, c.id); const m = currentMilestone(ms); const st = stuckInfo(DB, c, TODAY, S);
