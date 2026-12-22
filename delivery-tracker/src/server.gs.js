@@ -181,6 +181,17 @@ function doPost(e) {
     if (b.action === "metaFunds") return json({ ok: true, n: patchClients(b.updates) });
     if (b.action === "upsert") return json({ ok: true, n: upsertMany(b.table, [b.record]) });
     if (b.action === "bulk") return json({ ok: true, n: upsertMany(b.table, b.records || []) });
+    if (b.action === "replaceClients") {
+      if (role !== "full") throw new Error("Not allowed");
+      var keepIds = {}; (b.keep || []).forEach(function (id) { keepIds[String(id)] = 1; });
+      if (!Object.keys(keepIds).length) throw new Error("No clients to keep");
+      var removed = {};
+      TABLES.forEach(function (t) {
+        if (t === "settings") return;
+        removed[t] = deleteRowsWhere(t, t === "clients" ? function (r) { return !!keepIds[String(r.id)]; } : function (r) { return !r.clientId || !!keepIds[String(r.clientId)]; });
+      });
+      return json({ ok: true, removed: removed });
+    }
     if (b.action === "delete") { deleteRow(b.table, b.id); return json({ ok: true }); }
     if (b.action === "sendReminders") { lock.releaseLock(); return json({ ok: true, result: runReminders() }); }
     if (b.action === "syncZoom") { lock.releaseLock(); return json({ ok: true, result: syncZoom() }); }
