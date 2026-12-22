@@ -1450,7 +1450,23 @@ async function resetTemplate(k) { S.templates[k] = JSON.parse(JSON.stringify(DEF
 function exportJson() { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(DB, null, 1)], { type: "application/json" })); a.download = "delivery-tracker-backup-" + TODAY + ".json"; a.click(); }
 function importJson() {
   const inp = document.createElement("input"); inp.type = "file"; inp.accept = ".json";
-  inp.onchange = async () => { const d = JSON.parse(await inp.files[0].text()); if (!confirm("Restore this backup? Records with the same id are replaced.")) return; for (const t of TABLE_NAMES) if ((d[t] || []).length) await saveRecs(t, d[t]); normalise(); render(); toast("Restored"); };
+  inp.onchange = async () => {
+    const d = JSON.parse(await inp.files[0].text());
+    // A file with "replaceClients": true is a full client list: clients not in it are removed, with their milestones,
+    // payments, calls and other records. Download a backup first if you may want them back.
+    const keep = d.replaceClients ? new Set((d.clients || []).map((c) => c.id)) : null;
+    const gone = keep ? DB.clients.filter((c) => !keep.has(c.id)) : [];
+    const msg = keep ? `Replace the client list with the ${keep.size} clients in this file?\n\n${gone.length} clients will be removed with all their records:\n${gone.map((c) => c.name).join(", ")}` : "Restore this backup? Records with the same id are replaced.";
+    if (!confirm(msg)) return;
+    for (const t of TABLE_NAMES) if ((d[t] || []).length) await saveRecs(t, d[t]);
+    if (keep) {
+      DB.clients = DB.clients.filter((c) => keep.has(c.id));
+      for (const t of TABLE_NAMES) if (t !== "clients" && t !== "settings") DB[t] = DB[t].filter((r) => !r.clientId || keep.has(r.clientId));
+      persistLocal();
+      if (isSheet()) queueSheet({ action: "replaceClients", keep: [...keep] });
+    }
+    normalise(); render(); toast(keep ? `Client list replaced: ${keep.size} clients, ${gone.length} removed` : "Restored");
+  };
   inp.click();
 }
 
