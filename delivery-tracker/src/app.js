@@ -169,7 +169,7 @@ async function saveSettings() { await save("settings", { id: "main", json: JSON.
 
 // ====================== router ======================
 const ROUTES = {
-  "": pageDashboard, clients: pageClients, client: pageClient, milestones: pageMilestones, meta: pageMeta, "meta-connect": pageMetaConnect, results: pageResults,
+  "": pageDashboard, clients: pageClients, client: pageClient, milestones: pageMilestones, meta: pageMeta, "meta-connect": pageMetaConnect, hts: pageHTS, results: pageResults,
   calls: pageCalls, attendance: pageAttendance, foundation: pageFoundation, mirror: pageMirror, payments: pagePayments, reminders: pageReminders, settings: pageSettings,
 };
 function route() { const p = location.hash.replace(/^#\/?/, "").split("/"); return { name: p[0] || "", arg: decodeURIComponent(p[1] || "") }; }
@@ -363,7 +363,7 @@ function trendBlock(rows, metrics, metricKey, setter, opts) {
 }
 
 // ====================== shared bits ======================
-const LC_BADGE = { New: "gold", Active: "green", "Renewal due": "amber", "Term ended": "red", Churned: "", Paused: "", "Starting soon": "gold" };
+const LC_BADGE = { "Our business": "navy", New: "gold", Active: "green", "Renewal due": "amber", "Term ended": "red", Churned: "", Paused: "", "Starting soon": "gold" };
 function lcBadge(c) { const l = lifecycle(c, TODAY, S); return `<span class="badge ${LC_BADGE[l] || ""}">${h(l)}</span>`; }
 const CALL_STATUS = { held: ["Held", "green"], missed_us: ["Missed: our side", "red"], noshow_client: ["Client no-show", "amber"], rescheduled: ["Rescheduled", ""], scheduled: ["Scheduled", "gold"] };
 function callBadge(s) { const x = CALL_STATUS[s] || [s, ""]; return `<span class="badge ${x[1]}">${h(x[0])}</span>`; }
@@ -453,7 +453,7 @@ function pageDashboard() {
   <h3 style="margin:20px 0 8px">Client results, all clients</h3>
   ${metricTiles(perf, PERF_METRICS, ["adSpend", "leads", "cpl", "sales", "revenue", "cash", "roas"])}
   <h3 style="margin:20px 0 8px">Meta ads, all clients</h3>
-  ${metricTiles(DB.meta, META_METRICS, ["spend", "leads", "cpl", "ctr", "cpm", "purchases", "roas"])}
+  ${metricTiles(DB.meta.filter((r) => !isInternal(clientById(r.clientId))), META_METRICS, ["spend", "leads", "cpl", "ctr", "cpm", "purchases", "roas"])}
   <div class="dash-h">Delivery and calls</div>
   <div class="cols2">
     <div class="card"><h3>Review calls · ${h(periodLabel(sel, g))}</h3><div class="tiles">
@@ -473,7 +473,7 @@ function pageClients() {
   if (f.plan) list = list.filter((c) => c.plan === f.plan);
   if (f.lc) list = list.filter((c) => lifecycle(c, TODAY, S) === f.lc);
   if (f.mgr) list = list.filter((c) => c.manager === f.mgr);
-  list.sort((a, b) => a.name.localeCompare(b.name));
+  list.sort((a, b) => (isInternal(b) - isInternal(a)) || a.name.localeCompare(b.name)); // HT Syndicate's own entry first
   const lcs = ["New", "Active", "Renewal due", "Term ended", "Starting soon", "Paused", "Churned"];
   return `${needsSetupNotice()}<div class="head"><div><h1>Clients</h1><p class="sub">${DB.clients.length} clients. Click a row for that client's full view.</p></div><button class="primary" onclick="editClient()">+ Add client</button></div>
   <div class="filters"><input type="search" placeholder="Search" value="${h(f.q || "")}" oninput="UI.filters.q=this.value;clearTimeout(window._qt);window._qt=setTimeout(()=>{rerender();const i=document.querySelector('.filters input');i.focus();i.setSelectionRange(i.value.length,i.value.length)},250)">
@@ -498,6 +498,11 @@ function pageClients() {
 
 function editClient(id) {
   const c = id ? clientById(id) : null;
+  if (isInternal(c)) return openForm("Edit " + c.name, [
+    { k: "name", label: "Name", req: 1 }, { k: "business", label: "Description" },
+    { k: "adAccountId", label: "Our Meta ad account ID", help: "e.g. act_1234567890. You can also pick it on Meta integration." },
+    { k: "notes", label: "Notes", type: "textarea", rows: 3 },
+  ], c, async (v) => { await save("clients", Object.assign({}, c, v, { adAccountId: v.adAccountId ? normAcct(v.adAccountId) : "" })); toast("Saved"); });
   const isNew = !c;
   const fields = [
     { k: "name", label: "Client name", req: 1 },
@@ -546,6 +551,7 @@ const CLIENT_TABS = [["overview", "Overview"], ["milestones", "Milestones"], ["c
 function pageClient(id) {
   const c = clientById(id);
   if (!c) return `<div class="error">Client not found.</div><p><a href="#/clients">← All clients</a></p>`;
+  if (isInternal(c)) return `<p><a class="small" href="#/clients">← All clients</a></p>${pageHTS()}`;
   const tab = UI.clientTab;
   const body = { overview: clientOverview, milestones: clientMilestonesTab, calls: clientCalls, attendance: clientAttendance, results: clientResults, meta: clientMeta, budget: clientBudget, payments: clientPayments, reminders: clientReminders }[tab] || clientOverview;
   const others = DB.clients.filter((x) => x.id !== c.id).sort((a, b) => String(a.name).localeCompare(String(b.name)));
@@ -1175,9 +1181,10 @@ const metaNoAccess = (msg) => /#200|ads_read|ads_management|permission/i.test(St
 function ccClientIds() {
   const errs = metaErrors(), ids = new Set();
   DB.clients.forEach((c) => {
+    if (isInternal(c)) return;
     if (!metaToken()) { if (DB.meta.some((r) => r.clientId === c.id)) ids.add(c.id); return; }
     const acct = normAcct(c.adAccountId);
-    if (!acct || c.status === "churned" || metaNoAccess(errs[c.id])) return;
+    if (!acct || c.status === "churned" || isInternal(c) || metaNoAccess(errs[c.id])) return;
     if (META_ACCOUNTS.length && !META_ACCOUNTS.some((a) => a.id === acct)) return;
     ids.add(c.id);
   });
@@ -1207,6 +1214,61 @@ function pageMeta() {
   ${trendBlock(rows, META_METRICS, UI.metaMetric, "UI.metaMetric")}</details>
   ${!scope ? `<div class="section"><h2>Meta budgets</h2><span class="muted small">reminder goes to the client at ≤ ${S.budgetDaysWarn} days left</span></div>
   <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th><th class="n">Remaining</th><th class="n">Avg daily spend</th><th class="n">Days left</th><th>Data up to</th><th></th></tr></thead><tbody>${budgets.map(({ c, b }) => `<tr><td><a href="#/client/${h(c.id)}" onclick="UI.clientTab='budget'"><b>${h(c.name)}</b></a></td><td class="n">${fmtMoney(b.remaining)}</td><td class="n">${fmtMoney(b.avgDaily)}</td><td class="n">${b.daysLeft === null ? "–" : `<span class="${b.daysLeft <= S.budgetDaysWarn ? "down" : ""}">${Math.floor(b.daysLeft)}</span>`}</td><td>${fmtDate(b.lastData)}</td><td><button class="sm" onclick="editBudget('${h(c.id)}')">+ Top-up</button></td></tr>`).join("") || '<tr><td colspan="6" class="empty">No budgets logged. Add top-ups on each client\'s Meta budget tab.</td></tr>'}</tbody></table></div>` : ""}`;
+}
+
+// ====================== HT Syndicate (our own business) ======================
+// The agency's own entry in the client list has plan "Internal". It never counts as a live client;
+// it holds HT Syndicate's own Meta ad account. Its page shows cash collected (Cashfree + manual payments) and our ads.
+const isInternal = (c) => !!c && c.plan === "Internal";
+const htsClient = () => DB.clients.find(isInternal);
+function htsSlots() {
+  const out = [];
+  clientPays().forEach((p) => { const c = clientById(p.clientId); if (!c || isInternal(c)) return; paymentSlots(p).forEach((x) => { if (x.date) out.push({ date: x.date, amount: x.amount, method: x.method || p.method || "", client: c.name, cid: c.id, what: paymentProgram(p) }); }); });
+  return out.sort((a, b) => (a.date < b.date ? 1 : -1));
+}
+function htsCashBlock() {
+  const slots = htsSlots();
+  const inK = (k, g) => sum(slots.filter((x) => inPeriod(x.date, k, g)), "amount");
+  const wk = periodKey(TODAY, "week"), mo = periodKey(TODAY, "month"), yr = periodKey(TODAY, "year");
+  const lwk = shiftPeriod(wk, "week", -1), lmo = shiftPeriod(mo, "month", -1);
+  const pays = clientPays().filter((p) => !isInternal(clientById(p.clientId)));
+  const outstanding = sum(pays, (p) => paymentOutstanding(p));
+  const overdue = pays.filter((p) => paymentOutstanding(p) > 0 && p.dueDate && normDate(p.dueDate) < TODAY);
+  const unmatched = DB.payments.filter((p) => !p.clientId && !/ignored/i.test(p.notes || "")).length;
+  const weekKeys = lastKeys("week", 12, wk), monthKeys = lastKeys("month", 12, mo);
+  const cfLine = isSheet() ? (CASHFREE ? `Cashfree is connected: the Google Sheet pulls every successful payment each hour and marks it against the client's fees.` : `Cashfree isn't connected yet. It needs CASHFREE_CLIENT_ID and CASHFREE_CLIENT_SECRET in Apps Script → Project settings → Script properties (never in this site).`) : `Connect the Google Sheet in Settings to pull Cashfree payments.`;
+  return `<div class="section"><h2>Cash collected</h2><span class="muted small">all client payments: Cashfree and the ones added by hand</span></div>
+  <div class="notice">${cfLine}${unmatched ? ` ${unmatched} Cashfree payment${unmatched > 1 ? "s" : ""} still need a client on the <a href="#/payments">Payments</a> page.` : ""} ${isSheet() ? `<button class="sm" onclick="syncCashfreeNow()">Pull from Cashfree now</button>` : ""}</div>
+  <div class="tiles cc-tiles">
+    ${tile("This week (so far)", fmtMoney(inK(wk, "week"), true), `last week ${fmtMoney(inK(lwk, "week"), true)}`)}
+    ${tile("This month (so far)", fmtMoney(inK(mo, "month"), true), `${h(periodLabel(lmo, "month"))}: ${fmtMoney(inK(lmo, "month"), true)}`)}
+    ${tile("This year", fmtMoney(inK(yr, "year"), true), `${slots.filter((x) => inPeriod(x.date, yr, "year")).length} payments`)}
+    ${tile("Still to collect", fmtMoney(outstanding, true), overdue.length ? `${overdue.length} overdue · ${fmtMoney(sum(overdue, (p) => paymentOutstanding(p)), true)}` : "nothing overdue", overdue.length ? "alert" : "", "location.hash='#/payments'")}
+  </div>
+  <div class="cols2 cc-charts" style="margin-top:16px">
+    ${barChart("Cash collected per week", weekKeys.map((k) => ({ label: periodLabel(k, "week") + (k === wk ? " (so far)" : ""), short: shortLabel(k, "week"), value: inK(k, "week"), cur: k === wk, tip: slots.filter((x) => inPeriod(x.date, k, "week")).length + " payments" })), "money", { W: 540, H: 230, labels: true })}
+    ${barChart("Cash collected per month", monthKeys.map((k) => ({ label: periodLabel(k, "month") + (k === mo ? " (so far)" : ""), short: shortLabel(k, "month"), value: inK(k, "month"), cur: k === mo, tip: slots.filter((x) => inPeriod(x.date, k, "month")).length + " payments" })), "money", { W: 540, H: 230, labels: true })}
+  </div>
+  <details class="fold"><summary>Latest payments (${Math.min(15, slots.length)}) <span class="muted">click to open</span></summary>
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Date</th><th>Client</th><th>For</th><th>Method</th><th class="n">Amount</th></tr></thead><tbody>${slots.slice(0, 15).map((x) => `<tr><td>${fmtDate(x.date)}</td><td><a href="#/client/${h(x.cid)}" onclick="UI.clientTab='payments'"><b>${h(x.client)}</b></a></td><td>${h(x.what)}</td><td>${h(x.method)}</td><td class="n">${fmtMoney(x.amount)}</td></tr>`).join("") || '<tr><td colspan="5" class="empty">No payments yet.</td></tr>'}</tbody></table></div></details>`;
+}
+function htsMetaBlock(c) {
+  if (!c) return `<div class="section"><h2>Our Meta ads</h2></div><div class="notice warn">HT Syndicate isn't in the client list yet, so there's no ad account to read.</div>`;
+  const acct = normAcct(c.adAccountId), errs = metaErrors();
+  const daily = byClient(DB, "meta", c.id);
+  const rows = UI.gran === "week" ? metaWeekRows(daily) : daily;
+  const a = META_ACCOUNTS.find((x) => x.id === acct);
+  const head = `<div class="section"><h2>Our Meta ads</h2><span class="muted small">${acct ? `ad account ${h(a ? a.name : acct)} · <a href="#/meta-connect">change</a>` : `<a href="#/meta-connect">link our ad account</a>`}</span></div>`;
+  if (!acct) return head + `<div class="notice warn">No ad account linked to HT Syndicate. <a href="#/meta-connect">Link it on Meta integration</a>.</div>`;
+  if (metaNoAccess(errs[c.id])) return head + `<div class="notice warn">The Meta login saved in this browser can't read this ad account. Its owner has to give your login access in Meta Business Settings.</div>`;
+  if (!daily.length) return head + `<div class="notice">No numbers yet for this ad account. ${metaToken() ? `<button class="sm" onclick="metaPull()">Pull now</button>` : `<a href="#/meta-connect">Connect Meta</a> to pull them.`}</div>`;
+  return head + periodControls() + metricTiles(rows, META_METRICS, CC_KEYS).replace('class="tiles"', 'class="tiles cc-tiles"') + `<div style="margin-top:16px">${ccCharts(rows)}</div>`;
+}
+function pageHTS() {
+  if (!UI.ccInit) { UI.ccInit = true; if (UI.gran !== "week") { UI.gran = "week"; UI.period = null; } }
+  const c = htsClient();
+  return `<div class="head"><div><h1>HT Syndicate</h1><p class="sub">Our own business: cash collected from clients and our own Meta ads.</p></div>${c ? `<div class="row"><button onclick="editClient('${h(c.id)}')">Edit entry</button></div>` : ""}</div>
+  ${htsCashBlock()}${htsMetaBlock(c)}`;
 }
 
 // ====================== Results (client business performance) ======================
