@@ -172,6 +172,7 @@ function settingsFrom(db) {
 // ---------- clients ----------
 function byClient(db, table, cid) { return (db[table] || []).filter(function (r) { return r.clientId === cid; }); }
 function lifecycle(c, today, S) {
+  if (c.plan === "Internal") return "Our business"; // HT Syndicate's own entry (our ad account), never a live client
   if (c.status === "churned") return "Churned";
   if (c.status === "paused") return "Paused";
   if (c.startDate && daysBetween(today, c.startDate) > 0) return "Starting soon";
@@ -189,7 +190,7 @@ function dedupeMeta(rows) {
   rows.forEach(function (r) { if (String(r.id).indexOf("mcpw_") !== 0) daily[r.clientId + "|" + weekStart(normDate(r.date))] = true; });
   return rows.filter(function (r) { return String(r.id).indexOf("mcpw_") !== 0 || !daily[r.clientId + "|" + normDate(r.date)]; });
 }
-function isLive(c, today, S) { var l = lifecycle(c, today, S); return l !== "Churned" && l !== "Term ended"; }
+function isLive(c, today, S) { var l = lifecycle(c, today, S); return l !== "Churned" && l !== "Term ended" && l !== "Our business"; }
 
 // ---------- milestones ----------
 function clientMilestones(db, cid) {
