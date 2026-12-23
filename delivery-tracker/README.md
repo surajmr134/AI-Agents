@@ -14,7 +14,8 @@ Until the Sheet is connected, the page keeps data in your browser only. Use **Lo
 | Dashboard | Live / new / renewal-due / ended clients, stuck clients, low Meta budgets, overdue payments, our billing and cash, all clients' results and Meta numbers, where clients are in delivery, delays by us vs clients, review-call show rate, a "needs attention" list |
 | Clients | Every client with plan, status, current stage, plan end, Meta budget left, last review call, paid vs contract. Each client has its own tabs: overview, milestones, review calls, attendance, results, Meta ads, Meta budget, payments, reminders. **Renew / upgrade** extends the term and adds the payment |
 | Milestones | The step every live client is on, who it's waiting on (us or the client), days overdue, and which steps run late most often |
-| Meta Command Centre | Spend, impressions, reach, clicks, CTR, CPC, CPM, leads, CPL, purchases, cost per purchase, purchase value, ROAS, by week / month / year, for all clients or one, plus a client-by-client comparison and every client's budget runway |
+| Meta integration | Connect Meta (token), see which clients are linked, live, or missing fresh data, and link each client to their ad account. Also the Meta pack file, the Sheet's daily sync and CSV / by-hand entry |
+| Meta Command Centre | Opens on weekly: spend, impressions, reach, frequency, clicks, CTR, leads and CPL for the chosen week with the change vs the week before, a bar chart for each one over the last 12 weeks (value on every bar), a week-by-week table, a client-by-client comparison and every client's budget runway. Purchases, CPC, CPM and ROAS sit in a fold below. Monthly and yearly views work the same way |
 | Results | Client's ad spend, leads, CPL, sales, cost per sale, revenue, cash collected, ROAS, by week / month / year |
 | Review calls | Every weekly 1:1, what was discussed, action items, and whether it was held, missed by us, or a client no-show |
 | Attendance | Live calls (Wed & Fri), daily mock call rooms and 1:1s: attended / missed per client. Each client has a printable **Mirror report** with their attendance, action items done, and steps they delayed |
@@ -51,14 +52,14 @@ After changing `Code.gs` later: paste the new version, then **Deploy → Manage 
 The Meta Command Centre reads straight from Meta in the browser. No Google Sheet or script is involved.
 
 1. Get a Meta access token with `ads_read`. The token needs access to every client ad account. For a token that doesn't expire, use **Meta Business Settings → Users → System users → Add**. Make the system user an admin, assign it all client ad accounts, then click **Generate token** with `ads_read` and expiry set to never.
-2. In the tracker, go to **Settings → Meta**. Paste the token, then click **Save and pull data**. The token is saved in that browser only and is sent only to Meta.
-3. In the **Meta Command Centre**, link each client to their ad account. The page suggests matches by name.
+2. In the tracker, open **Meta integration** (under Performance in the menu). Paste the token, then click **Save and pull data**. The token is saved in that browser only and is sent only to Meta.
+3. On the same page, link each client to their ad account. The page suggests matches by name, and the filters show who is not linked yet or has no fresh data.
 
-The tracker pulls the last 6 months the first time. After that it refreshes by itself when it's opened and every 3 hours while it stays open. Daily rows are saved with the rest of the tracker's data, so the weekly, monthly and yearly comparisons keep working. If the ad account has a spending limit, the funds left on it feed the low-budget reminders.
+The tracker pulls the last 6 months the first time. After that it refreshes by itself when it's opened and every 3 hours while it stays open. Daily rows are saved with the rest of the tracker's data, so the weekly, monthly and yearly comparisons keep working. Each pull also asks Meta for the reach of every Monday-to-Sunday week (kept in that browser), because adding up daily reach counts a person once per day. The Command Centre's weekly reach and frequency (impressions ÷ reach) use those weekly figures; monthly and yearly reach still add up daily reach. If the ad account has a spending limit, the funds left on it feed the low-budget reminders.
 
 ### Meta pack file (no token needed)
 
-A Meta pack is a JSON file of weekly numbers per ad account (spend, impressions, reach, clicks, leads, purchases, purchase value), pulled for you through the Meta MCP connector. In the Meta Command Centre, click **Load Meta pack file** and pick the file. Each ad account is matched to a client, or you can add it as a new client or skip it. Weekly rows are stored with ids `mcpw_<client>_<monday>`. Once live daily numbers arrive for the same client and week (token pull or the Sheet's daily sync), the weekly row is hidden, so nothing is counted twice. Pack files hold client ad data: keep them out of this repository.
+A Meta pack is a JSON file of weekly numbers per ad account (spend, impressions, reach, clicks, leads, purchases, purchase value), pulled for you through the Meta MCP connector. On the Meta integration page, click **Load Meta pack file** and pick the file. Each ad account is matched to a client, or you can add it as a new client or skip it. Weekly rows are stored with ids `mcpw_<client>_<monday>`. Once live daily numbers arrive for the same client and week (token pull or the Sheet's daily sync), the weekly row is hidden, so nothing is counted twice. Pack files hold client ad data: keep them out of this repository.
 
 ## Flow automations
 

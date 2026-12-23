@@ -131,6 +131,9 @@ button.sm, .btn.sm { padding: 5px 10px; font-size: 13px; border-radius: 8px; }
 .chart .bar { fill: #2f3a7a; } .chart .bar.cur { fill: var(--gold); } .chart .bar:hover { fill: var(--gold-dark); }
 .chart .grid { stroke: #eceef4; } .chart .axis { fill: var(--muted); font-size: 11px; }
 .chart .ttl { font-weight: 600; color: var(--heading); font-size: 14px; }
+.chart .val { fill: var(--heading); font-size: 12px; font-weight: 600; }
+.chart.compact .axis { font-size: 12px; }
+.cc-charts { margin-top: 4px; }
 #tip { position: fixed; pointer-events: none; background: var(--navy); color: #fff; font-size: 12.5px; padding: 6px 10px; border-radius: 8px; z-index: 50; display: none; white-space: pre; box-shadow: 0 4px 16px rgba(0,0,0,.2); }
 .hbar { display: grid; grid-template-columns: 220px 1fr 40px; gap: 10px; align-items: center; font-size: 13.5px; margin: 6px 0; }
 .hbar .track { height: 10px; background: var(--soft); border-radius: 99px; overflow: hidden; }
