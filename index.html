@@ -1899,7 +1899,8 @@ async function metaPull(opts) {
     if (clientUpd.length) await saveRecs("clients", clientUpd);
     localStorage.setItem("dt_meta_wreach", JSON.stringify(META_WREACH));
     localStorage.setItem("dt_meta_pulled", new Date().toISOString());
-    if (!opts.quiet || errors.length) toast(`Meta: ${rows.length} days updated for ${linked.length} clients${errors.length ? ". Problems: " + errors.join("; ") : ""}`, !!errors.length);
+    const noAcc = Object.values(errMap).filter(metaNoAccess).length, other = errors.length - noAcc;
+    if (!opts.quiet || other) toast(`Meta: ${rows.length} days updated for ${linked.length - errors.length} clients.${noAcc ? ` ${noAcc} ad account${noAcc > 1 ? "s" : ""} without access are left out (see Meta integration).` : ""}${other ? ` ${other} other problem${other > 1 ? "s" : ""}, details on Meta integration.` : ""}`, !!other);
   } catch (e) { toast("Meta: " + e.message, true); }
   finally { metaPull.busy = false; if (["meta", "meta-connect", "client"].includes(route().name)) (opts.quiet ? softRerender() : rerender()); }
 }
@@ -2015,6 +2016,7 @@ function filterLinkRows(q) { q = normName(q); document.querySelectorAll("#linkro
 function linkState(c, last, errs) {
   const acct = normAcct(c.adAccountId), a = acct && META_ACCOUNTS.find((x) => x.id === acct);
   if (!acct) return { k: "unlinked", b: '<span class="badge amber">Not linked</span>' };
+  if (errs[c.id] && metaNoAccess(errs[c.id])) return { k: "care", b: '<span class="badge red">No access</span>', note: "Your Meta login can't read this ad account. Its owner has to give your login access in Meta Business Settings. Left out of the Command Centre until then." };
   if (errs[c.id]) return { k: "care", b: '<span class="badge red">Meta error</span>', note: errs[c.id] };
   if (metaToken() && META_ACCOUNTS.length && !a) return { k: "care", b: '<span class="badge red">Not visible</span>', note: "This token can't see the ad account. Give the system user access to it in Business Settings." };
   if (a && META_ACCT_STATUS[a.status]) return { k: "care", b: `<span class="badge red">${h(META_ACCT_STATUS[a.status])}</span>`, note: "Meta shows this ad account as " + META_ACCT_STATUS[a.status].toLowerCase() + "." };
@@ -2067,9 +2069,9 @@ function pageMetaConnect() {
 }
 
 // ====================== Meta Command Centre ======================
-function scopeSelect(key) {
+function scopeSelect(key, only) {
   const v = UI.filters[key] || "";
-  return `<select style="width:auto;font-weight:600" onchange="UI.filters['${key}']=this.value;rerender()"><option value="">All clients (macro)</option>${clientOptions().map(([id, n]) => `<option value="${h(id)}" ${v === id ? "selected" : ""}>${h(n)}</option>`).join("")}</select>`;
+  return `<select style="width:auto;font-weight:600" onchange="UI.filters['${key}']=this.value;rerender()"><option value="">All clients (macro)</option>${clientOptions().filter(([id]) => !only || only.has(id)).map(([id, n]) => `<option value="${h(id)}" ${v === id ? "selected" : ""}>${h(n)}</option>`).join("")}</select>`;
 }
 // Daily rows folded into one row per client per week (dated the Monday), with Meta's true weekly reach where we have it.
 function metaWeekRows(rows) {
@@ -2109,17 +2111,35 @@ function ccStatus() {
   if (metaToken() && !linked) return `<div class="notice warn">No client is linked to an ad account yet. <a href="#/meta-connect">Link them in Meta integration</a>.</div>`;
   return `<div class="notice">${metaToken() ? `Live from Meta · last pulled ${h(pulledAt())} · refreshes every 3 hours while the tracker is open <button class="sm" onclick="metaPull()">Pull now</button>` : "Showing the Meta numbers saved in the tracker."} · <a href="#/meta-connect">Manage integration</a></div>`;
 }
+// Meta's "no permission" answers (#200 / ads_read / ads_management): the connected login can't read that ad account.
+const metaNoAccess = (msg) => /#200|ads_read|ads_management|permission/i.test(String(msg || ""));
+// Clients the Command Centre shows. With a Meta token: only linked clients whose ad account the token can see and read.
+// Without one: every client that has Meta numbers saved (pack file, CSV, by hand).
+function ccClientIds() {
+  const errs = metaErrors(), ids = new Set();
+  DB.clients.forEach((c) => {
+    if (!metaToken()) { if (DB.meta.some((r) => r.clientId === c.id)) ids.add(c.id); return; }
+    const acct = normAcct(c.adAccountId);
+    if (!acct || c.status === "churned" || metaNoAccess(errs[c.id])) return;
+    if (META_ACCOUNTS.length && !META_ACCOUNTS.some((a) => a.id === acct)) return;
+    ids.add(c.id);
+  });
+  return ids;
+}
 function pageMeta() {
   if (!UI.ccInit) { UI.ccInit = true; if (UI.gran !== "week") { UI.gran = "week"; UI.period = null; } } // the Command Centre opens on weekly
-  const scope = UI.filters.metaScope || "";
-  const daily = scope ? byClient(DB, "meta", scope) : DB.meta;
+  const shown = ccClientIds();
+  const scope = UI.filters.metaScope && shown.has(UI.filters.metaScope) ? UI.filters.metaScope : "";
+  const daily = scope ? byClient(DB, "meta", scope) : DB.meta.filter((r) => shown.has(r.clientId));
+  const errs = metaErrors(), noAcc = metaToken() ? DB.clients.filter((c) => c.adAccountId && c.status !== "churned" && metaNoAccess(errs[c.id])) : [];
   const rows = UI.gran === "week" ? metaWeekRows(daily) : daily;
-  const last = DB.meta.map((r) => normDate(r.date)).sort().pop();
+  const last = daily.map((r) => normDate(r.date)).sort().pop();
   const ccMetrics = META_METRICS.filter((m) => CC_KEYS.includes(m.k));
   const budgets = liveClients().map((c) => ({ c, b: budgetInfo(DB, c.id, TODAY) })).filter((x) => x.b).sort((a, b) => (a.b.daysLeft === null ? 1e9 : a.b.daysLeft) - (b.b.daysLeft === null ? 1e9 : b.b.daysLeft));
   const g = UI.gran;
   return `${ccStatus()}<div class="head"><div><h1>Meta Command Centre</h1><p class="sub">Spend, reach, clicks and leads ${g === "week" ? "week by week" : g === "month" ? "month by month" : "year by year"}, for all clients or one. ${last ? "Latest data: " + fmtDate(last) + "." : ""}</p></div>
-  <div class="row">${scopeSelect("metaScope")}</div></div>
+  <div class="row">${scopeSelect("metaScope", shown)}</div></div>
+  ${noAcc.length ? `<p class="muted small" style="margin:-6px 0 14px">Showing ${shown.size} ad accounts your Meta login can read. ${noAcc.length} left out for no access (${noAcc.map((c) => h(c.name)).join(", ")}). <a href="#/meta-connect" onclick="UI.filters.linkShow='stale'">Details</a></p>` : ""}
   ${periodControls(g === "week" ? `<span class="spacer"></span><div class="seg">${[8, 12, 26].map((w) => `<button class="${ccWeeks() === w ? "on" : ""}" onclick="UI.metaWeeks=${w};rerender()">${w} weeks</button>`).join("")}</div>` : "")}${metricTiles(rows, META_METRICS, CC_KEYS).replace('class="tiles"', 'class="tiles cc-tiles"')}
   <div class="section"><h2>${g === "week" ? "Weekly" : g === "month" ? "Monthly" : "Yearly"} trends</h2><span class="muted small">last ${g === "week" ? ccWeeks() : periodCount(g)} ${g}s · gold bar = ${h(periodLabel(selectedPeriod(), g))} · hover a bar for details</span></div>
   ${ccCharts(rows)}
