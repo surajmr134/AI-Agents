@@ -277,6 +277,10 @@ body.side-min .sidebar nav a:hover::after { content: attr(data-label); position:
 body.side-min #conn { width: 34px; height: 34px; margin: 12px auto 0; border-radius: 50%; display: grid; place-items: center; }
 @media (max-width: 960px) { body { padding-left: 0; } .sidebar { width: auto; } }
 body.side-min #conn::after { content: "●"; font-size: 14px; }
+.chart .val.cur { fill: var(--gold-dark); }
+.chart .csub { font-size: 12.5px; color: var(--muted); margin: 3px 0 6px; line-height: 1.45; }
+.chart .csub b { color: var(--heading); }
+.chart.hero .ttl { font-size: 15px; }
 
 </style>
 </head>
@@ -1263,9 +1267,9 @@ function barChart(title, points, f, opts) {
     const r = Math.min(4, w / 2, hh);
     const path = hh > 0 ? `M${x},${H - B} V${yy + r} Q${x},${yy} ${x + r},${yy} H${x + w - r} Q${x + w},${yy} ${x + w},${yy + r} V${H - B} Z` : "";
     const showLabel = points.length <= 14 || i % Math.ceil(points.length / 12) === 0;
-    return `<g data-tip="${h(p.label + "\n" + title + ": " + fmtVal(p.value, f))}"><rect x="${L + i * bw}" y="${T}" width="${bw}" height="${H - T - B}" fill="transparent"/>${path ? `<path class="bar ${p.cur ? "cur" : ""}" d="${path}"/>` : ""}${showLabel ? `<text class="axis" x="${x + w / 2}" y="${H - 10}" text-anchor="middle">${h(p.short || p.label)}</text>` : ""}${opts.labels && hh > 0 ? `<text class="val" x="${x + w / 2}" y="${yy - 6}" text-anchor="middle">${h(fmtVal(v, f, true))}</text>` : ""}</g>`;
+    return `<g data-tip="${h(p.label + "\n" + title + ": " + fmtVal(p.value, f) + (p.tip ? "\n" + p.tip : ""))}"><rect x="${L + i * bw}" y="${T}" width="${bw}" height="${H - T - B}" fill="transparent"/>${path ? `<path class="bar ${p.cur ? "cur" : ""}" d="${path}"/>` : ""}${showLabel ? `<text class="axis" x="${x + w / 2}" y="${H - 10}" text-anchor="middle">${h(p.short || p.label)}</text>` : ""}${opts.labels && hh > 0 && (points.length <= 16 || p.cur) ? `<text class="val ${p.cur ? "cur" : ""}" x="${x + w / 2}" y="${yy - 6}" text-anchor="middle">${h(fmtVal(v, f, true))}</text>` : ""}</g>`;
   }).join("");
-  return `<div class="chart${opts.labels ? " compact" : ""}"><div class="ttl">${h(title)}</div><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${h(title)}">${grid}<line x1="${L}" x2="${W - 6}" y1="${H - B}" y2="${H - B}" stroke="#cfd3e0"/>${bars}</svg></div>`;
+  return `<div class="chart${opts.labels ? " compact" : ""} ${opts.cls || ""}"><div class="ttl">${h(title)}</div>${opts.sub ? `<div class="csub">${opts.sub}</div>` : ""}<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${h(title)}">${grid}<line x1="${L}" x2="${W - 6}" y1="${H - B}" y2="${H - B}" stroke="#cfd3e0"/>${bars}</svg></div>`;
 }
 function niceMax(v) { if (v <= 0) return 0; const p = Math.pow(10, Math.floor(Math.log10(v))); const n = v / p; return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p; }
 function shortLabel(k, g) { if (g === "week") { const p = k.split("-"); return +p[2] + "/" + +p[1]; } if (g === "month") return periodLabel(k, g).replace(/ (\d\d)(\d\d)$/, " '$2"); return k; }
@@ -1885,6 +1889,8 @@ async function metaPull(opts) {
         if (a && a.cap > 0) clientUpd.push(Object.assign({}, c, { metaFundsLeft: Math.max(0, (a.cap - a.spent) / 100), metaFundsAt: TODAY }));
       } catch (e) { errors.push(c.name + ": " + e.message); }
     }));
+    const errMap = {}; errors.forEach((e) => { const c = linked.find((x) => e.startsWith(x.name + ": ")); if (c) errMap[c.id] = e.slice(c.name.length + 2); });
+    localStorage.setItem("dt_meta_errors", JSON.stringify(errMap));
     if (rows.length) await saveRecs("meta", rows);
     if (clientUpd.length) await saveRecs("clients", clientUpd);
     localStorage.setItem("dt_meta_wreach", JSON.stringify(META_WREACH));
@@ -1902,7 +1908,19 @@ function suggestAccount(c) {
   META_ACCOUNTS.forEach((a) => { const words = (normAcctName(a.name) + " " + normAcctName(a.biz)).split(" ").filter((w) => w.length > 2); const hit = words.filter((w) => n.includes(w)).length; if (hit > score) { score = hit; best = a; } });
   return score ? best : null;
 }
-async function linkAccount(cid, acct) { const c = clientById(cid); await save("clients", Object.assign({}, c, { adAccountId: acct })); if (acct) await metaPull({ quiet: true }); rerender(); }
+async function linkAccount(cid, acct) {
+  const c = clientById(cid); if (!c) return;
+  const v = acct ? normAcct(String(acct).replace(/[^0-9a-z_]/gi, "")) : "";
+  if (acct && !/^act_\d+$/.test(v)) { toast("That isn't an ad account ID. It's the number after act_ in Ads Manager.", true); return rerender(); }
+  const other = v && DB.clients.find((x) => x.id !== cid && x.status !== "churned" && normAcct(x.adAccountId) === v);
+  if (other && !confirm(`${other.name} is already linked to this ad account. Link ${c.name} to it as well?`)) return rerender();
+  await save("clients", Object.assign({}, c, { adAccountId: v }));
+  toast(v ? `${c.name} linked to ${metaAcctName(v)}` : `${c.name} unlinked`);
+  if (v && metaToken()) await metaPull({ quiet: true });
+  rerender();
+}
+const metaAcctName = (id) => { const a = META_ACCOUNTS.find((x) => x.id === id); return a ? a.name : id; };
+
 // ---- Meta pack: weekly numbers pulled for us through the Meta MCP, loaded from a file (no token needed) ----
 // Rows get ids "mcpw_<client>_<monday>". Once live daily rows exist for a week, the logic layer hides the weekly row (dedupeMeta).
 function importMetaPack() {
@@ -1960,26 +1978,64 @@ const pulledAt = () => { const t = metaLastPull(); return t ? new Date(t).toLoca
 // ====================== Meta integration (connect + link ad accounts) ======================
 const normAcct = (id) => (id ? "act_" + String(id).trim().replace(/^act_/, "") : "");
 function metaLastByClient() { const out = {}; DB.meta.forEach((r) => { const d = normDate(r.date); if (!out[r.clientId] || d > out[r.clientId]) out[r.clientId] = d; }); return out; }
-function acctCell(c) {
+function acctCell(c, taken) {
+  taken = taken || {};
   const cur = normAcct(c.adAccountId);
   if (!META_ACCOUNTS.length) return `<input style="width:220px" placeholder="act_1234567890" value="${h(cur)}" onchange="linkAccount('${h(c.id)}',normAcct(this.value))">`;
   const known = META_ACCOUNTS.some((a) => a.id === cur);
-  return `<select style="width:auto;max-width:380px" onchange="linkAccount('${h(c.id)}',this.value)"><option value="">(not linked)</option>${cur && !known ? `<option value="${h(cur)}" selected>${h(cur)} (not visible to this token)</option>` : ""}${META_ACCOUNTS.map((a) => `<option value="${h(a.id)}" ${cur === a.id ? "selected" : ""}>${h(a.name)}${a.biz ? " · " + h(a.biz) : ""}</option>`).join("")}</select>`;
+  return `<select style="width:auto;max-width:380px" onchange="linkAccount('${h(c.id)}',this.value)"><option value="">(not linked)</option>${cur && !known ? `<option value="${h(cur)}" selected>${h(cur)} (not visible to this token)</option>` : ""}${META_ACCOUNTS.slice().sort((a, b) => a.name.localeCompare(b.name)).map((a) => `<option value="${h(a.id)}" ${cur === a.id ? "selected" : ""}>${h(a.name)}${a.biz ? " · " + h(a.biz) : ""}${taken[a.id] && cur !== a.id ? " (linked to " + h(taken[a.id].join(", ")) + ")" : ""}</option>`).join("")}</select>`;
+}
+const metaErrors = () => { try { return JSON.parse(localStorage.getItem("dt_meta_errors") || "{}"); } catch (e) { return {}; } };
+const META_ACCT_STATUS = { 2: "Disabled", 3: "Payment due", 7: "Under review", 8: "Pending settlement", 9: "Grace period", 100: "Closing", 101: "Closed" };
+// Ad account IDs already linked to a (non-churned) client: { act_…: [client names] }
+function metaTaken() { const t = {}; DB.clients.forEach((c) => { const a = normAcct(c.adAccountId); if (a && c.status !== "churned") (t[a] = t[a] || []).push(c.name); }); return t; }
+// Best name match among ad accounts not linked to anyone yet.
+function suggestFreeAccount(c, taken) {
+  const n = normAcctName(c.name + " " + (c.business || ""));
+  let best = null, score = 0;
+  META_ACCOUNTS.forEach((a) => { if (taken[a.id]) return; const words = (normAcctName(a.name) + " " + normAcctName(a.biz)).split(" ").filter((w) => w.length > 2); const hit = words.filter((w) => n.includes(w)).length; if (hit > score) { score = hit; best = a; } });
+  return score ? best : null;
+}
+async function linkAllSuggested() {
+  const taken = metaTaken(), upd = [];
+  DB.clients.filter((c) => c.status !== "churned" && !c.adAccountId).sort((a, b) => a.name.localeCompare(b.name)).forEach((c) => { const sg = suggestFreeAccount(c, taken); if (sg) { taken[sg.id] = [c.name]; upd.push(Object.assign({}, c, { adAccountId: sg.id })); } });
+  if (!upd.length) return toast("No name matches to link");
+  if (!confirm(`Link ${upd.length} clients to their suggested ad accounts?\n\n${upd.map((c) => c.name + " → " + metaAcctName(c.adAccountId)).join("\n")}`)) return;
+  await saveRecs("clients", upd); toast(`Linked ${upd.length} clients`);
+  if (metaToken()) await metaPull({ quiet: true });
+  rerender();
+}
+function manualAcct(cid) { const c = clientById(cid); if (!c) return; const v = prompt(`Ad account ID for ${c.name} (from Ads Manager, e.g. act_1234567890):`, c.adAccountId || ""); if (v !== null) linkAccount(cid, v.trim()); }
+function filterLinkRows(q) { q = normName(q); document.querySelectorAll("#linkrows tr[data-n]").forEach((tr) => (tr.style.display = !q || tr.dataset.n.includes(q) ? "" : "none")); }
+// One status per client: not linked, Meta error, account the token can't see, account problem at Meta, no data, stale, live.
+function linkState(c, last, errs) {
+  const acct = normAcct(c.adAccountId), a = acct && META_ACCOUNTS.find((x) => x.id === acct);
+  if (!acct) return { k: "unlinked", b: '<span class="badge amber">Not linked</span>' };
+  if (errs[c.id]) return { k: "care", b: '<span class="badge red">Meta error</span>', note: errs[c.id] };
+  if (metaToken() && META_ACCOUNTS.length && !a) return { k: "care", b: '<span class="badge red">Not visible</span>', note: "This token can't see the ad account. Give the system user access to it in Business Settings." };
+  if (a && META_ACCT_STATUS[a.status]) return { k: "care", b: `<span class="badge red">${h(META_ACCT_STATUS[a.status])}</span>`, note: "Meta shows this ad account as " + META_ACCT_STATUS[a.status].toLowerCase() + "." };
+  if (!last[c.id]) return { k: "care", b: '<span class="badge red">No data yet</span>', note: metaToken() ? "Click Pull now to load its numbers." : "" };
+  if (daysBetween(last[c.id], TODAY) > 3) return { k: "care", b: '<span class="badge red">No new data</span>', note: "Nothing since " + fmtDate(last[c.id]) + ". The ads may be off." };
+  return { k: "live", b: '<span class="badge green">Live</span>' };
 }
 function pageMetaConnect() {
   const cl = DB.clients.filter((c) => c.status !== "churned").sort((a, b) => a.name.localeCompare(b.name));
-  const linked = cl.filter((c) => c.adAccountId), last = metaLastByClient();
-  const stale = linked.filter((c) => !last[c.id] || daysBetween(last[c.id], TODAY) > 3);
+  const last = metaLastByClient(), errs = metaErrors(), taken = metaTaken();
+  const st = {}; cl.forEach((c) => (st[c.id] = linkState(c, last, errs)));
+  const linked = cl.filter((c) => c.adAccountId), care = cl.filter((c) => st[c.id].k === "care"), live = cl.filter((c) => st[c.id].k === "live");
   const f = UI.filters.linkShow || "";
-  const shown = cl.filter((c) => !f || (f === "unlinked" ? !c.adAccountId : f === "stale" ? stale.includes(c) : !!c.adAccountId));
-  const statusOf = (c) => !c.adAccountId ? '<span class="badge amber">Not linked</span>' : stale.includes(c) ? `<span class="badge red">${last[c.id] ? "No new data" : "No data yet"}</span>` : '<span class="badge green">Live</span>';
+  const shown = cl.filter((c) => !f || (f === "unlinked" ? !c.adAccountId : f === "stale" ? st[c.id].k === "care" : f === "live" ? st[c.id].k === "live" : !!c.adAccountId));
+  const sugs = {}; if (META_ACCOUNTS.length) cl.filter((c) => !c.adAccountId).forEach((c) => { const sg = suggestFreeAccount(c, taken); if (sg) sugs[c.id] = sg; });
+  const freeAccts = META_ACCOUNTS.filter((a) => !taken[a.id]).sort((a, b) => a.name.localeCompare(b.name));
+  const spend7 = (cid) => sum(byClient(DB, "meta", cid).filter((r) => normDate(r.date) >= addDays(TODAY, -7)), "spend");
   return `<div class="head"><div><h1>Meta integration</h1><p class="sub">Connect Meta once and link each client to their ad account. The Meta Command Centre reads its numbers from here.</p></div>
   <div class="row"><button class="primary" onclick="location.hash='#/meta'">Open Command Centre</button></div></div>
   <div class="tiles">
-    ${tile("Meta connection", metaToken() ? "Connected" : "Not connected", metaToken() ? "last pulled " + h(pulledAt()) : "paste a token below", metaToken() ? "" : "alert")}
+    ${tile("Meta connection", metaToken() ? "Connected" : isSheet() && META_TOKEN ? "Via the Sheet" : "Not connected", metaToken() ? "last pulled " + h(pulledAt()) : isSheet() && META_TOKEN ? "the Sheet syncs every morning" : "paste a token below", metaToken() || (isSheet() && META_TOKEN) ? "" : "alert")}
     ${tile("Clients linked", `${linked.length} / ${cl.length}`, cl.length - linked.length ? `${cl.length - linked.length} still to link` : "every client linked", cl.length - linked.length ? "warnt" : "", "UI.filters.linkShow='unlinked';rerender()")}
-    ${tile("Ad accounts visible", META_ACCOUNTS.length, metaToken() ? "through this token" : "after you connect")}
-    ${tile("Linked but no fresh data", stale.length, "nothing in the last 3 days", stale.length ? "alert" : "", "UI.filters.linkShow='stale';rerender()")}
+    ${tile("Ad accounts visible", META_ACCOUNTS.length, META_ACCOUNTS.length ? `${freeAccts.length} not linked to a client` : metaToken() ? "through this token" : "after you connect")}
+    ${tile("Live", live.length, "linked, data in the last 3 days", "", "UI.filters.linkShow='live';rerender()")}
+    ${tile("Need attention", care.length, "errors, no data, account issues", care.length ? "alert" : "", "UI.filters.linkShow='stale';rerender()")}
   </div>
   <div class="cols2" style="margin-top:20px">
     <div class="card"><h3>1. Connect Meta</h3>
@@ -1993,9 +2049,17 @@ function pageMetaConnect() {
       <p class="small" style="margin-bottom:0"><b>By hand.</b> Use <b>Import CSV</b> (an Ads Manager daily export) or <b>+ Add day</b> on a client's row below.</p></div>
   </div>
   <div class="section"><h2>2. Link clients to ad accounts</h2>
-    <div class="seg">${[["", "All"], ["unlinked", "Not linked"], ["stale", "No fresh data"], ["linked", "Linked"]].map(([v, l]) => `<button class="${f === v ? "on" : ""}" onclick="UI.filters.linkShow='${v}';rerender()">${l}</button>`).join("")}</div></div>
-  ${!META_ACCOUNTS.length ? `<p class="muted small" style="margin-top:-4px">Connect Meta above to pick ad accounts from a list. Until then you can type each ad account ID.</p>` : ""}
-  <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th><th>Status</th><th>Ad account</th><th>Suggested</th><th>Data up to</th><th></th></tr></thead><tbody>${shown.map((c) => { const sug = !c.adAccountId && META_ACCOUNTS.length && suggestAccount(c); return `<tr><td><a href="#/client/${h(c.id)}" onclick="UI.clientTab='meta'"><b>${h(c.name)}</b></a></td><td>${statusOf(c)}</td><td>${acctCell(c)}</td><td>${sug ? `<button class="sm" onclick="linkAccount('${h(c.id)}','${h(sug.id)}')">Use “${h(sug.name)}”</button>` : ""}</td><td>${last[c.id] ? fmtDate(last[c.id]) : "–"}</td><td style="white-space:nowrap"><button class="sm" onclick="importMetaCsv('${h(c.id)}')">Import CSV</button> <button class="sm" onclick="editMeta('${h(c.id)}')">+ Add day</button></td></tr>`; }).join("") || '<tr><td colspan="6" class="empty">No clients here.</td></tr>'}</tbody></table></div>`;
+    <div class="seg">${[["", "All", cl.length], ["unlinked", "Not linked", cl.length - linked.length], ["stale", "Need attention", care.length], ["live", "Live", live.length]].map(([v, l, n]) => `<button class="${f === v ? "on" : ""}" onclick="UI.filters.linkShow='${v}';rerender()">${l} (${n})</button>`).join("")}</div></div>
+  <div class="filters"><input type="search" style="width:240px" placeholder="Search client or ad account" oninput="filterLinkRows(this.value)">${Object.keys(sugs).length ? `<button class="sm" onclick="linkAllSuggested()">Link ${Object.keys(sugs).length} name matches</button>` : ""}${!META_ACCOUNTS.length ? `<span class="muted small">Connect Meta above to pick ad accounts from a list. Until then you can type each ad account ID.</span>` : ""}</div>
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th><th>Status</th><th>Ad account</th><th>Data up to</th><th class="n">Spend, last 7 days</th><th></th></tr></thead><tbody id="linkrows">${shown.map((c) => {
+    const s0 = st[c.id], sug = sugs[c.id], a = META_ACCOUNTS.find((x) => x.id === normAcct(c.adAccountId));
+    const key = normName(c.name + " " + (c.business || "") + " " + (a ? a.name + " " + (a.biz || "") : "") + " " + normAcct(c.adAccountId));
+    return `<tr data-n="${h(key)}"><td><a href="#/client/${h(c.id)}" onclick="UI.clientTab='meta'"><b>${h(c.name)}</b></a>${c.business ? `<div class="small muted">${h(c.business)}</div>` : ""}</td><td>${s0.b}${s0.note ? `<div class="small muted" style="max-width:260px">${h(s0.note)}</div>` : ""}</td>
+    <td><div class="row" style="gap:6px;flex-wrap:nowrap">${acctCell(c, taken)}${META_ACCOUNTS.length ? `<button class="sm" title="Type an ad account ID" onclick="manualAcct('${h(c.id)}')">ID</button>` : ""}</div>${sug ? `<button class="sm" style="margin-top:6px" onclick="linkAccount('${h(c.id)}','${h(sug.id)}')">Use “${h(sug.name)}”</button>` : ""}</td>
+    <td>${last[c.id] ? fmtDate(last[c.id]) : "–"}</td><td class="n">${c.adAccountId ? fmtMoney(spend7(c.id)) : "–"}</td>
+    <td style="white-space:nowrap">${c.adAccountId ? `<a class="btn sm" href="#/meta" onclick="UI.filters.metaScope='${h(c.id)}'">Charts</a> ` : ""}<button class="sm" onclick="importMetaCsv('${h(c.id)}')">Import CSV</button> <button class="sm" onclick="editMeta('${h(c.id)}')">+ Add day</button></td></tr>`; }).join("") || '<tr><td colspan="6" class="empty">No clients here.</td></tr>'}</tbody></table></div>
+  ${freeAccts.length ? `<details class="fold"><summary>Ad accounts not linked to any client (${freeAccts.length}) <span class="muted">click to open</span></summary>
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Ad account</th><th>Business</th><th>Meta status</th><th>Link to</th></tr></thead><tbody>${freeAccts.map((a) => `<tr><td><b>${h(a.name)}</b><div class="small muted">${h(a.id)}</div></td><td>${h(a.biz || "")}</td><td>${META_ACCT_STATUS[a.status] ? `<span class="badge red">${h(META_ACCT_STATUS[a.status])}</span>` : '<span class="badge green">Active</span>'}</td><td><select style="width:auto" onchange="if(this.value)linkAccount(this.value,'${h(a.id)}')"><option value="">Pick a client…</option>${cl.filter((c) => !c.adAccountId).map((c) => `<option value="${h(c.id)}">${h(c.name)}</option>`).join("")}</select></td></tr>`).join("")}</tbody></table></div></details>` : ""}`;
 }
 
 // ====================== Meta Command Centre ======================
@@ -2015,12 +2079,23 @@ function metaWeekRows(rows) {
   return Object.values(out).map((a) => { const wr = META_WREACH[a.clientId + "|" + a.date]; if (wr) a.reach = wr; return a; });
 }
 const CC_KEYS = ["spend", "leads", "impressions", "reach", "clicks", "ctr", "frequency", "cpl"];
+const ccWeeks = () => UI.metaWeeks || 12;
+// Leads get the big chart (with this week vs last week, the recent average and the best week); the rest sit in a grid underneath.
 function ccCharts(rows) {
-  const g = UI.gran, sel = selectedPeriod(), grouped = groupBy(rows, g);
-  const keys = lastKeys(g, periodCount(g), periodKey(TODAY, g));
-  const aggs = keys.map((k) => aggregate(grouped[k] || [], META_METRICS));
-  return `<div class="cols2 cc-charts">${CC_KEYS.map((key) => { const m = META_METRICS.find((x) => x.k === key);
-    return barChart(m.label + " per " + g, keys.map((k, i) => ({ label: periodLabel(k, g) + (k === periodKey(TODAY, g) ? " (so far)" : ""), short: shortLabel(k, g), value: aggs[i]._n ? aggs[i][m.k] : null, cur: k === sel })), m.f, { W: 540, H: 230, labels: true }); }).join("")}</div>`;
+  const g = UI.gran, sel = selectedPeriod(), prevK = shiftPeriod(sel, g, -1), curK = periodKey(TODAY, g), grouped = groupBy(rows, g);
+  const unit = g === "week" ? "week" : g === "month" ? "month" : "year";
+  const keys = lastKeys(g, g === "week" ? ccWeeks() : periodCount(g), curK);
+  const agg = {}; keys.concat([sel, prevK]).forEach((k) => (agg[k] = agg[k] || aggregate(grouped[k] || [], META_METRICS)));
+  const mm = (k) => META_METRICS.find((x) => x.k === k);
+  const pts = (k) => keys.map((p) => ({ label: periodLabel(p, g) + (p === curK ? " (so far)" : ""), short: shortLabel(p, g), value: agg[p]._n ? agg[p][k] : null, cur: p === sel, tip: agg[p]._n ? `Spend ${fmtVal(agg[p].spend, "money")} · Leads ${fmtVal(agg[p].leads, "int")} · CPL ${fmtVal(agg[p].cpl, "money")}` : "no data" }));
+  const line = (k) => { const m = mm(k); return `${h(periodLabel(sel, g))}: <b>${agg[sel]._n ? fmtVal(agg[sel][k], m.f) : "–"}</b> · ${change(agg[sel][k], agg[prevK][k], m.low)} vs the ${unit} before (${agg[prevK]._n ? fmtVal(agg[prevK][k], m.f) : "–"})`; };
+  const done = keys.filter((k) => k !== curK && agg[k]._n), recent = done.slice(-4);
+  const avg = recent.length ? sum(recent, (k) => agg[k].leads) / recent.length : null;
+  const best = done.reduce((b, k) => (!b || agg[k].leads > agg[b].leads ? k : b), null);
+  const leadSub = `${line("leads")}${avg !== null ? ` · average <b>${fmtVal(avg, "int")}</b> a ${unit} over the last ${recent.length}` : ""}${best && agg[best].leads ? ` · best: ${h(periodLabel(best, g))} (${fmtVal(agg[best].leads, "int")})` : ""}`;
+  if (!keys.some((k) => agg[k]._n)) return `<div class="notice">No Meta numbers for these ${unit}s yet. <a href="#/meta-connect">Open Meta integration</a> to link ad accounts and pull numbers.</div>`;
+  return `${barChart("Leads per " + unit, pts("leads"), "int", { W: 1000, H: 260, labels: true, sub: leadSub, cls: "hero" })}
+  <div class="cols2 cc-charts" style="margin-top:16px">${CC_KEYS.filter((k) => k !== "leads").map((key) => { const m = mm(key); return barChart(m.label + " per " + unit, pts(key), m.f, { W: 540, H: 230, labels: true, sub: line(key) }); }).join("")}</div>`;
 }
 function ccStatus() {
   const linked = DB.clients.filter((c) => c.adAccountId && c.status !== "churned").length;
@@ -2039,8 +2114,8 @@ function pageMeta() {
   const g = UI.gran;
   return `${ccStatus()}<div class="head"><div><h1>Meta Command Centre</h1><p class="sub">Spend, reach, clicks and leads ${g === "week" ? "week by week" : g === "month" ? "month by month" : "year by year"}, for all clients or one. ${last ? "Latest data: " + fmtDate(last) + "." : ""}</p></div>
   <div class="row">${scopeSelect("metaScope")}</div></div>
-  ${periodControls()}${metricTiles(rows, META_METRICS, CC_KEYS)}
-  <div class="section"><h2>${g === "week" ? "Weekly" : g === "month" ? "Monthly" : "Yearly"} trends</h2><span class="muted small">last ${periodCount(g)} ${g}s · gold bar = ${h(periodLabel(selectedPeriod(), g))} · hover a bar for details</span></div>
+  ${periodControls(g === "week" ? `<span class="spacer"></span><div class="seg">${[8, 12, 26].map((w) => `<button class="${ccWeeks() === w ? "on" : ""}" onclick="UI.metaWeeks=${w};rerender()">${w} weeks</button>`).join("")}</div>` : "")}${metricTiles(rows, META_METRICS, CC_KEYS)}
+  <div class="section"><h2>${g === "week" ? "Weekly" : g === "month" ? "Monthly" : "Yearly"} trends</h2><span class="muted small">last ${g === "week" ? ccWeeks() : periodCount(g)} ${g}s · gold bar = ${h(periodLabel(selectedPeriod(), g))} · hover a bar for details</span></div>
   ${ccCharts(rows)}
   <p class="muted small" style="margin-top:8px">Frequency = impressions ÷ reach. ${g === "week" ? (Object.keys(META_WREACH).length ? "Weekly reach comes straight from Meta for each Monday-to-Sunday week." : "Weekly reach adds up daily reach until Meta is connected in this browser, so frequency may read low.") : "Monthly and yearly reach add up daily reach, so one person reached on several days counts more than once and frequency reads low. Use the weekly view for frequency."}</p>
   ${trendBlock(rows, ccMetrics, "spend", "UI.metaMetric", { perClient: !scope, noChart: true, openTable: true })}
