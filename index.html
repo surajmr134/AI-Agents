@@ -281,6 +281,10 @@ body.side-min #conn::after { content: "●"; font-size: 14px; }
 .chart .csub { font-size: 12.5px; color: var(--muted); margin: 3px 0 6px; line-height: 1.45; }
 .chart .csub b { color: var(--heading); }
 .chart.hero .ttl { font-size: 15px; }
+.cc-tiles { grid-template-columns: repeat(4, 1fr); }
+.cc-charts .chart.wide { grid-column: 1 / -1; }
+table.t input[type=text], table.t select { padding: 7px 10px; font-size: 14px; }
+@media (max-width: 960px) { .cc-tiles { grid-template-columns: repeat(2, 1fr); } }
 
 </style>
 </head>
@@ -1267,7 +1271,7 @@ function barChart(title, points, f, opts) {
     const r = Math.min(4, w / 2, hh);
     const path = hh > 0 ? `M${x},${H - B} V${yy + r} Q${x},${yy} ${x + r},${yy} H${x + w - r} Q${x + w},${yy} ${x + w},${yy + r} V${H - B} Z` : "";
     const showLabel = points.length <= 14 || i % Math.ceil(points.length / 12) === 0;
-    return `<g data-tip="${h(p.label + "\n" + title + ": " + fmtVal(p.value, f) + (p.tip ? "\n" + p.tip : ""))}"><rect x="${L + i * bw}" y="${T}" width="${bw}" height="${H - T - B}" fill="transparent"/>${path ? `<path class="bar ${p.cur ? "cur" : ""}" d="${path}"/>` : ""}${showLabel ? `<text class="axis" x="${x + w / 2}" y="${H - 10}" text-anchor="middle">${h(p.short || p.label)}</text>` : ""}${opts.labels && hh > 0 && (points.length <= 16 || p.cur) ? `<text class="val ${p.cur ? "cur" : ""}" x="${x + w / 2}" y="${yy - 6}" text-anchor="middle">${h(fmtVal(v, f, true))}</text>` : ""}</g>`;
+    return `<g data-tip="${h(p.label + "\n" + title + ": " + fmtVal(p.value, f) + (p.tip ? "\n" + p.tip : ""))}"><rect x="${L + i * bw}" y="${T}" width="${bw}" height="${H - T - B}" fill="transparent"/>${path ? `<path class="bar ${p.cur ? "cur" : ""}" d="${path}"/>` : ""}${showLabel ? `<text class="axis" x="${x + w / 2}" y="${H - 10}" text-anchor="middle">${h(p.short || p.label)}</text>` : ""}${opts.labels && hh > 0 && (p.cur || (points.length <= 16 && fmtVal(v, f, true).length * 7 <= bw - 4)) ? `<text class="val ${p.cur ? "cur" : ""}" x="${x + w / 2}" y="${yy - 6}" text-anchor="middle">${h(fmtVal(v, f, true))}</text>` : ""}</g>`;
   }).join("");
   return `<div class="chart${opts.labels ? " compact" : ""} ${opts.cls || ""}"><div class="ttl">${h(title)}</div>${opts.sub ? `<div class="csub">${opts.sub}</div>` : ""}<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${h(title)}">${grid}<line x1="${L}" x2="${W - 6}" y1="${H - B}" y2="${H - B}" stroke="#cfd3e0"/>${bars}</svg></div>`;
 }
@@ -1981,7 +1985,7 @@ function metaLastByClient() { const out = {}; DB.meta.forEach((r) => { const d =
 function acctCell(c, taken) {
   taken = taken || {};
   const cur = normAcct(c.adAccountId);
-  if (!META_ACCOUNTS.length) return `<input style="width:220px" placeholder="act_1234567890" value="${h(cur)}" onchange="linkAccount('${h(c.id)}',normAcct(this.value))">`;
+  if (!META_ACCOUNTS.length) return `<input type="text" style="width:220px" placeholder="act_1234567890" value="${h(cur)}" onchange="linkAccount('${h(c.id)}',normAcct(this.value))">`;
   const known = META_ACCOUNTS.some((a) => a.id === cur);
   return `<select style="width:auto;max-width:380px" onchange="linkAccount('${h(c.id)}',this.value)"><option value="">(not linked)</option>${cur && !known ? `<option value="${h(cur)}" selected>${h(cur)} (not visible to this token)</option>` : ""}${META_ACCOUNTS.slice().sort((a, b) => a.name.localeCompare(b.name)).map((a) => `<option value="${h(a.id)}" ${cur === a.id ? "selected" : ""}>${h(a.name)}${a.biz ? " · " + h(a.biz) : ""}${taken[a.id] && cur !== a.id ? " (linked to " + h(taken[a.id].join(", ")) + ")" : ""}</option>`).join("")}</select>`;
 }
@@ -2080,6 +2084,8 @@ function metaWeekRows(rows) {
 }
 const CC_KEYS = ["spend", "leads", "impressions", "reach", "clicks", "ctr", "frequency", "cpl"];
 const ccWeeks = () => UI.metaWeeks || 12;
+// Charts under the leads chart, most useful first; an odd last one runs the full width.
+const CC_GRID = ["spend", "cpl", "impressions", "reach", "clicks", "ctr", "frequency"];
 // Leads get the big chart (with this week vs last week, the recent average and the best week); the rest sit in a grid underneath.
 function ccCharts(rows) {
   const g = UI.gran, sel = selectedPeriod(), prevK = shiftPeriod(sel, g, -1), curK = periodKey(TODAY, g), grouped = groupBy(rows, g);
@@ -2095,7 +2101,7 @@ function ccCharts(rows) {
   const leadSub = `${line("leads")}${avg !== null ? ` · average <b>${fmtVal(avg, "int")}</b> a ${unit} over the last ${recent.length}` : ""}${best && agg[best].leads ? ` · best: ${h(periodLabel(best, g))} (${fmtVal(agg[best].leads, "int")})` : ""}`;
   if (!keys.some((k) => agg[k]._n)) return `<div class="notice">No Meta numbers for these ${unit}s yet. <a href="#/meta-connect">Open Meta integration</a> to link ad accounts and pull numbers.</div>`;
   return `${barChart("Leads per " + unit, pts("leads"), "int", { W: 1000, H: 260, labels: true, sub: leadSub, cls: "hero" })}
-  <div class="cols2 cc-charts" style="margin-top:16px">${CC_KEYS.filter((k) => k !== "leads").map((key) => { const m = mm(key); return barChart(m.label + " per " + unit, pts(key), m.f, { W: 540, H: 230, labels: true, sub: line(key) }); }).join("")}</div>`;
+  <div class="cols2 cc-charts" style="margin-top:16px">${CC_GRID.map((key, i) => { const m = mm(key), wide = CC_GRID.length % 2 && i === CC_GRID.length - 1; return barChart(m.label + " per " + unit, pts(key), m.f, { W: wide ? 1000 : 540, H: 230, labels: true, sub: line(key), cls: wide ? "wide" : "" }); }).join("")}</div>`;
 }
 function ccStatus() {
   const linked = DB.clients.filter((c) => c.adAccountId && c.status !== "churned").length;
@@ -2114,7 +2120,7 @@ function pageMeta() {
   const g = UI.gran;
   return `${ccStatus()}<div class="head"><div><h1>Meta Command Centre</h1><p class="sub">Spend, reach, clicks and leads ${g === "week" ? "week by week" : g === "month" ? "month by month" : "year by year"}, for all clients or one. ${last ? "Latest data: " + fmtDate(last) + "." : ""}</p></div>
   <div class="row">${scopeSelect("metaScope")}</div></div>
-  ${periodControls(g === "week" ? `<span class="spacer"></span><div class="seg">${[8, 12, 26].map((w) => `<button class="${ccWeeks() === w ? "on" : ""}" onclick="UI.metaWeeks=${w};rerender()">${w} weeks</button>`).join("")}</div>` : "")}${metricTiles(rows, META_METRICS, CC_KEYS)}
+  ${periodControls(g === "week" ? `<span class="spacer"></span><div class="seg">${[8, 12, 26].map((w) => `<button class="${ccWeeks() === w ? "on" : ""}" onclick="UI.metaWeeks=${w};rerender()">${w} weeks</button>`).join("")}</div>` : "")}${metricTiles(rows, META_METRICS, CC_KEYS).replace('class="tiles"', 'class="tiles cc-tiles"')}
   <div class="section"><h2>${g === "week" ? "Weekly" : g === "month" ? "Monthly" : "Yearly"} trends</h2><span class="muted small">last ${g === "week" ? ccWeeks() : periodCount(g)} ${g}s · gold bar = ${h(periodLabel(selectedPeriod(), g))} · hover a bar for details</span></div>
   ${ccCharts(rows)}
   <p class="muted small" style="margin-top:8px">Frequency = impressions ÷ reach. ${g === "week" ? (Object.keys(META_WREACH).length ? "Weekly reach comes straight from Meta for each Monday-to-Sunday week." : "Weekly reach adds up daily reach until Meta is connected in this browser, so frequency may read low.") : "Monthly and yearly reach add up daily reach, so one person reached on several days counts more than once and frequency reads low. Use the weekly view for frequency."}</p>
