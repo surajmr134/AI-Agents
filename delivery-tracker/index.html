@@ -1910,7 +1910,7 @@ async function metaPull(opts) {
     const noAcc = Object.values(errMap).filter(metaNoAccess).length, other = errors.length - noAcc;
     if (!opts.quiet || other) toast(`Meta: ${rows.length} days updated for ${linked.length - errors.length} clients.${noAcc ? ` ${noAcc} ad account${noAcc > 1 ? "s" : ""} without access are left out (see Meta integration).` : ""}${other ? ` ${other} other problem${other > 1 ? "s" : ""}, details on Meta integration.` : ""}`, !!other);
   } catch (e) { toast("Meta: " + e.message, true); }
-  finally { metaPull.busy = false; if (["meta", "meta-connect", "client"].includes(route().name)) (opts.quiet ? softRerender() : rerender()); }
+  finally { metaPull.busy = false; if (["meta", "meta-connect", "client", "hts"].includes(route().name)) (opts.quiet ? softRerender() : rerender()); }
 }
 // pull automatically when the tracker opens, at most every 3 hours
 function metaAutoPull() { if (needsLogin()) return; if (metaToken() && (!metaLastPull() || Date.now() - Date.parse(metaLastPull()) > 3 * 3600e3)) metaPull({ quiet: true }); }
@@ -2199,15 +2199,20 @@ function htsCashBlock() {
 }
 function htsMetaBlock(c) {
   if (!c) return `<div class="section"><h2>Our Meta ads</h2></div><div class="notice warn">HT Syndicate isn't in the client list yet, so there's no ad account to read.</div>`;
-  const acct = normAcct(c.adAccountId), errs = metaErrors();
+  const acct = normAcct(c.adAccountId), err = metaErrors()[c.id];
   const daily = byClient(DB, "meta", c.id);
   const rows = UI.gran === "week" ? metaWeekRows(daily) : daily;
   const a = META_ACCOUNTS.find((x) => x.id === acct);
-  const head = `<div class="section"><h2>Our Meta ads</h2><span class="muted small">${acct ? `ad account ${h(a ? a.name : acct)} · <a href="#/meta-connect">change</a>` : `<a href="#/meta-connect">link our ad account</a>`}</span></div>`;
+  const last = daily.map((r) => normDate(r.date)).sort().pop();
+  const head = `<div class="section"><h2>Our Meta ads</h2><span class="muted small">${acct ? `ad account ${h(a ? a.name : acct)}${last ? ` · numbers up to ${fmtDate(last)}` : ""} · <a href="#/meta-connect">change</a>` : `<a href="#/meta-connect">link our ad account</a>`}</span></div>`;
   if (!acct) return head + `<div class="notice warn">No ad account linked to HT Syndicate. <a href="#/meta-connect">Link it on Meta integration</a>.</div>`;
-  if (metaNoAccess(errs[c.id])) return head + `<div class="notice warn">The Meta login saved in this browser can't read this ad account. Its owner has to give your login access in Meta Business Settings.</div>`;
-  if (!daily.length) return head + `<div class="notice">No numbers yet for this ad account. ${metaToken() ? `<button class="sm" onclick="metaPull()">Pull now</button>` : `<a href="#/meta-connect">Connect Meta</a> to pull them.`}</div>`;
-  return head + periodControls() + metricTiles(rows, META_METRICS, CC_KEYS).replace('class="tiles"', 'class="tiles cc-tiles"') + `<div style="margin-top:16px">${ccCharts(rows)}</div>`;
+  const pulled = metaToken() && metaLastPull();
+  const noAccess = metaNoAccess(err) || (pulled && META_ACCOUNTS.length && !a);
+  const note = noAccess
+    ? `<div class="notice warn">The Meta login saved in this browser can't read this ad account, so it won't update by itself. Someone who manages it in Meta Business Settings has to add your login with at least "View performance" access, then press Pull now.${daily.length ? " The numbers below were loaded separately." : ""}</div>`
+    : err ? `<div class="notice warn">Meta gave an error for this ad account: ${h(err)}</div>` : "";
+  if (!daily.length) return head + note + (noAccess ? "" : `<div class="notice">No numbers yet for this ad account. ${metaToken() ? `<button class="sm" onclick="metaPull()">Pull now</button>` : `<a href="#/meta-connect">Connect Meta</a> to pull them.`}</div>`);
+  return head + note + periodControls() + metricTiles(rows, META_METRICS, CC_KEYS).replace('class="tiles"', 'class="tiles cc-tiles"') + `<div style="margin-top:16px">${ccCharts(rows)}</div>`;
 }
 function pageHTS() {
   if (!UI.ccInit) { UI.ccInit = true; if (UI.gran !== "week") { UI.gran = "week"; UI.period = null; } }
