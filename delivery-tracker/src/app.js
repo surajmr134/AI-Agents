@@ -336,6 +336,11 @@ function niceMax(v) { if (v <= 0) return 0; const p = Math.pow(10, Math.floor(Ma
 function shortLabel(k, g) { if (g === "week") { const p = k.split("-"); return +p[2] + "/" + +p[1]; } if (g === "month") return periodLabel(k, g).replace(/ (\d\d)(\d\d)$/, " '$2"); return k; }
 
 // Trend block: chart + period table (newest first) + optional per-client comparison
+function sortCc(k) {
+  const cur = UI.ccSortShown || UI.ccSort || {};
+  UI.ccSort = { k, dir: cur.k === k ? -cur.dir : k === "name" ? 1 : -1 }; // numbers start high → low, names start A → Z
+  rerender();
+}
 function trendBlock(rows, metrics, metricKey, setter, opts) {
   opts = opts || {};
   const g = UI.gran, sel = selectedPeriod();
@@ -352,10 +357,21 @@ function trendBlock(rows, metrics, metricKey, setter, opts) {
   if (opts.perClient) {
     const prevK = shiftPeriod(sel, g, -1);
     const ids = [...new Set(rows.map((r) => r.clientId))];
-    const list = ids.map((id) => { const rs = rows.filter((r) => r.clientId === id); const gg = groupBy(rs, g); return { id, a: aggregate(gg[sel] || [], metrics), p: aggregate(gg[prevK] || [], metrics) }; }).filter((x) => x.a._n || x.p._n).sort((a, b) => num(b.a[metrics[0].k]) - num(a.a[metrics[0].k]));
+    const list = ids.map((id) => { const rs = rows.filter((r) => r.clientId === id); const gg = groupBy(rs, g); return { id, a: aggregate(gg[sel] || [], metrics), p: aggregate(gg[prevK] || [], metrics) }; }).filter((x) => x.a._n || x.p._n);
+    // Click a heading to sort: first click high → low, next click low → high. Clients with no data this period stay last.
+    const so = UI.ccSort && (UI.ccSort.k === "name" || metrics.some((mm) => mm.k === UI.ccSort.k)) ? UI.ccSort : { k: metrics[0].k, dir: -1 };
+    list.sort((a, b) => {
+      if (so.k === "name") return so.dir * String(clientName(a.id)).localeCompare(String(clientName(b.id)));
+      if (!a.a._n !== !b.a._n) return a.a._n ? -1 : 1;
+      const va = Number(a.a[so.k]), vb = Number(b.a[so.k]), na = !isFinite(va), nb = !isFinite(vb);
+      if (na || nb) return na === nb ? 0 : na ? 1 : -1;
+      return so.dir * (va - vb);
+    });
+    UI.ccSortShown = so;
+    const sortTh = (k, label, cls) => `<th class="${cls}" style="cursor:pointer;user-select:none;white-space:nowrap" title="Sort" onclick="sortCc('${k}')">${h(label)}${so.k === k ? (so.dir < 0 ? " ▼" : " ▲") : ""}</th>`;
     const tot = aggregate(rows.filter((r) => inPeriod(r.date, sel, g)), metrics);
-    byClient = `<div class="section"><h2>Clients compared · ${h(periodLabel(sel, g))}</h2><span class="muted small">change vs ${h(periodLabel(prevK, g))}</span></div>
-    <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th>${metrics.map((x) => `<th class="n">${h(x.label)}</th>`).join("")}</tr></thead><tbody>${list.length ? list.map((x) => `<tr class="click" onclick="location.hash='#/client/${h(x.id)}'"><td><b>${h(clientName(x.id))}</b></td>${metrics.map((mm) => `<td class="n">${x.a._n ? fmtVal(x.a[mm.k], mm.f) : "–"}${x.p._n && x.a._n ? `<span class="chg">${change(x.a[mm.k], x.p[mm.k], mm.low)}</span>` : ""}</td>`).join("")}</tr>`).join("") : `<tr><td colspan="${metrics.length + 1}" class="empty">No data for this period.</td></tr>`}</tbody>
+    byClient = `<div class="section"><h2>Clients compared · ${h(periodLabel(sel, g))}</h2><span class="muted small">change vs ${h(periodLabel(prevK, g))} · click a heading to sort</span></div>
+    <div class="tbl-wrap"><table class="t"><thead><tr>${sortTh("name", "Client", "")}${metrics.map((x) => sortTh(x.k, x.label, "n")).join("")}</tr></thead><tbody>${list.length ? list.map((x) => `<tr class="click" onclick="location.hash='#/client/${h(x.id)}'"><td><b>${h(clientName(x.id))}</b></td>${metrics.map((mm) => `<td class="n">${x.a._n ? fmtVal(x.a[mm.k], mm.f) : "–"}${x.p._n && x.a._n ? `<span class="chg">${change(x.a[mm.k], x.p[mm.k], mm.low)}</span>` : ""}</td>`).join("")}</tr>`).join("") : `<tr><td colspan="${metrics.length + 1}" class="empty">No data for this period.</td></tr>`}</tbody>
     ${list.length > 1 ? `<tfoot><tr><td>All clients</td>${metrics.map((mm) => `<td class="n">${fmtVal(tot[mm.k], mm.f)}</td>`).join("")}</tr></tfoot>` : ""}</table></div>`;
   }
   const head = opts.noChart ? "" : `<div class="section"><h2>Trend</h2><select style="width:auto" onchange="${setter}=this.value;rerender()">${metrics.map((x) => `<option value="${x.k}" ${x.k === m.k ? "selected" : ""}>${h(x.label)}</option>`).join("")}</select></div>${chart}`;
