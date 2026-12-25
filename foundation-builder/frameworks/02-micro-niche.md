@@ -59,3 +59,15 @@ Use web search to check severity, awareness and competition: Reddit/Quora thread
 
 ## Open questions & assumptions
 (include every passion/mastery score that was estimated, so the owner can confirm it with the client)
+
+## Machine-readable options (always last)
+
+The client approves one micro-niche before anything else is built, so the tool shows your top 3 as cards to choose from. After "Open questions & assumptions", end the document with this block, exactly in this shape (valid JSON, no comments), in the same order as section 5:
+
+```niche-options
+{"recommended": 1, "options": [
+  {"label": "Short name for the niche (max 8 words)", "problem": "The specific problem the client would solve, in one plain sentence", "avatar": "The specific person who has it: who, situation, stage (one sentence)", "statement": "I help ... (the niche statement)", "why": "Why this wins, one sentence", "score": 48}
+]}
+```
+
+`recommended` is the 1-based number of your recommendation. `score` is the total out of 60.

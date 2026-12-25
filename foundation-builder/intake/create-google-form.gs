@@ -6,7 +6,7 @@
  */
 function createFoundationForm() {
   var form = FormApp.create("Client Onboarding: Foundation Questionnaire");
-  form.setDescription("This form helps us build your foundation: your micro-niche, positioning, customer avatar, offer, ads, landing page and video scripts. The more detail and the more honest you are, the stronger your foundation will be. There are no wrong answers. Write the way you speak; voice notes transcribed into the answers are fine. It takes about 45-60 minutes. If you are signed in to Google, your progress is saved as you go.");
+  form.setDescription("This form helps us build your foundation: your micro-niche, positioning, customer avatar, offer, ads, landing page and video scripts. The more detail and the more honest you are, the stronger your foundation will be. There are no wrong answers. Write the way you speak; voice notes transcribed into the answers are fine. It takes about 45-60 minutes. If you are signed in to Google, your progress is saved as you go. There is no length limit on any answer: write as much as you like.");
   form.setCollectEmail(false);
   form.setAllowResponseEdits(true);
   form.setProgressBar(true);

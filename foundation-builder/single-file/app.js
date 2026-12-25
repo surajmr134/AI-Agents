@@ -82,6 +82,18 @@ const settings = () => memSettings || (memSettings = getSettings());
 if (getSettings().apiKey && getSettings().practice) saveSettings({ practice: false });
 
 /** True when a step holds a usable output. Practice placeholders only count while Practice mode is on. */
+// The micro-niche step ends with a machine-readable block of its top 3 options (shown as cards, hidden in the text).
+const NICHE_BLOCK = /```niche-options\s*([\s\S]*?)```\s*$/;
+const visibleText = (t) => String(t || "").trim().replace(NICHE_BLOCK, "").trim();
+function nicheOptions(st) {
+  const m = NICHE_BLOCK.exec(String(st?.output || "").trim());
+  if (!m) return null;
+  try {
+    const j = JSON.parse(m[1]);
+    const options = (j.options || []).filter((o) => o && (o.problem || o.label)).slice(0, 5);
+    return options.length ? { recommended: Number(j.recommended) || 1, options } : null;
+  } catch { return null; }
+}
 function hasOutput(st) {
   return !!st?.output?.trim() && (st.model !== "practice" || settings().practice);
 }
@@ -112,11 +124,13 @@ async function idb(store, mode, fn) {
     tx.onabort = () => reject(tx.error || new Error("Storage aborted (browser storage may be full)"));
   });
 }
+const localPut = (p) => idb("projects", "readwrite", (s) => s.put(p));
+const localDel = (id) => idb("projects", "readwrite", (s) => s.delete(id));
 const Store = {
   all: () => idb("projects", "readonly", (s) => s.getAll()),
   get: (id) => idb("projects", "readonly", (s) => s.get(id)),
-  put: (p) => { p.updatedAt = nowIso(); return idb("projects", "readwrite", (s) => s.put(p)); },
-  del: (id) => idb("projects", "readwrite", (s) => s.delete(id)),
+  put: async (p) => { p.updatedAt = nowIso(); p.updatedBy = Team.me(); p.synced = false; await localPut(p); Team.queuePush(p.id); },
+  del: async (id) => { await localDel(id); await Team.remove(id); },
   fwAll: () => idb("frameworks", "readonly", (s) => s.getAll()),
   fwPut: (name, text) => idb("frameworks", "readwrite", (s) => s.put({ name, text, updatedAt: nowIso() })),
   fwDel: (name) => idb("frameworks", "readwrite", (s) => s.delete(name)),
@@ -132,6 +146,166 @@ async function updateProject(id, fn) {
   fn(p);
   await Store.put(p);
   return p;
+}
+
+// ============================================================ team storage (the Delivery Tracker's Google Sheet)
+// Every foundation is saved to the team's Google Sheet through the Delivery Tracker's Apps Script, so everyone on the
+// team sees the same work. This browser keeps a copy (IndexedDB) for speed and offline use. The connection is the
+// one the Delivery Tracker saved (same site, so the same localStorage): nothing to set up here.
+const DEVICE = (() => { try { let d = localStorage.getItem("fb.device"); if (!d) { d = uid(); localStorage.setItem("fb.device", d); } return d; } catch { return "this-browser"; } })();
+const Team = {
+  state: "local", // local (no team connection) | ok | outdated (script not redeployed yet) | offline | error
+  error: "", lastSync: null, names: {}, pushing: new Set(), timers: new Map(), listeners: new Set(),
+  conn() { try { const c = JSON.parse(localStorage.getItem("dt_conn") || "{}"); return c.url && c.key ? c : null; } catch { return null; } },
+  on() { return !!this.conn() && this.state !== "outdated"; },
+  meId() { try { return localStorage.getItem("dt_acting") || ""; } catch { return ""; } },
+  me() { const id = this.meId(); return this.names[id] || (id ? id : "you"); },
+  async loadNames() {
+    // Team names come from the Delivery Tracker's own browser copy (IndexedDB "ht_tracker").
+    try {
+      const d = await new Promise((res) => { const r = indexedDB.open("ht_tracker"); r.onsuccess = () => res(r.result); r.onerror = () => res(null); r.onupgradeneeded = () => { r.transaction.abort(); res(null); }; });
+      if (!d || !d.objectStoreNames.contains("kv")) { d?.close(); return; }
+      const cache = await new Promise((res) => { const t = d.transaction("kv", "readonly"); const q = t.objectStore("kv").get("dt_cache"); q.onsuccess = () => res(q.result); q.onerror = () => res(null); });
+      d.close();
+      for (const u of cache?.users || []) if (u?.id) this.names[u.id] = u.shortName || u.name || u.id;
+    } catch { /* names are a nicety */ }
+  },
+  who(name) { return name && name !== "you" ? (this.names[name] || name) : ""; },
+  emit() { for (const l of this.listeners) try { l(); } catch { /* ignore */ } },
+  async api(action, body = {}) {
+    const c = this.conn(); if (!c) throw new Error("Not connected");
+    const r = await fetch(c.url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ key: c.key, action, ...body }) });
+    const j = await r.json();
+    if (!j.ok) throw new Error(j.error || "Request failed");
+    return j;
+  },
+  fail(e) {
+    const m = String(e?.message || e);
+    if (/unknown action fb/i.test(m)) this.state = "outdated";
+    else if (/failed to fetch|networkerror|load failed/i.test(m)) this.state = "offline";
+    else { this.state = "error"; this.error = m; }
+    this.emit();
+  },
+  meta(p) {
+    const done = STEPS.filter((s) => hasOutput(p.steps?.[s.id])).map((s) => s.id);
+    return { done, approved: !!p.approval?.approvedAt, form: !!p.fromForm };
+  },
+  queuePush(id, delay = 1200) {
+    if (!this.conn() || this.state === "outdated") return;
+    clearTimeout(this.timers.get(id));
+    this.timers.set(id, setTimeout(() => { this.timers.delete(id); this.push(id); }, delay));
+    this.emit();
+  },
+  pending() { return this.timers.size + this.pushing.size; },
+  async push(id, force = false) {
+    if (this.pushing.has(id)) { this.queuePush(id, 1500); return; }
+    const p = await Store.get(id); if (!p) return;
+    this.pushing.add(id); this.emit();
+    try {
+      const body = { project: p, meta: this.meta(p), by: p.updatedBy || this.me() };
+      if (!force) body.baseUpdatedAt = p.serverAt || "";
+      const r = await this.api("fbPut", force ? { ...body, force: true } : body);
+      if (r.conflict) {
+        if (!r.project) { // a teammate deleted it after this browser loaded it
+          await localDel(id); notice(`${p.name} was deleted by a teammate.`); this.emit(); return;
+        }
+        // A teammate saved in between: keep the newest version of each part, then save the combined copy.
+        const merged = mergeProjects(p, r.project);
+        merged.serverAt = r.project.updatedAt;
+        await localPut(merged);
+        this.pushing.delete(id);
+        this.queuePush(id, 50);
+        return;
+      }
+      const cur = await Store.get(id);
+      if (cur) { cur.serverAt = r.updatedAt; if (cur.updatedAt === p.updatedAt) cur.synced = true; await localPut(cur); }
+      if (this.state !== "ok") { this.state = "ok"; }
+    } catch (e) { this.fail(e); }
+    finally { this.pushing.delete(id); this.emit(); }
+  },
+  async remove(id) {
+    if (!this.conn() || this.state === "outdated") return;
+    try { await this.api("fbDelete", { id, by: this.me() }); } catch (e) { this.fail(e); }
+  },
+  syncing: null,
+  /** Pulls the team's list: newer copies come down, copies only this browser has go up (moves old browser work over). */
+  sync({ force = false } = {}) {
+    if (!this.conn()) { this.state = "local"; return Promise.resolve(null); }
+    if (this.syncing) return this.syncing;
+    if (!force && this.lastSync && Date.now() - this.lastSync < 15000) return Promise.resolve(null);
+    this.syncing = (async () => {
+      let changed = [];
+      try {
+        if (!Object.keys(this.names).length) await this.loadNames();
+        const { items } = await this.api("fbList");
+        this.state = "ok"; this.error = "";
+        const local = new Map((await Store.all()).map((p) => [p.id, p]));
+        const server = new Map(items.map((i) => [i.id, i]));
+        for (const it of items) {
+          const mine = local.get(it.id);
+          if (it.meta?.deleted) {
+            if (mine && !(job?.projectId === it.id)) { await localDel(it.id); changed.push(it.id); }
+            continue;
+          }
+          if (job?.projectId === it.id || this.timers.has(it.id) || this.pushing.has(it.id)) continue;
+          if (mine && it.updatedAt === mine.serverAt) { // the team copy hasn't changed since this browser last saw it
+            if (mine.synced !== true) this.queuePush(it.id, 300);
+            continue;
+          }
+          const { project } = await this.api("fbGet", { id: it.id });
+          if (!project) continue;
+          if (!mine || mine.synced === true) { project.serverAt = it.updatedAt; project.synced = true; await localPut(project); }
+          else { const m = mergeProjects(mine, project); m.serverAt = it.updatedAt; await localPut(m); this.queuePush(it.id, 300); }
+          changed.push(it.id);
+        }
+        // Foundations only this browser has (made before team storage existed, or while offline): upload them.
+        for (const p of local.values()) if (!server.has(p.id)) {
+          if (p.serverAt) { await localDel(p.id); changed.push(p.id); } // was on the team sheet, and the row is gone
+          else this.queuePush(p.id, 300);
+        }
+      } catch (e) { this.fail(e); }
+      this.lastSync = Date.now(); this.syncing = null; this.emit();
+      return changed;
+    })();
+    return this.syncing;
+  },
+};
+/** Combines two copies of one foundation: for each step (and the client document) the most recently changed one wins. */
+function mergeProjects(a, b) {
+  const newer = (x, y) => (String(x?.updatedAt || x?.at || "") >= String(y?.updatedAt || y?.at || "") ? x : y);
+  const base = structuredClone(newer(a, b));
+  const other = base.updatedAt === a.updatedAt ? b : a;
+  for (const id of new Set([...Object.keys(a.steps || {}), ...Object.keys(b.steps || {})])) {
+    const x = base.steps?.[id], y = other.steps?.[id];
+    if (!x) base.steps[id] = structuredClone(y);
+    else if (y && String(y.updatedAt || "") > String(x.updatedAt || "")) base.steps[id] = structuredClone(y);
+  }
+  if (other.approval?.at && (!base.approval?.at || other.approval.at > base.approval.at)) base.approval = structuredClone(other.approval);
+  if (other.doc?.plan?.at && (!base.doc?.plan?.at || other.doc.plan.at > base.doc.plan.at)) { base.doc ??= {}; base.doc.plan = structuredClone(other.doc.plan); }
+  for (const k of Object.keys(other.doc?.ext || {})) {
+    const x = base.doc?.ext?.[k], y = other.doc.ext[k];
+    if (!x || String(y.at || "") > String(x.at || "")) { base.doc ??= {}; base.doc.ext ??= {}; base.doc.ext[k] = structuredClone(y); }
+  }
+  base.updatedAt = nowIso();
+  base.synced = false;
+  return base;
+}
+function teamLine() {
+  const c = Team.conn();
+  if (!c) return `<span class="sync-dot local"></span>Saved in this browser only. <a href="../" target="_top">Connect the team Google Sheet</a> in the Delivery Tracker (Settings) so teammates see this work.`;
+  if (Team.state === "outdated") return `<span class="sync-dot warn"></span>Team saving is waiting for the Delivery Tracker's script update (Apps Script → Deploy → Manage deployments → New version). Work is saved in this browser and moves to the team sheet automatically after the update.`;
+  if (Team.state === "offline") return `<span class="sync-dot warn"></span>Offline. Saved in this browser; it goes to the team sheet when you're back online.`;
+  if (Team.state === "error") return `<span class="sync-dot err"></span>Team sheet error: ${esc(Team.error)}. Saved in this browser.`;
+  if (Team.pending()) return `<span class="sync-dot busy"></span>Saving to the team sheet…`;
+  return `<span class="sync-dot ok"></span>Saved to the team sheet${Team.lastSync ? ` · checked ${new Date(Team.lastSync).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}`;
+}
+Team.listeners.add(() => document.querySelectorAll("[data-team-line]").forEach((el) => { el.innerHTML = teamLine(); }));
+let noticeTimer = null;
+function notice(text) {
+  let el = document.getElementById("toast");
+  if (!el) { el = document.createElement("div"); el.id = "toast"; el.setAttribute("role", "status"); document.body.appendChild(el); }
+  el.textContent = text; el.classList.add("show");
+  clearTimeout(noticeTimer); noticeTimer = setTimeout(() => el.classList.remove("show"), 3200);
 }
 
 // ============================================================ intake
@@ -351,10 +525,11 @@ async function buildPrompt(project, step, feedback) {
       const st = project.steps[s.id];
       context += `\n\n<step name="${s.title}">\n`;
       if (st?.notes?.trim()) context += `<owner_decisions>\n${st.notes.trim()}\n</owner_decisions>\n`;
-      context += hasOutput(st) ? `<output>\n${st.output.trim()}\n</output>\n` : `<output>(not generated)</output>\n`;
+      context += hasOutput(st) ? `<output>\n${visibleText(st.output)}\n</output>\n` : `<output>(not generated)</output>\n`;
       context += `</step>`;
     }
   }
+  if (idx > STEPS.findIndex((s) => s.id === "niche") && project.approval?.approvedAt) context += `\n\n${approvalBlock(project.approval)}\n`;
   let instruction = `# Your task now: ${step.title}\n\n${step.task}\n`;
   const own = project.steps[step.id];
   if (own?.notes?.trim()) instruction += `\n## The owner's notes for this step (follow them)\n${own.notes.trim()}\n`;
@@ -365,6 +540,10 @@ async function buildPrompt(project, step, feedback) {
   }
   instruction += `\nOutput only the finished Markdown deliverable, starting with its top-level heading.`;
   return { system, context, instruction };
+}
+
+function approvalBlock(a) {
+  return `<client_approved_niche>\nThe client approved this micro-niche on ${a.approvedAt.slice(0, 10)}. It overrides the micro-niche step's recommendation: build everything for exactly this problem and this avatar.\nProblem: ${a.problem}\nAvatar: ${a.avatar}${a.label ? `\nNiche: ${a.label}` : ""}${a.note?.trim() ? `\nClient's comments: ${a.note.trim()}` : ""}\n</client_approved_niche>`;
 }
 
 // ============================================================ Claude API (direct from the browser, streaming)
@@ -593,14 +772,25 @@ async function runClaude(prompt, maxSearches, cb) {
 async function practiceRun(prompt, cb) {
   const title = prompt.instruction.match(/^# Your task now: (.*)$/m)?.[1] ?? "Step";
   const body = `# ${title} (practice output)\n\nThis is placeholder text because **Practice mode** is on in Settings. Turn it off and add your API key to generate the real foundation.\n\n## Example table\n\n| Item | Score |\n|---|---|\n| One | **9** |\n| Two | 7 |\n\n- Bullet with **bold** and _italic_\n- Second bullet\n\n## Open questions & assumptions\n\n- The prompt for this step was ${Math.round((prompt.system.length + prompt.context.length + prompt.instruction.length) / 1000)}k characters long.\n`;
+  let out = body;
+  if (/Part 1, the one-page business plan/.test(prompt.instruction)) out = JSON.stringify({
+    tagline: "Practice: I help new mothers in Pune get back to their pre-pregnancy energy in 90 days",
+    niche: { problem: "Practice problem: low energy and weight gain after pregnancy", avatar: "Practice avatar: first-time mothers, 6-18 months after delivery, working from home", why: "Practice reason: she lived it and has helped 40 mothers already." },
+    positioning: { statement: "Practice statement: I am the only postnatal coach who helps new mothers regain energy in 90 days without crash diets.",
+      petals: ["Who", "Problem", "Mechanism", "Outcome", "Without", "Stage", "Me only"].map((n) => ({ name: n, text: `Practice ${n.toLowerCase()} petal text` })) },
+    offer: { name: "Practice Offer", promise: "Practice promise in one sentence.", price: "₹24,999", includes: ["12 weekly calls", "Meal plan", "WhatsApp support"], bonuses: ["Recipe book"], guarantee: "Practice guarantee." },
+    mechanism: { name: "The Practice Method", summary: "Practice summary of the mechanism.", steps: [{ name: "Reset", text: "Practice step" }, { name: "Rebuild", text: "Practice step" }, { name: "Sustain", text: "Practice step" }] },
+    needFromYou: ["Practice: two client testimonials"],
+  });
+  else if (/^# Your task now: 1\. Micro-niche/m.test(prompt.instruction)) out = body + '\n```niche-options\n' + JSON.stringify({ recommended: 1, options: [1, 2, 3].map((n) => ({ label: `Practice niche ${n}`, problem: `Practice problem ${n}`, avatar: `Practice avatar ${n}`, statement: `I help practice ${n}`, why: `Practice reason ${n}`, score: 50 - n })) }) + "\n```\n";
   cb.onStatus("Researching: practice query");
   cb.onThinking("Practice reasoning summary.");
-  for (const chunk of body.match(/[\s\S]{1,40}/g) || []) {
+  for (const chunk of out.match(/[\s\S]{1,40}/g) || []) {
     if (cb.signal.aborted) throw new Error("Stopped.");
     await sleep(12);
     cb.onText(chunk);
   }
-  return { text: body.trim(), reasoning: "Practice reasoning summary.", sources: [{ title: "Example source", url: "https://example.com" }], usage: { input: 0, output: 0, searches: 0 }, model: "practice" };
+  return { text: out.trim(), reasoning: "Practice reasoning summary.", sources: [{ title: "Example source", url: "https://example.com" }], usage: { input: 0, output: 0, searches: 0 }, model: "practice" };
 }
 
 // ============================================================ jobs (one generation at a time, survives page navigation)
@@ -628,7 +818,7 @@ async function startJob(projectId, steps, feedback) {
       try {
         const project = await updateProject(projectId, (p) => {
           p.steps[stepId] ??= emptyStep();
-          p.steps[stepId].status = "running"; p.steps[stepId].error = "";
+          Object.assign(p.steps[stepId], { status: "running", error: "", runOn: DEVICE, runAt: nowIso(), runBy: Team.me() });
         });
         const prompt = await buildPrompt(project, def, first ? feedback : "");
         const result = await runClaude(prompt, def.maxSearches, {
@@ -643,7 +833,8 @@ async function startJob(projectId, steps, feedback) {
           const st = p.steps[stepId] ??= emptyStep();
           if (st.output) st.history.push({ output: st.output, at: st.updatedAt || nowIso(), model: st.model || "", ...(first && feedback ? { feedback } : {}) });
           st.history = st.history.slice(-10);
-          Object.assign(st, { output: result.text, reasoning: result.reasoning, sources: result.sources, usage: result.usage, model: result.model, status: "done", approved: false, error: "", updatedAt: nowIso() });
+          if (first && feedback?.trim() && st.output) (st.changes ??= []).push({ text: feedback.trim(), at: nowIso(), by: Team.me() });
+          Object.assign(st, { output: result.text, reasoning: result.reasoning, sources: result.sources, usage: result.usage, model: result.model, status: "done", approved: false, error: "", updatedAt: nowIso(), by: Team.me() });
         });
         emitJob("done", stepId);
       } catch (e) {
@@ -671,7 +862,7 @@ window.addEventListener("beforeunload", (e) => { if (job || clientJob) { e.preve
 function projectToMarkdown(p, only) {
   const parts = STEPS
     .filter((s) => (!only || only.includes(s.id)) && hasOutput(p.steps[s.id]))
-    .map((s) => p.steps[s.id].output.trim().replace(/^(#{1,5}) /gm, "#$1 "));
+    .map((s) => visibleText(p.steps[s.id].output).replace(/^(#{1,5}) /gm, "#$1 "));
   return `# Foundation: ${p.name}\n\n_Generated ${nowIso().slice(0, 10)}_\n\n${parts.join("\n\n---\n\n")}\n`;
 }
 
@@ -877,6 +1068,7 @@ async function syncForm({ quiet = false } = {}) {
     const s = settings();
     try {
       const data = await fetchFormResponses(s.formSyncUrl, s.formSyncKey);
+      await Team.sync({ force: true }); // a teammate may have imported these already
       const st = syncState();
       const all = await Store.all();
       const byResp = new Map(all.filter((p) => p.formResponseId).map((p) => [p.formResponseId, p]));
@@ -901,7 +1093,8 @@ async function syncForm({ quiet = false } = {}) {
           } else {
             const now = nowIso();
             const name = answers.find((a) => /full name/i.test(a.question))?.answer.trim() || r.email || `Form response ${String(r.submittedAt).slice(0, 10)}`;
-            await Store.put({ id: uid(), name, createdAt: now, updatedAt: now, answers, extraNotes: "", steps: {}, formResponseId: r.id, formSubmittedAt: r.submittedAt, fromForm: true });
+            // The id comes from the response, so two teammates importing the same response make one client, not two.
+            await Store.put({ id: "form-" + hashStr(String(r.id)), name, createdAt: now, updatedAt: now, answers, extraNotes: "", steps: {}, formResponseId: r.id, formSubmittedAt: r.submittedAt, fromForm: true });
             added.push(name);
           }
         }
@@ -937,12 +1130,29 @@ setInterval(autoSync, 5 * 60 * 1000);
 // ============================================================ router
 const h = (html) => { $app.innerHTML = html; };
 let viewCleanup = null;
+let navDepth = 0; // in-app pages visited, so "Back" only goes back inside the tool
+window.addEventListener("hashchange", () => { navDepth++; route(); });
+function goBack(fallback) { if (navDepth > 0) { navDepth -= 2; history.back(); } else location.hash = fallback; }
+let routing = 0;
 async function route() {
   if (viewCleanup) { const c = viewCleanup; viewCleanup = null; await c(); }
   document.body.classList.remove("has-dock");
+  closePopovers();
   const s = settings();
-  $("model").textContent = s.practice ? "PRACTICE MODE (no API calls)" : s.apiKey ? `Model: ${s.model} · effort ${s.effort}` : "No API key yet → Settings";
+  $("model").textContent = s.practice ? "Practice mode" : s.apiKey ? `${s.model.replace("claude-", "")} · ${s.effort}` : "Add API key";
+  $("model").className = s.practice || !s.apiKey ? "warn" : "";
   const parts = location.hash.replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
+  const top = parts[0] === "p" ? "" : parts[0] || "";
+  document.querySelectorAll(".topbar nav a").forEach((a) => a.classList.toggle("active", a.getAttribute("href") === `#/${top}`));
+  const mine = ++routing;
+  // Pull teammates' work in the background; redraw when something changed and nobody is typing.
+  Team.sync().then((changed) => {
+    if (!changed?.length || mine !== routing) return;
+    const a = document.activeElement;
+    if (a && (a.tagName === "TEXTAREA" || a.tagName === "INPUT" || a.isContentEditable)) return;
+    if (parts[0] === "p" && !changed.includes(parts[1])) return;
+    route();
+  });
   try {
     if (parts[0] === "new") return await viewNew();
     if (parts[0] === "settings") return viewSettings();
@@ -951,37 +1161,151 @@ async function route() {
     if (parts[0] === "frameworks") return await viewFrameworks(parts[1]);
     if (parts[0] === "p" && parts[2] === "intake") return await viewIntake(parts[1]);
     if (parts[0] === "p" && parts[2] === "client") return await viewClientDoc(parts[1]);
+    if (parts[0] === "p" && parts[2] === "approval") return await viewApproval(parts[1]);
     if (parts[0] === "p") return await viewProject(parts[1], parts[2]);
     return await viewHome();
   } catch (e) {
     h(`<div class="error">${esc(e.message || e)}</div>`);
   }
 }
-window.addEventListener("hashchange", route);
+setInterval(() => { if (document.visibilityState === "visible" && !job && !clientJob) Team.sync().then((c) => { if (c?.length) { const a = document.activeElement; if (!(a && (a.tagName === "TEXTAREA" || a.tagName === "INPUT" || a.isContentEditable))) route(); } }); }, 60000);
+
+// ============================================================ icons (Lucide-style, inline)
+const ICONS = {
+  back: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>',
+  right: '<path d="m9 18 6-6-6-6"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  sparkles: '<path d="M9.94 14.06 8 20l-1.94-5.94L0 12l6.06-1.94L8 4l1.94 6.06L16 12z" transform="translate(3 -1) scale(.85)"/><path d="M20 3v4"/><path d="M22 5h-4"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 13H8"/><path d="M16 17H8"/><path d="M16 13h-2"/>',
+  download: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  pencil: '<path d="M21.17 6.81a1 1 0 0 0-3.99-3.99L3.84 16.17a2 2 0 0 0-.5.83l-1.32 4.35a.5.5 0 0 0 .62.62l4.35-1.32a2 2 0 0 0 .83-.5z"/><path d="m15 5 4 4"/>',
+  play: '<polygon points="6 3 20 12 6 21 6 3"/>',
+  stop: '<rect x="5" y="5" width="14" height="14" rx="2"/>',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  message: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
+  history: '<path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l4 2"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  send: '<path d="M14.54 21.69a.5.5 0 0 0 .94-.03l6.5-19a.5.5 0 0 0-.64-.64l-19 6.5a.5.5 0 0 0-.03.94l7.93 3.18a2 2 0 0 1 1.11 1.11z"/><path d="m21.85 2.15-10.94 10.94"/>',
+  more: '<circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/>',
+  user: '<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>',
+  target: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>',
+  flask: '<path d="M10 2v7.31"/><path d="M14 9.3V1.99"/><path d="M8.5 2h7"/><path d="M14 9.3a6.5 6.5 0 1 1-4 0"/><path d="M5.52 16h12.96"/>',
+  hammer: '<path d="m15 12-8.37 8.37a2.12 2.12 0 0 1-3-3L12 9"/><path d="M17.64 15 22 10.64"/><path d="m20.91 11.7-1.25-1.25c-.6-.6-.93-1.4-.93-2.25v-.86L16.01 4.6a5.56 5.56 0 0 0-3.94-1.64H9l.92.82A6.18 6.18 0 0 1 12 8.4v1.56l2 2h2.47l2.26 1.91"/>',
+  package: '<path d="M11 21.73a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73z"/><path d="M12 22V12"/><path d="m3.3 7 7.7 5 7.7-5"/>',
+  clipboard: '<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="m9 14 2 2 4-4"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  quote: '<path d="M16 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/><path d="M5 3a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2 1 1 0 0 1 1 1v1a2 2 0 0 1-2 2 1 1 0 0 0-1 1v2a1 1 0 0 0 1 1 6 6 0 0 0 6-6V5a2 2 0 0 0-2-2z"/>',
+};
+const icon = (n, cls = "") => `<svg class="i ${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[n] || ""}</svg>`;
+
+// ============================================================ shared page pieces: breadcrumbs, client switcher, menus
+function closePopovers() { document.querySelectorAll(".popover.open").forEach((p) => p.classList.remove("open")); }
+document.addEventListener("click", (e) => { if (!e.target.closest(".popover, [data-pop]")) closePopovers(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closePopovers(); });
+function wirePopovers() {
+  document.querySelectorAll("[data-pop]").forEach((b) => b.onclick = (e) => {
+    e.stopPropagation();
+    const pop = $(b.dataset.pop); const open = !pop.classList.contains("open");
+    closePopovers(); pop.classList.toggle("open", open);
+    if (open) pop.querySelector("input")?.focus();
+  });
+}
+/** Breadcrumb bar with a Back button and a switcher to jump to another client on the same page. */
+async function crumbs(p, here, sub) {
+  const all = (await Store.all()).sort((a, b) => a.name.localeCompare(b.name));
+  const parent = here ? `#/p/${p.id}` : "#/";
+  return `
+  <nav class="crumbs" aria-label="Breadcrumb">
+    <button type="button" class="ghost icon-btn" id="goBack" data-fallback="${parent}" title="Back">${icon("back")}</button>
+    <a href="#/">Clients</a><span class="sep">/</span>
+    <span class="switch">
+      <button type="button" class="ghost switch-btn" data-pop="clientPop" title="Switch client">${esc(p.name)} ${icon("chevron")}</button>
+      <div class="popover" id="clientPop">
+        <div class="pop-search">${icon("search")}<input type="text" placeholder="Jump to a client…" id="clientFilter"></div>
+        <div class="pop-list">${all.map((c) => `<a href="#/p/${c.id}${sub ? "/" + sub : ""}" data-name="${esc(c.name.toLowerCase())}" class="${c.id === p.id ? "current" : ""}"><span>${esc(c.name)}</span><span class="muted small">${esc(stageOf(c).label)}</span></a>`).join("")}</div>
+      </div>
+    </span>
+    ${here ? `<span class="sep">/</span><span class="here">${esc(here)}</span>` : ""}
+  </nav>`;
+}
+function wireCrumbs() {
+  if ($("goBack")) $("goBack").onclick = () => goBack($("goBack").dataset.fallback);
+  if ($("clientFilter")) $("clientFilter").oninput = (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    document.querySelectorAll("#clientPop .pop-list a").forEach((a) => { a.style.display = !q || a.dataset.name.includes(q) ? "" : "none"; });
+  };
+  if ($("clientFilter")) $("clientFilter").onkeydown = (e) => { if (e.key === "Enter") document.querySelector("#clientPop .pop-list a:not([style*='none'])")?.click(); };
+  wirePopovers();
+}
+
+// ============================================================ where a foundation stands
+const RESEARCH = ["diagnosis", "niche"];
+const BUILD = ["positioning", "avatar", "offer", "ads", "landing", "vsl1", "vsl2"];
+const approved = (p) => !!p.approval?.approvedAt;
+function stageOf(p) {
+  const done = (id) => hasOutput(p.steps?.[id]);
+  const running = (job && job.projectId === p.id) || Object.values(p.steps || {}).some((s) => s?.status === "running" && s.runOn && s.runOn !== DEVICE && Date.now() - Date.parse(s.runAt || 0) < 45 * 60000);
+  const builtN = BUILD.filter(done).length;
+  if (running) return { key: "running", label: "Generating…", tone: "busy" };
+  if (!RESEARCH.some(done)) return { key: "new", label: "Not started", tone: "" };
+  if (!RESEARCH.every(done)) return { key: "research", label: "Research in progress", tone: "" };
+  if (!approved(p)) return { key: "approval", label: "Waiting for client approval", tone: "gold" };
+  if (builtN < BUILD.length) return { key: "build", label: `Building · ${builtN} of ${BUILD.length}`, tone: "" };
+  return { key: "ready", label: p.doc?.plan?.data ? "Document ready" : "Foundation ready", tone: "ok" };
+}
+const stepDots = (p) => `<span class="dots" aria-hidden="true">${STEPS.map((s) => `<i class="${hasOutput(p.steps?.[s.id]) ? "on" : ""} ${s.id === "niche" && approved(p) ? "ap" : ""}" title="${esc(s.title)}"></i>`).join("")}</span>`;
+const ago = (iso) => {
+  if (!iso) return "";
+  const m = Math.round((Date.now() - Date.parse(iso)) / 60000);
+  if (m < 1) return "just now"; if (m < 60) return `${m} min ago`;
+  const hrs = Math.round(m / 60); if (hrs < 24) return `${hrs} h ago`;
+  const d = Math.round(hrs / 24); if (d < 7) return `${d} day${d > 1 ? "s" : ""} ago`;
+  return new Date(iso).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+};
+const editedBy = (p) => `${ago(p.updatedAt)}${Team.who(p.updatedBy) ? ` · ${esc(Team.who(p.updatedBy))}` : ""}`;
 
 // ============================================================ views: home + backup
 async function viewHome() {
   const list = (await Store.all()).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
   const s = settings();
+  const waiting = list.filter((p) => stageOf(p).key === "approval").length;
   h(`
     ${!s.apiKey && !s.practice ? `<div class="notice">Start in <a href="#/settings">Settings</a>: add your Anthropic API key (or turn on Practice mode to try the tool for free).</div>` : ""}
-    <div class="row"><h1>Clients</h1><span class="spacer"></span>
-      <button id="importBackup">Restore from backup</button>
-      ${list.length ? `<button id="backupAll">Back up all clients</button>` : ""}
-      ${formSyncOn() ? `<button id="syncNow">Check Google Form now</button>` : ""}
-      <a class="btn primary" href="#/new">+ New client</a></div>
-    <p class="small" id="syncStatus" style="margin:0 0 12px">${syncSummary()}</p>
-    <div class="panel" style="padding:0">
-      ${list.length ? `<ul class="list">${list.map((p) => `
-        <li><a href="#/p/${p.id}">${esc(p.name)}</a>${p.fromForm && !Object.values(p.steps || {}).some((x) => x?.output) ? ' <span class="badge done">new from form</span>' : ""}${p.intakeChangedAt && Object.values(p.steps || {}).some((x) => x?.output && x.updatedAt < p.intakeChangedAt) ? ' <span class="badge running" title="The client edited their form answers after steps were generated">answers changed</span>' : ""}<span class="muted small">Updated ${fmtDate(p.updatedAt)}</span></li>`).join("")}</ul>`
-      : `<p style="padding:20px" class="muted">No clients yet. Create one from a Google Form response, or fill in the questionnaire.</p>`}
+    <div class="page-head">
+      <div><h1>Clients</h1><p class="sub">${list.length} client${list.length === 1 ? "" : "s"}${waiting ? ` · <b>${waiting} waiting for client approval</b>` : ""}</p></div>
+      <span class="spacer"></span>
+      ${list.length > 6 ? `<label class="search">${icon("search")}<input type="text" id="filter" placeholder="Search clients"></label>` : ""}
+      <a class="btn primary" href="#/new">${icon("plus")} New client</a>
     </div>
-    <p class="muted small">Clients are saved in this browser only. Use "Back up all clients" regularly, and "Restore from backup" to move them to another computer or browser.</p>
+    <p class="team-line" data-team-line>${teamLine()}</p>
+    <div class="panel flush">
+      ${list.length ? `<table class="clients"><thead><tr><th>Client</th><th>Where it stands</th><th class="hide-sm">Steps</th><th class="hide-sm">Last edited</th></tr></thead><tbody>
+        ${list.map((p) => { const st = stageOf(p); return `<tr data-href="#/p/${p.id}" data-name="${esc(p.name.toLowerCase())}">
+          <td><a href="#/p/${p.id}" class="cname">${esc(p.name)}</a>${p.fromForm && !Object.values(p.steps || {}).some((x) => x?.output) ? ' <span class="pill ok">new from form</span>' : ""}${p.intakeChangedAt && Object.values(p.steps || {}).some((x) => x?.output && x.updatedAt < p.intakeChangedAt) ? ' <span class="pill gold" title="The client edited their form answers after steps were generated">answers changed</span>' : ""}</td>
+          <td><span class="pill ${st.tone}">${esc(st.label)}</span></td>
+          <td class="hide-sm">${stepDots(p)}</td>
+          <td class="hide-sm muted small">${editedBy(p)}</td></tr>`; }).join("")}
+      </tbody></table>`
+      : `<div class="empty">${icon("users", "big")}<h3>No clients yet</h3><p class="muted">New Google Form responses appear here on their own. You can also add a client from a CSV, a Word file or by typing the answers.</p><a class="btn primary" href="#/new">${icon("plus")} New client</a></div>`}
+    </div>
+    <div class="row foot">
+      <span class="small" id="syncStatus">${syncSummary()}</span><span class="spacer"></span>
+      ${formSyncOn() ? `<button class="ghost small-btn" id="syncNow">${icon("refresh")} Check form now</button>` : ""}
+      ${list.length ? `<button class="ghost small-btn" id="backupAll">${icon("download")} Back up all</button>` : ""}
+      <button class="ghost small-btn" id="importBackup">Restore from backup</button>
+    </div>
     <input type="file" id="backupFile" accept=".json,application/json" style="display:none">`);
+  document.querySelectorAll("tr[data-href]").forEach((tr) => tr.onclick = (e) => { if (!e.target.closest("a")) location.hash = tr.dataset.href; });
+  if ($("filter")) $("filter").oninput = (e) => { const q = e.target.value.trim().toLowerCase(); document.querySelectorAll("tr[data-name]").forEach((tr) => { tr.style.display = !q || tr.dataset.name.includes(q) ? "" : "none"; }); };
   if ($("backupAll")) $("backupAll").onclick = () => download(`foundation-builder-backup-${nowIso().slice(0, 10)}.json`, JSON.stringify({ app: "foundation-builder", version: 1, projects: list }, null, 2), "application/json");
   $("importBackup").onclick = () => $("backupFile").click();
   if ($("syncNow")) $("syncNow").onclick = async () => {
-    $("syncNow").disabled = true; $("syncNow").textContent = "Checking…";
+    $("syncNow").disabled = true; $("syncNow").innerHTML = `${icon("refresh", "spin")} Checking…`;
     try { await syncForm(); } catch { /* shown in the status line */ }
     route();
   };
@@ -997,13 +1321,15 @@ async function viewHome() {
       for (const p of projects) {
         if (!p.id || !p.name || typeof p.steps !== "object") throw new Error("This backup file is damaged.");
         for (const st of Object.values(p.steps)) if (st?.status === "running") st.status = st.output ? "done" : "idle";
-        await idb("projects", "readwrite", (s) => s.put(p));
+        p.synced = false; delete p.serverAt;
+        await localPut(p); Team.queuePush(p.id, 300);
       }
       alert(`Restored ${projects.length} client(s).`);
       route();
     } catch (err) { alert("Could not restore: " + err.message); }
   };
 }
+
 
 // ============================================================ questionnaire form (New + Edit intake)
 function renderQuestion(q, value = "") {
@@ -1150,14 +1476,15 @@ async function viewIntake(id) {
   const p = await Store.get(id);
   if (!p) return h(`<div class="error">Client not found.</div>`);
   h(`
-    <div class="row"><h1>Intake: ${esc(p.name)}</h1><span class="spacer"></span><a href="#/p/${id}">← Back to foundation</a></div>
-    <p class="muted small">Changes here affect the steps you generate or regenerate from now on.</p>
+    ${await crumbs(p, "Client's answers", "intake")}
+    <div class="page-head"><div><h1>${esc(p.name)}: onboarding answers</h1><p class="sub">Changes here affect the steps you generate or regenerate from now on.</p></div></div>
     <form id="intakeForm" novalidate>
       <div class="panel" style="margin-bottom:16px"><label class="q">Client name</label><input type="text" name="clientName" value="${esc(p.name)}">
         <label class="q">Extra notes</label><textarea name="extraNotes" style="min-height:160px">${esc(p.extraNotes)}</textarea></div>
       ${questionnaireForm(p.answers)}
       <div class="row"><button class="primary" type="submit">Save intake</button><span class="spacer"></span><button type="button" class="danger" id="deleteClient">Delete this client</button></div>
     </form>`);
+  wireCrumbs();
   const form = $("intakeForm");
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -1170,251 +1497,277 @@ async function viewIntake(id) {
   };
   $("deleteClient").onclick = async () => {
     if (job?.projectId === id) return alert("Stop the running step first.");
-    if (!confirm(`Delete ${p.name} and their whole foundation from this browser? This cannot be undone unless you have a backup.`)) return;
+    if (!confirm(`Delete ${p.name} and their whole foundation for the whole team? This cannot be undone unless you have a backup.`)) return;
     await Store.del(id); location.hash = "#/";
   };
 }
 
 // ============================================================ views: project / foundation
-const dockMin = () => { try { return localStorage.getItem("fb.dockMin") === "1"; } catch { return false; } };
-function stepBadge(st, running) {
-  if (running) return `<span class="badge running">running</span>`;
-  if (!st || (!st.output && st.status !== "error")) return `<span class="badge">not started</span>`;
-  if (!st.output) return `<span class="badge error">error</span>`;
-  if (!hasOutput(st)) return `<span class="badge practice" title="Placeholder text from Practice mode. Generate this step for real.">practice text</span>`;
-  if (st.approved) return `<span class="badge approved">approved</span>`;
-  return `<span class="badge done">draft</span>`;
+const SHORT = { diagnosis: "Diagnosis", niche: "Micro-niche", positioning: "Positioning", avatar: "Customer avatar", offer: "Offer", ads: "Ad scripts", landing: "Landing page", vsl1: "VSL 1", vsl2: "VSL 2 (after booking)" };
+const STEP_HINT = {
+  diagnosis: "Internal only. How clear the client really is about their niche, positioning and offer.",
+  niche: "The top 3 micro-niches with research and scores. The client picks one.",
+  positioning: "The 7-petal “me only” positioning for the approved niche.",
+  avatar: "Deep customer research: the avatar, 10 angles and 11 pm thoughts.",
+  offer: "The no-brainer offer: stack, price, guarantee, unique mechanism.",
+  ads: "Ad scripts, each from a different angle.",
+  landing: "The call-booking landing page copy.",
+  vsl1: "The front-end video sales letter.",
+  vsl2: "The 20-30 minute video sent after a call is booked.",
+};
+/** A step built before the client's approval, or before an earlier step changed. */
+function isStale(p, sid) {
+  const st = p.steps?.[sid]; if (!hasOutput(st)) return false;
+  const at = String(st.updatedAt || "");
+  const idx = STEPS.findIndex((s) => s.id === sid);
+  if (BUILD.includes(sid) && approved(p) && String(p.approval.approvedAt) > at) return true;
+  return STEPS.slice(0, idx).some((s) => s.id !== "diagnosis" && hasOutput(p.steps[s.id]) && String(p.steps[s.id].updatedAt || "") > at);
+}
+function stepState(p, sid) {
+  const st = p.steps?.[sid];
+  if (job?.projectId === p.id && job.step === sid) return "running";
+  if (job?.projectId === p.id && job.queue.includes(sid)) return "queued";
+  if (st?.status === "running" && st.runOn && st.runOn !== DEVICE) return "running";
+  if (!st?.output) return st?.status === "error" ? "error" : "empty";
+  if (!hasOutput(st)) return "practice";
+  return isStale(p, sid) ? "stale" : "done";
+}
+const STATE_MARK = {
+  done: ["ok", "check", "Done"], running: ["busy", "refresh", "Generating"], queued: ["", "history", "Queued"], error: ["err", "x", "Error"],
+  empty: ["", "", "Not started"], practice: ["gold", "", "Practice text"], stale: ["gold", "refresh", "Built before the latest change"], locked: ["", "lock", "Waits for the client's approval"],
+};
+const mark = (state) => { const [tone, ic, label] = STATE_MARK[state]; return `<span class="mark ${tone} ${state}" title="${label}">${ic ? icon(ic, state === "running" ? "spin" : "") : ""}</span>`; };
+
+function railHtml(p, current) {
+  const link = (sid) => {
+    const state = BUILD.includes(sid) && !approved(p) && stepState(p, sid) === "empty" ? "locked" : stepState(p, sid);
+    return `<a href="#/p/${p.id}/${sid}" class="${sid === current ? "active" : ""}">${mark(state)}<span>${esc(SHORT[sid])}</span>${sid === "diagnosis" ? '<span class="tag">internal</span>' : ""}</a>`;
+  };
+  const ap = p.approval;
+  return `
+  <aside class="rail" aria-label="Foundation steps">
+    <div class="group"><h4>${icon("flask")} Research</h4>${RESEARCH.map(link).join("")}</div>
+    <div class="group"><h4>${icon("users")} Client approval</h4>
+      <a href="#/p/${p.id}/approval" class="${current === "approval" ? "active" : ""}">${approved(p) ? mark("done") : hasOutput(p.steps.niche) ? '<span class="mark gold dot"></span>' : mark("locked")}<span>Client's choice</span></a>
+      ${ap?.approvedAt ? `<div class="rail-note">${esc(ap.label || ap.problem)}</div>` : ""}</div>
+    <div class="group"><h4>${icon("hammer")} Build</h4>${BUILD.map(link).join("")}</div>
+    <div class="group"><h4>${icon("package")} Deliver</h4><a href="#/p/${p.id}/client">${p.doc?.plan?.data ? mark("done") : '<span class="mark"></span>'}<span>Client document</span></a></div>
+  </aside>`;
 }
 
-async function viewProject(id, stepId) {
-  const p = await Store.get(id);
-  if (!p) return h(`<div class="error">Client not found. <a href="#/">Back to clients</a></div>`);
-  // A step left "running" by a closed tab is reset.
-  let fixed = false;
-  for (const st of Object.values(p.steps)) if (st?.status === "running" && job?.projectId !== id) { st.status = st.output ? "done" : "error"; st.error = "Interrupted (the tab was closed or reloaded). Run it again."; fixed = true; }
-  if (fixed) await Store.put(p);
+/** The one thing to do next, shown at the top of every foundation page. */
+function nextAction(p) {
+  const running = job && job.projectId === p.id ? job : null;
+  if (running) {
+    const total = running.total || 1, n = total - running.queue.length;
+    return { tone: "busy", icon: "refresh", spin: true, title: `Generating ${SHORT[running.step]}${total > 1 ? ` · ${n} of ${total}` : ""}`, text: esc(running.status || "Starting…"), live: true, btn: `<button class="danger" id="stopJob">${icon("stop")} Stop</button>` };
+  }
+  if (job) return { tone: "", icon: "history", title: "Another client is generating", text: `Only one thing generates at a time. <a href="#/p/${job.projectId}/${job.step}">Open it</a>.` };
+  const missingR = RESEARCH.filter((sid) => !hasOutput(p.steps[sid]));
+  if (missingR.length) return { tone: "gold", icon: "flask", title: "1 · Research the client", text: "Claude diagnoses the client and finds their best micro-niches, with web research. It takes a few minutes.", btn: `<button class="primary" data-run="${missingR.join(",")}">${icon("sparkles")} Run research</button>` };
+  if (!approved(p)) return { tone: "gold", icon: "users", title: "2 · Get the client's approval on the micro-niche", text: "Share the options with the client. When they choose one, record it here and everything else builds on its own. This is the only approval you need.", btn: `<a class="btn primary" href="#/p/${p.id}/approval">${icon("clipboard")} Record the client's choice</a>` };
+  const missingB = BUILD.filter((sid) => !hasOutput(p.steps[sid]));
+  if (missingB.length) return { tone: "gold", icon: "hammer", title: "3 · Build the foundation", text: `The client chose <b>${esc(p.approval.label || p.approval.problem)}</b>. Claude now builds ${missingB.length === BUILD.length ? "positioning, avatar, offer, ads, landing page and both VSLs" : missingB.map((x) => SHORT[x]).join(", ")} back to back. Keep this tab open.`, btn: `<button class="primary" data-run="${missingB.join(",")}">${icon("sparkles")} Build everything else (${missingB.length})</button>` };
+  const stale = BUILD.filter((sid) => isStale(p, sid));
+  if (stale.length) return { tone: "gold", icon: "refresh", title: `${stale.length} step${stale.length > 1 ? "s were" : " was"} built before the latest change`, text: `${stale.map((x) => SHORT[x]).join(", ")} may not match the newest version of the earlier steps.`, btn: `<button class="primary" data-run="${stale.join(",")}">${icon("refresh")} Rebuild ${stale.length === 1 ? "it" : `these ${stale.length}`}</button>` };
+  return { tone: "ok", icon: "check", title: "Foundation ready", text: "Create the client document: a one-page business plan, with the ad and VSL scripts as separate parts.", btn: `<a class="btn primary" href="#/p/${p.id}/client">${icon("file")} Open client document</a>` };
+}
+const nextBarHtml = (n) => `<div class="next ${n.tone}" id="nextBar"><span class="next-ic">${icon(n.icon, n.spin ? "spin" : "")}</span><div class="next-body"><b>${n.title}</b><span id="nextText">${n.text}</span></div>${n.btn || ""}</div>`;
 
+function requireKey() {
+  const s = settings();
+  if (!s.practice && !s.apiKey) { alert("Add your Anthropic API key in Settings first (or turn on Practice mode)."); location.hash = "#/settings"; return false; }
+  return true;
+}
+async function runSteps(id, ids, feedback = "") {
+  if (!requireKey()) return;
+  try { await startJob(id, ids, feedback); if (job) job.total = ids.length; const to = `#/p/${id}/${ids[0]}`; if (location.hash === to) route(); else location.hash = to; }
+  catch (e) { alert(e.message); }
+}
+function wireProjectChrome(p) {
+  wireCrumbs();
+  document.querySelectorAll("[data-run]").forEach((b) => b.onclick = () => runSteps(p.id, b.dataset.run.split(",")));
+  if ($("stopJob")) $("stopJob").onclick = () => { stopJob(); $("stopJob").disabled = true; $("stopJob").textContent = "Stopping…"; };
+  if ($("exportDocx")) $("exportDocx").onclick = () => exportProject(p.id, "docx");
+  if ($("exportMd")) $("exportMd").onclick = () => exportProject(p.id, "md");
+  if ($("backupOne")) $("backupOne").onclick = async () => download(`${safeName(p.name)}-backup-${nowIso().slice(0, 10)}.json`, JSON.stringify({ app: "foundation-builder", version: 1, projects: [await Store.get(p.id)] }, null, 2), "application/json");
+}
+const projectHead = (p) => `
+    <div class="page-head">
+      <div><h1>${esc(p.name)}</h1><p class="sub"><span class="pill ${stageOf(p).tone}">${esc(stageOf(p).label)}</span> <span class="muted">Last edited ${editedBy(p)}</span></p></div>
+      <span class="spacer"></span>
+      <a class="btn" href="#/p/${p.id}/intake">${icon("pencil")} Client's answers</a>
+      <span class="menu"><button type="button" class="btn icon-btn" data-pop="moreMenu" title="More">${icon("more")}</button>
+        <div class="popover right" id="moreMenu"><div class="pop-list">
+          <button type="button" id="exportDocx">${icon("download")} Whole foundation (Word, internal)</button>
+          <button type="button" id="exportMd">${icon("download")} Whole foundation (Markdown)</button>
+          <button type="button" id="backupOne">${icon("download")} Back up this client (file)</button>
+        </div></div></span>
+      <a class="btn ${stageOf(p).key === "ready" ? "primary" : ""}" href="#/p/${p.id}/client">${icon("file")} Client document</a>
+    </div>
+    <p class="team-line" data-team-line>${teamLine()}</p>`;
+
+async function loadProject(id) {
+  const p = await Store.get(id);
+  if (!p) return null;
+  // A step left "running" by a closed tab on this computer is reset (a teammate's run is left alone).
+  let fixed = false;
+  for (const st of Object.values(p.steps)) if (st?.status === "running" && job?.projectId !== id && (!st.runOn || st.runOn === DEVICE || Date.now() - Date.parse(st.runAt || 0) > 45 * 60000)) { st.status = st.output ? "done" : "error"; st.error = "Interrupted (the tab was closed or reloaded). Run it again."; fixed = true; }
+  if (fixed) await Store.put(p);
+  return p;
+}
+const notFound = () => h(`<div class="empty">${icon("search", "big")}<h3>Client not found</h3><p class="muted">A teammate may have deleted it.</p><a class="btn" href="#/">Back to clients</a></div>`);
+
+async function viewProject(id, stepId) {
+  const p = await loadProject(id);
+  if (!p) return notFound();
   const running = job && job.projectId === id ? job : null;
   const otherRunning = job && job.projectId !== id ? job : null;
-  const step = stepById(stepId) || (running && stepById(running.step)) || STEPS.find((s) => !hasOutput(p.steps[s.id])) || STEPS[0];
+  if (!stepById(stepId)) {
+    if (!running && RESEARCH.every((s) => hasOutput(p.steps[s])) && !approved(p)) { history.replaceState(null, "", `#/p/${id}/approval`); return viewApproval(id); }
+    stepId = running?.step || STEPS.find((s) => !hasOutput(p.steps[s.id]))?.id || "niche";
+  }
+  const step = stepById(stepId);
   const st = p.steps[step.id] || emptyStep();
   const isRunningHere = running && running.step === step.id;
   const missing = missingPrereqs(p, step.id);
+  const locked = BUILD.includes(step.id) && !approved(p);
   const sNow = settings();
-  const practiceSteps = STEPS.filter((s) => isPracticeOutput(p.steps[s.id]));
   const real = hasOutput(st);
+  const changes = st.changes || [];
+  const teammateRun = st.status === "running" && st.runOn && st.runOn !== DEVICE;
 
   h(`
-    ${sNow.practice ? `<div class="notice warn"><b>Practice mode is on.</b> Nothing is sent to Claude, so every step gets placeholder text. To build the real foundation, open <a href="#/settings">Settings</a>, add your API key and click Save.</div>` : ""}
+    ${sNow.practice ? `<div class="notice warn"><b>Practice mode is on.</b> Nothing is sent to Claude, so steps get placeholder text. Add your API key in <a href="#/settings">Settings</a> to build for real.</div>` : ""}
     ${!sNow.practice && !sNow.apiKey ? `<div class="notice warn"><b>No API key yet.</b> Add it in <a href="#/settings">Settings</a> to generate this foundation.</div>` : ""}
-    ${!sNow.practice && practiceSteps.length ? `<div class="notice warn"><b>${practiceSteps.length} step${practiceSteps.length > 1 ? "s hold" : " holds"} practice placeholder text</b>, not a real answer. ${!running ? `<button id="realAll" class="primary" ${otherRunning ? "disabled" : ""}>Generate the real foundation from ${esc(STEPS.find((s) => !hasOutput(p.steps[s.id]))?.title || STEPS[0].title)}</button>` : ""}</div>` : ""}
-    <div class="row" style="margin-bottom:12px">
-      <h1 style="margin:0">${esc(p.name)}</h1><span class="spacer"></span>
-      <a class="btn" href="#/p/${id}/intake">Edit intake</a>
-      <button id="exportDocx">Export .docx</button>
-      <button id="exportMd">Export .md</button>
-      <button id="backupOne" title="Save this client to a file you can restore later">Back up</button>
-      <a class="btn primary" href="#/p/${id}/client" title="One clean PDF for the client: final decisions, why, outcome and next steps">Client PDF</a>
-    </div>
+    ${await crumbs(p, SHORT[step.id], step.id)}
+    ${projectHead(p)}
+    ${nextBarHtml(nextAction(p))}
     <div class="project">
-      <div class="panel steps">
-        ${STEPS.map((s) => `<a href="#/p/${id}/${s.id}" class="${s.id === step.id ? "active" : ""}"><span>${esc(s.title)}</span>${stepBadge(p.steps[s.id], running?.step === s.id)}</a>`).join("")}
-        <hr style="border:0;border-top:1px solid var(--line)">
-        <p class="small muted">Work top to bottom. Your decisions on each step are fed into every later step.</p>
-      </div>
-      <div>
-        <div class="panel">
-          <div class="row">
-            <h2 style="margin:0">${esc(step.title)}</h2>
-            ${step.maxSearches ? `<span class="badge">web research</span>` : ""}
+      ${railHtml(p, step.id)}
+      <section class="main">
+        <div class="panel step">
+          <div class="step-head">
+            <div><div class="eyebrow">${RESEARCH.includes(step.id) ? "Research" : "Build"}${step.id === "diagnosis" ? " · internal, never shown to the client" : ""}${step.maxSearches ? " · with web research" : ""}</div>
+              <h2>${esc(SHORT[step.id])}</h2><p class="muted small hint">${STEP_HINT[step.id]}</p></div>
             <span class="spacer"></span>
-            ${running ? `<button class="danger" id="stop">Stop</button>` : `
-              <button class="primary" id="run" ${missing.length || otherRunning ? "disabled" : ""}>${real ? "Regenerate" : "Generate"}</button>
-              <button id="runAll" ${missing.length || otherRunning ? "disabled" : ""} title="Runs this step and every later step that has no output yet, using the recommendations as-is.">Run this + all remaining</button>`}
+            ${st.output && !isRunningHere ? `
+              ${st.history?.length ? `<select id="history" class="compact" title="Earlier versions"><option value="">${st.history.length} earlier version${st.history.length > 1 ? "s" : ""}</option>${st.history.map((v, i) => `<option value="${i}">${fmtDate(v.at)}${v.feedback ? " · " + esc(v.feedback.slice(0, 40)) : ""}</option>`).join("")}</select>` : ""}
+              <button class="icon-btn" id="copy" title="Copy the text">${icon("copy")}</button>
+              <button class="icon-btn" id="stepDocx" title="Download this step (Word)">${icon("download")}</button>
+              <button class="icon-btn" id="edit" title="Edit the text by hand">${icon("pencil")}</button>` : ""}
+            ${!running && !otherRunning && !missing.length && real && !teammateRun ? `<button id="run" title="Write this step again from scratch">${icon("refresh")} Regenerate</button>` : ""}
           </div>
-          ${missing.length ? `<div class="status">Generate the earlier steps first: ${missing.map(esc).join(", ")}.</div>` : ""}
-          ${otherRunning ? `<div class="status">Another client is generating right now. <a href="#/p/${otherRunning.projectId}/${otherRunning.step}">Open it</a>.</div>` : ""}
-          ${running && !isRunningHere ? `<div class="status">Currently generating <a href="#/p/${id}/${running.step}">${esc(stepById(running.step).title)}</a>${running.queue.length ? ` (then ${running.queue.length} more)` : ""}.</div>` : ""}
           ${st.error && !isRunningHere ? `<div class="error">${esc(st.error)}</div>` : ""}
-          ${!running && !missing.length && !otherRunning && !real ? `
-            <details ${real ? "" : "open"}><summary>${real ? "Regenerate with feedback" : "Extra direction for this step (optional)"}</summary>
-              <textarea id="feedback" placeholder="${real ? "What should change? e.g. 'Competition scores are too generous, recheck with research. Add a niche for working mothers.'" : "e.g. 'Client wants to stay in women's health. Avoid PCOS, too crowded.'"}"></textarea>
-            </details>` : ""}
+          ${teammateRun && !running ? `<div class="status">${icon("refresh", "spin")} ${esc(Team.who(st.runBy) || "A teammate")} is generating this step right now. It appears here when it's done.</div>` : ""}
+          ${!real && !isRunningHere && !teammateRun ? (missing.length ? `
+            <div class="empty slim">${icon("lock", "big")}<h3>Not yet</h3><p class="muted">This step builds on ${missing.map((t) => esc(SHORT[STEPS.find((s) => s.title === t).id])).join(", ")}. Those come first.</p></div>`
+            : locked ? `
+            <div class="empty slim">${icon("lock", "big")}<h3>Waiting for the client's approval</h3><p class="muted">Everything from positioning onwards is built for the micro-niche the client chooses.</p>
+              <a class="btn primary" href="#/p/${id}/approval">${icon("clipboard")} Record the client's choice</a>
+              ${!running && !otherRunning ? `<button class="linkish" id="runAnyway">Generate without approval</button>` : ""}</div>`
+            : `
+            <div class="empty slim">${icon("sparkles", "big")}<h3>${st.output ? "Generate the real version" : "Not generated yet"}</h3>
+              <details class="direction"><summary>Add direction for Claude (optional)</summary>
+                <textarea id="feedback" placeholder="e.g. 'Client wants to stay in women's health. Avoid PCOS, it's too crowded.'"></textarea></details>
+              <button class="primary" id="run" ${running || otherRunning ? "disabled" : ""}>${icon("sparkles")} Generate ${esc(SHORT[step.id])}</button></div>`) : ""}
           <div id="live" style="${isRunningHere ? "" : "display:none"}">
-            <div class="status" id="liveStatus">${esc(running?.status || "Starting…")}</div>
-            <details><summary>Claude's reasoning (live summary)</summary><div class="reasoning" id="liveThinking"></div></details>
+            <details class="reason"><summary>Claude's thinking (live)</summary><div class="reasoning" id="liveThinking"></div></details>
             <div class="doc" id="liveText"></div>
           </div>
+          ${st.output && !isRunningHere ? `
+            ${!real ? `<div class="notice warn">This is practice placeholder text, not a real answer.</div>` : ""}
+            ${isStale(p, step.id) ? `<div class="notice warn">Built before the latest change to an earlier step or to the client's choice. <button class="linkish" id="rebuildThis">Rebuild this step</button></div>` : ""}
+            <article id="viewer" class="doc">${md(visibleText(st.output))}</article>
+            <div id="editor" style="display:none"><textarea class="code" id="editText">${esc(st.output)}</textarea>
+              <div class="row" style="margin-top:10px"><button class="primary" id="saveEdit">Save</button><button id="cancelEdit">Cancel</button></div></div>
+            <div class="meta-line">Updated ${ago(st.updatedAt)}${Team.who(st.by) ? ` by ${esc(Team.who(st.by))}` : ""}${st.usage ? ` · ${st.usage.searches} web searches` : ""}${st.model ? ` · ${esc(st.model)}` : ""}</div>
+            ${st.reasoning ? `<details class="reason"><summary>Claude's reasoning summary</summary><div class="reasoning">${esc(st.reasoning)}</div></details>` : ""}
+            ${st.sources?.length ? `<details class="reason"><summary>Research sources (${st.sources.length})</summary><ul class="small">${st.sources.map((s) => `<li><a href="${esc(/^https?:/i.test(s.url) ? s.url : "#")}" target="_blank" rel="noopener noreferrer">${esc(s.title || s.url)}</a></li>`).join("")}</ul></details>` : ""}` : ""}
+          ${st.notes?.trim() ? `<div class="legacy"><div class="row"><b class="small">Notes from the old decisions box</b><span class="spacer"></span><button class="linkish" id="dropNotes">Remove</button></div><p class="small muted">Still sent to Claude with this step.</p><div class="small pre">${esc(st.notes)}</div></div>` : ""}
         </div>
+        ${changes.length ? `<div class="changes"><h4>${icon("history")} Changes you asked for</h4><ol>${changes.map((c) => `<li><span>${esc(c.text)}</span><span class="muted small">${ago(c.at)}${Team.who(c.by) ? " · " + esc(Team.who(c.by)) : ""}</span></li>`).join("")}</ol></div>` : ""}
+        ${real && !running && !otherRunning && !teammateRun ? `
+        <form class="composer" id="composer">
+          <span class="composer-ic">${icon("message")}</span>
+          <textarea id="changeText" rows="1" placeholder="Ask for a change to ${esc(SHORT[step.id].toLowerCase())}… e.g. “Make the hooks shorter and more direct”"></textarea>
+          <button class="primary" type="submit" id="applyChange">${icon("send")} Apply</button>
+          <div class="composer-help">Claude rewrites this step with your change and keeps the old version. Tip: select any sentence above to quote it.</div>
+        </form>` : ""}
+      </section>
+    </div>
+    <button type="button" id="quoteBtn" class="floating" style="display:none">${icon("quote")} Ask to change this</button>`);
 
-        <aside class="dock ${dockMin() ? "min" : ""}" id="dock" aria-label="Your decisions for this step">
-          <div class="dock-head">
-            <div class="dock-tabs">
-              <button type="button" data-dock="notes" class="active">Your decisions${st.notes?.trim() ? " ✓" : ""}</button>
-              ${real && !running && !missing.length && !otherRunning ? `<button type="button" data-dock="fb">Regenerate with feedback</button>` : ""}
-            </div>
-            <span class="spacer"></span>
-            <button type="button" id="dockMin" class="dock-btn" title="Minimise / open (Alt+D)">${dockMin() ? "▴" : "▾"}</button>
-          </div>
-          <div class="dock-body">
-            <div data-pane="notes">
-              <div class="help">Type as you read: pick the niche, override a score, reject a petal, correct a fact. Passed to every later step and overrides the draft. <b>Saved automatically.</b></div>
-              <textarea id="notes" placeholder="e.g. 'Go with niche #2. Client confirmed passion 9 / mastery 8. Drop the guarantee, client can't afford it.'">${esc(st.notes)}</textarea>
-              <div class="row">
-                ${st.output ? `<button type="button" id="quoteSel" title="Select a sentence in the document, then click here to add it to your decisions">❝ Quote selected text</button>` : ""}
-                ${st.output ? `<label><input type="checkbox" id="approved" ${st.approved ? "checked" : ""}> Approved</label>` : ""}
-                <span class="spacer"></span>
-                <span class="muted small" id="notesSaved">${st.notes?.trim() ? "Saved" : ""}</span>
-              </div>
-            </div>
-            ${real && !running && !missing.length && !otherRunning ? `
-            <div data-pane="fb" style="display:none">
-              <div class="help">What should change? Claude rewrites the whole step using this feedback, and keeps the current version in history.</div>
-              <textarea id="feedback" placeholder="e.g. 'Competition scores are too generous, recheck with research. Add a niche for working mothers.'"></textarea>
-              <div class="row">${st.output ? `<button type="button" id="quoteSelFb">❝ Quote selected text</button>` : ""}<span class="spacer"></span><button type="button" class="primary" id="regenFb">Regenerate with this feedback</button></div>
-            </div>` : ""}
-          </div>
-        </aside>
-
-        ${st.output ? `
-        <div class="panel" style="margin-top:16px">
-          <div class="row">
-            ${!real ? `<div class="notice warn" style="margin:0 0 10px">This is practice placeholder text, not a real answer. Click <b>Generate</b> above.</div>` : ""}
-            <span class="muted small">Last updated ${fmtDate(st.updatedAt)}${st.usage ? ` · ${st.usage.searches} searches · ${Math.round(st.usage.input / 1000)}k in / ${Math.round(st.usage.output / 1000)}k out tokens` : ""}${st.model ? ` · ${esc(st.model)}` : ""}</span>
-            <span class="spacer"></span>
-            ${st.history?.length ? `<select id="history" style="width:auto"><option value="">Previous versions (${st.history.length})</option>${st.history.map((v, i) => `<option value="${i}">${fmtDate(v.at)}${v.feedback ? " · " + esc(v.feedback.slice(0, 40)) : ""}</option>`).join("")}</select>` : ""}
-            <button id="copy">Copy</button>
-            <button id="stepDocx">.docx</button>
-            <button id="edit" ${isRunningHere ? "disabled" : ""}>Edit</button>
-          </div>
-          <div id="viewer" class="doc">${md(st.output)}</div>
-          <div id="editor" style="display:none"><textarea class="code" id="editText">${esc(st.output)}</textarea>
-            <div class="row" style="margin-top:8px"><button class="primary" id="saveEdit">Save edits</button><button id="cancelEdit">Cancel</button></div></div>
-          ${st.reasoning ? `<details><summary>Claude's reasoning summary</summary><div class="reasoning">${esc(st.reasoning)}</div></details>` : ""}
-          ${st.sources?.length ? `<details><summary>Research sources (${st.sources.length})</summary><ul class="small">${st.sources.map((s) => `<li><a href="${esc(/^https?:/i.test(s.url) ? s.url : "#")}" target="_blank" rel="noopener noreferrer">${esc(s.title || s.url)}</a></li>`).join("")}</ul></details>` : ""}
-        </div>` : ""}
-      </div>
-    </div>`);
-
+  wireProjectChrome(p);
   const patchStep = (fn) => updateProject(id, (x) => { const s = (x.steps[step.id] ??= emptyStep()); fn(s); s.updatedAt = nowIso(); });
-  const run = async (all) => {
-    const fresh = await Store.get(id);
-    const queue = all ? STEPS.slice(STEPS.indexOf(step)).filter((s, i) => i === 0 || !hasOutput(fresh.steps[s.id])).map((s) => s.id) : [step.id];
-    try {
-      await startJob(id, queue, $("feedback")?.value || "");
-      if (location.hash === `#/p/${id}/${step.id}`) route(); else location.hash = `#/p/${id}/${step.id}`;
-    } catch (e) { alert(e.message); }
-  };
   if ($("run")) $("run").onclick = () => {
-    const s = settings();
-    if (!s.practice && !s.apiKey) { alert("Add your Anthropic API key in Settings first (or turn on Practice mode)."); location.hash = "#/settings"; return; }
-    run(false);
+    if (real && !confirm(`Write ${SHORT[step.id]} again from scratch? The current version is kept under earlier versions.`)) return;
+    runSteps(id, [step.id], $("feedback")?.value || "");
   };
-  if ($("runAll")) $("runAll").onclick = () => {
-    const s = settings();
-    if (!s.practice && !s.apiKey) { alert("Add your Anthropic API key in Settings first (or turn on Practice mode)."); location.hash = "#/settings"; return; }
-    if (confirm("Run this step and every later step that has no output yet, back to back, accepting each recommendation as-is?\n\nKeep this tab open until it finishes. You can still edit and regenerate any step afterwards.")) run(true);
-  };
-  if ($("realAll")) $("realAll").onclick = async () => {
-    const s = settings();
-    if (!s.apiKey) { alert("Add your Anthropic API key in Settings first."); location.hash = "#/settings"; return; }
-    if (!confirm("Generate every step that has no real answer yet, back to back, accepting each recommendation as-is?\n\nKeep this tab open until it finishes (it can take a while: research steps search the web). You can edit and regenerate any step afterwards.")) return;
-    const fresh = await Store.get(id);
-    const queue = STEPS.filter((x) => !hasOutput(fresh.steps[x.id])).map((x) => x.id);
-    if (!queue.length) return;
-    try { await startJob(id, queue, ""); location.hash = `#/p/${id}/${queue[0]}`; if (step.id === queue[0]) route(); }
-    catch (e) { alert(e.message); }
-  };
-  if ($("stop")) $("stop").onclick = () => { stopJob(); $("stop").disabled = true; $("stop").textContent = "Stopping…"; };
-  // ---- floating decisions panel: stays on screen while reading, saves as you type
-  document.body.classList.toggle("has-dock", !dockMin());
-  let savedNotes = st.notes || "", saveTimer = null;
-  const saveNotes = async () => {
-    clearTimeout(saveTimer); saveTimer = null;
-    const el = $("notes"); if (!el) return;
-    const v = el.value; if (v === savedNotes) return;
-    savedNotes = v;
-    await patchStep((s) => { s.notes = v; });
-    const m = $("notesSaved"); if (m && $("notes") === el) m.textContent = "Saved " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  };
-  $("notes").oninput = () => { $("notesSaved").textContent = "Saving…"; clearTimeout(saveTimer); saveTimer = setTimeout(saveNotes, 600); };
-  $("notes").onblur = saveNotes;
-  const dockCleanup = saveNotes;
-  const setMin = (min) => {
-    try { localStorage.setItem("fb.dockMin", min ? "1" : "0"); } catch { /* ignore */ }
-    $("dock").classList.toggle("min", min); $("dockMin").textContent = min ? "▴" : "▾";
-    document.body.classList.toggle("has-dock", !min);
-  };
-  $("dockMin").onclick = () => setMin(!$("dock").classList.contains("min"));
-  document.querySelectorAll("[data-dock]").forEach((b) => b.onclick = () => {
-    if ($("dock").classList.contains("min")) setMin(false);
-    document.querySelectorAll("[data-dock]").forEach((x) => x.classList.toggle("active", x === b));
-    document.querySelectorAll("[data-pane]").forEach((x) => { x.style.display = x.dataset.pane === b.dataset.dock ? "" : "none"; });
-    $(b.dataset.dock === "fb" ? "feedback" : "notes")?.focus();
-  });
-  // Quote the text selected in the document into a box, then put the cursor after it.
-  let lastSel = "";
-  const viewerSel = () => {
-    const sel = window.getSelection(); const v = $("viewer");
-    if (!sel || sel.isCollapsed || !v || !v.contains(sel.anchorNode)) return "";
-    return sel.toString().replace(/\s+/g, " ").trim();
-  };
-  const onSel = () => { const t = viewerSel(); if (t) lastSel = t; };
-  document.addEventListener("selectionchange", onSel);
-  const quoteInto = (boxId) => {
-    const t = viewerSel() || lastSel; const box = $(boxId);
-    if (!t) { alert("Select a sentence in the document first, then click Quote."); return; }
-    const q = `On "${t.length > 300 ? t.slice(0, 300) + "…" : t}": `;
-    const before = box.value.slice(0, box.selectionEnd ?? box.value.length), after = box.value.slice(box.selectionEnd ?? box.value.length);
-    const prefix = before && !before.endsWith("\n") ? "\n" : "";
-    box.value = before + prefix + q + after;
-    const pos = (before + prefix + q).length;
-    box.focus(); box.setSelectionRange(pos, pos);
-    box.dispatchEvent(new Event("input"));
-    lastSel = "";
-  };
-  for (const [btn, box] of [["quoteSel", "notes"], ["quoteSelFb", "feedback"]]) if ($(btn)) {
-    $(btn).onmousedown = (e) => e.preventDefault(); // keep the selection in the document
-    $(btn).onclick = () => quoteInto(box);
+  if ($("runAnyway")) $("runAnyway").onclick = () => { if (confirm("Build this step without the client's approval on the micro-niche? It uses the micro-niche step's recommendation.")) runSteps(id, [step.id]); };
+  if ($("rebuildThis")) $("rebuildThis").onclick = () => runSteps(id, [step.id]);
+  if ($("dropNotes")) $("dropNotes").onclick = async () => { if (confirm("Remove these notes? They will no longer be sent to Claude.")) { await patchStep((s) => { s.notes = ""; }); route(); } };
+
+  // ---- request a change: one box, always at hand while reading
+  const box = $("changeText");
+  if (box) {
+    const grow = () => { box.style.height = "auto"; box.style.height = Math.min(box.scrollHeight, 220) + "px"; };
+    box.oninput = grow;
+    box.onkeydown = (e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); $("composer").requestSubmit(); } };
+    $("composer").onsubmit = (e) => {
+      e.preventDefault();
+      const t = box.value.trim();
+      if (!t) { box.focus(); box.classList.add("shake"); setTimeout(() => box.classList.remove("shake"), 400); return; }
+      runSteps(id, [step.id], t);
+    };
+    // Select text in the document → a small button appears to quote it into the change box.
+    const qb = $("quoteBtn");
+    const onUp = () => setTimeout(() => {
+      const sel = window.getSelection(); const v = $("viewer");
+      if (!sel || sel.isCollapsed || !v || !v.contains(sel.anchorNode)) { qb.style.display = "none"; return; }
+      const r = sel.getRangeAt(0).getBoundingClientRect();
+      qb.style.display = ""; qb.style.top = `${window.scrollY + r.top - 44}px`; qb.style.left = `${Math.max(8, window.scrollX + r.left + r.width / 2 - 80)}px`;
+      qb.dataset.text = sel.toString().replace(/\s+/g, " ").trim();
+    }, 10);
+    document.addEventListener("mouseup", onUp);
+    qb.onmousedown = (e) => e.preventDefault();
+    qb.onclick = () => {
+      const t = qb.dataset.text || ""; qb.style.display = "none";
+      const q = `On “${t.length > 300 ? t.slice(0, 300) + "…" : t}”: `;
+      box.value = (box.value.trim() ? box.value.trimEnd() + "\n" : "") + q;
+      box.focus(); box.setSelectionRange(box.value.length, box.value.length); grow();
+      window.getSelection()?.removeAllRanges();
+    };
+    const prev = viewCleanup;
+    viewCleanup = async () => { document.removeEventListener("mouseup", onUp); await prev?.(); };
   }
-  if ($("regenFb")) $("regenFb").onclick = () => {
-    if (!$("feedback").value.trim()) { alert("Write what should change first."); $("feedback").focus(); return; }
-    $("run").click();
-  };
-  const onKey = (e) => { if (e.altKey && (e.key === "d" || e.key === "D" || e.code === "KeyD")) { e.preventDefault(); setMin(!$("dock").classList.contains("min")); if (!$("dock").classList.contains("min")) $("notes").focus(); } };
-  document.addEventListener("keydown", onKey);
-  viewCleanup = async () => { document.removeEventListener("keydown", onKey); document.removeEventListener("selectionchange", onSel); await dockCleanup(); };
-  if ($("approved")) $("approved").onchange = async (e) => { await saveNotes(); await patchStep((s) => { s.approved = e.target.checked; }); route(); };
-  $("exportDocx").onclick = () => exportProject(id, "docx");
-  $("exportMd").onclick = () => exportProject(id, "md");
-  $("backupOne").onclick = async () => download(`${safeName(p.name)}-backup-${nowIso().slice(0, 10)}.json`, JSON.stringify({ app: "foundation-builder", version: 1, projects: [await Store.get(id)] }, null, 2), "application/json");
-  if (st.output) {
+
+  if (st.output && $("copy")) {
     $("stepDocx").onclick = () => exportProject(id, "docx", [step.id]);
     $("copy").onclick = async () => {
-      try { await navigator.clipboard.writeText(st.output); $("copy").textContent = "Copied"; }
+      try { await navigator.clipboard.writeText(visibleText(st.output)); notice("Copied"); }
       catch { $("edit").click(); $("editText").select(); alert("Your browser blocked the clipboard. The text is selected: press Ctrl+C (Cmd+C on Mac)."); }
     };
-    $("edit").onclick = () => { $("viewer").style.display = "none"; $("editor").style.display = ""; };
+    $("edit").onclick = () => { $("viewer").style.display = "none"; $("editor").style.display = ""; $("editText").focus(); };
     $("cancelEdit").onclick = () => { $("viewer").style.display = ""; $("editor").style.display = "none"; };
     $("saveEdit").onclick = async () => {
       const text = $("editText").value;
       await patchStep((s) => {
         if (text === s.output) return;
-        if (s.output) s.history.push({ output: s.output, at: s.updatedAt || nowIso(), feedback: "(before manual edit)" });
+        if (s.output) s.history.push({ output: s.output, at: s.updatedAt || nowIso(), model: s.model || "", feedback: "(before manual edit)" });
         s.history = s.history.slice(-10);
-        if (s.output) s.history[s.history.length - 1].model = s.model || "";
-        s.output = text;
+        s.output = text; s.by = Team.me();
         s.model = s.model === "practice" ? "edited by hand" : s.model;
         if (text.trim()) s.status = "done";
       });
-      route();
+      notice("Saved"); route();
     };
   }
   if ($("history")) $("history").onchange = async (e) => {
     if (e.target.value === "") return;
     const idx = Number(e.target.value);
     const v = st.history[idx];
-    if (!confirm(`Restore the version from ${fmtDate(v.at)}? The current version is kept in history.`)) { e.target.value = ""; return; }
+    if (!confirm(`Go back to the version from ${fmtDate(v.at)}? The current version is kept too.`)) { e.target.value = ""; return; }
     await patchStep((s) => {
       const old = s.history[idx];
       s.history.push({ output: s.output, at: s.updatedAt || nowIso(), model: s.model || "", feedback: "(replaced by a restore)" });
@@ -1430,62 +1783,174 @@ async function viewProject(id, stepId) {
     let pending = false;
     const paint = () => {
       pending = false;
-      if (!job || job.step !== step.id || !$("liveText")) return;
+      if (!job || !$("nextText")) return;
+      $("nextText").textContent = job.status;
+      if (job.step !== step.id || !$("liveText")) return;
       $("live").style.display = "";
-      $("liveText").innerHTML = md(job.text);
+      $("liveText").innerHTML = md(visibleText(job.text));
       $("liveThinking").textContent = job.thinking;
-      $("liveStatus").textContent = job.status;
     };
     const schedule = () => { if (!pending) { pending = true; setTimeout(paint, 200); } };
     const listener = (type, data) => {
-      if (type === "step") {
-        // "Run all": follow the run to the next step.
-        if (data !== step.id) { location.hash = `#/p/${id}/${data}`; }
+      if (type === "step") { if (data !== step.id) location.hash = `#/p/${id}/${data}`; return; }
+      if (type === "done" && data === step.id && job?.queue.length) { location.hash = `#/p/${id}/${job.queue[0]}`; return; }
+      if (type === "idle") {
+        // Research just finished: take the user straight to the client's choice.
+        Store.get(id).then((fresh) => { if (step.id === "niche" && fresh && hasOutput(fresh.steps.niche) && !approved(fresh)) location.hash = `#/p/${id}/approval`; else route(); });
         return;
       }
-      if (type === "done" && data === step.id && job?.queue.length) {
-        // "Run all": this step finished and another is queued, so move on to it.
-        const next = job.queue[0];
-        location.hash = `#/p/${id}/${next}`;
-        return;
-      }
-      if (type === "done" || type === "error" || type === "idle") { route(); return; }
+      if (type === "done" && !job?.queue.length) return; // the last step: "idle" follows at once
+      if (type === "done" || type === "error") { route(); return; }
       schedule();
     };
     running.listeners.add(listener);
     const prev = viewCleanup;
     viewCleanup = async () => { running.listeners.delete(listener); await prev?.(); };
-    if (isRunningHere) paint();
+    paint();
   }
 }
 
-// ============================================================ client document (clean, client-facing PDF of the whole foundation)
-const CLIENT_STEPS = STEPS.filter((s) => s.id !== "diagnosis"); // the diagnosis is internal
-const CLIENT_TITLES = { niche: "Your micro-niche", positioning: "Your positioning", avatar: "Your ideal client", offer: "Your offer", ads: "Your ad scripts", landing: "Your landing page", vsl1: "Your VSL 1 (before the call)", vsl2: "Your VSL 2 (after booking)" };
-const hashStr = (t) => { let h = 5381; for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
-const sectionSource = (st) => hashStr(`${st?.output || ""}\u0000${st?.notes || ""}`);
-const clientDocOf = (p) => p.clientDoc || { sections: {}, summary: null };
-function clientDocState(p) {
-  const cd = clientDocOf(p);
-  const missing = CLIENT_STEPS.filter((s) => !hasOutput(p.steps[s.id]));
-  const rows = CLIENT_STEPS.map((s) => {
-    const sec = cd.sections[s.id];
-    return { step: s, sec, state: !sec?.text ? "missing" : sec.basedOn !== sectionSource(p.steps[s.id]) ? "stale" : "ok" };
-  });
-  const summaryBasis = hashStr(rows.map((r) => r.sec?.text || "").join("\u0000"));
-  const summaryState = !cd.summary?.text ? "missing" : cd.summary.basedOn !== summaryBasis ? "stale" : "ok";
-  return { cd, missing, rows, summaryBasis, summaryState };
+// ============================================================ views: the client's choice (the only client approval)
+function approvalMessage(p, opts) {
+  const first = String(p.name).split(/\s+/)[0];
+  const lines = opts.options.map((o, i) => `*Option ${i + 1}: ${o.label}*\nProblem you solve: ${o.problem}\nWho you serve: ${o.avatar}${o.why ? `\nWhy it can work: ${o.why}` : ""}`);
+  return `Hi ${first}, we've finished the research for your foundation. Here are the ${opts.options.length} strongest micro-niches for you:\n\n${lines.join("\n\n")}\n\nWe recommend Option ${opts.recommended}. Which one do you want to go with? Reply with the number (or tell us what you'd change), and we'll build everything else on it.`;
 }
-async function clientPromptContext(p) {
-  // The same context for every section, so it is cached after the first call.
-  let context = `# Client: ${p.name}\n\n## Onboarding answers\n\n${intakeToMarkdown(p.answers, "")}\n\n---\n\n# The agency's internal foundation document\n\nWhere the owner has written decisions or corrections for a step, they override that step's recommendations.\n`;
-  for (const s of CLIENT_STEPS) {
+async function viewApproval(id) {
+  const p = await loadProject(id);
+  if (!p) return notFound();
+  const niche = p.steps.niche;
+  const opts = nicheOptions(niche);
+  const a = p.approval || {};
+  const builtAfter = BUILD.filter((sid) => hasOutput(p.steps[sid]));
+  const preIdx = a.approvedAt ? (opts?.options || []).findIndex((o) => o.problem === a.problem && o.avatar === a.avatar) : (opts ? opts.recommended - 1 : -1);
+  h(`
+    ${await crumbs(p, "Client's choice", "approval")}
+    ${projectHead(p)}
+    ${nextBarHtml(nextAction(p))}
+    <div class="project">
+      ${railHtml(p, "approval")}
+      <section class="main">
+        <div class="panel step">
+          <div class="step-head"><div><div class="eyebrow">Client approval · the only one</div><h2>The client's micro-niche</h2>
+            <p class="muted small hint">The problem they will solve and the person they will serve. Once the client confirms it, everything else is built without further approvals.</p></div></div>
+          ${!hasOutput(niche) ? `<div class="empty slim">${icon("lock", "big")}<h3>Research first</h3><p class="muted">The options come from the micro-niche research.</p><a class="btn" href="#/p/${id}/niche">Go to Micro-niche</a></div>` : `
+          <div id="approvedCard" class="approved-card" style="${a.approvedAt ? "" : "display:none"}">
+            <div class="ok-badge">${icon("check")} Approved by the client</div>
+            <dl><dt>Problem</dt><dd>${esc(a.problem)}</dd><dt>Avatar</dt><dd>${esc(a.avatar)}</dd>${a.note ? `<dt>Client's comments</dt><dd>${esc(a.note)}</dd>` : ""}</dl>
+            <p class="muted small">Recorded ${a.approvedAt ? fmtDate(a.approvedAt) : ""}${Team.who(a.by) ? ` by ${esc(Team.who(a.by))}` : ""}.</p>
+            <div class="row"><button id="changeChoice">${icon("pencil")} Change the choice</button></div>
+          </div>
+          <form id="choiceForm" style="${a.approvedAt ? "display:none" : ""}">
+            ${opts ? `
+            <div class="row" style="margin-bottom:10px"><h3 class="h3">1. Share the options with the client</h3><span class="spacer"></span><button type="button" id="copyMsg">${icon("copy")} Copy message for WhatsApp</button></div>
+            <div class="option-grid">
+              ${opts.options.map((o, i) => `
+              <label class="option ${i === preIdx ? "selected" : ""}">
+                <input type="radio" name="opt" value="${i}" ${i === preIdx ? "checked" : ""}>
+                <div class="option-top"><span class="num">${i + 1}</span>${i === opts.recommended - 1 ? '<span class="pill ok">recommended</span>' : ""}${o.score ? `<span class="muted small">${esc(o.score)}/60</span>` : ""}</div>
+                <h4>${esc(o.label || o.problem)}</h4>
+                <p><b>Problem:</b> ${esc(o.problem)}</p><p><b>Who:</b> ${esc(o.avatar)}</p>
+                ${o.why ? `<p class="muted small">${esc(o.why)}</p>` : ""}
+              </label>`).join("")}
+              <label class="option ${preIdx === -1 && a.problem ? "selected" : ""}"><input type="radio" name="opt" value="custom" ${preIdx === -1 && a.problem ? "checked" : ""}>
+                <div class="option-top"><span class="num">${icon("pencil")}</span></div><h4>Something else</h4><p class="muted small">The client wants a variation. Write it below.</p></label>
+            </div>` : `<p class="muted">Write down the micro-niche the client chose (see the options in <a href="#/p/${id}/niche">Micro-niche</a>).</p>`}
+            <h3 class="h3">${opts ? "2. Record what the client chose" : "The client's choice"}</h3>
+            <div class="grid2">
+              <div><label class="q" for="apProblem">The problem they will solve</label><textarea id="apProblem" rows="3">${esc(a.problem || (opts && preIdx >= 0 ? opts.options[preIdx].problem : ""))}</textarea></div>
+              <div><label class="q" for="apAvatar">The person they will serve</label><textarea id="apAvatar" rows="3">${esc(a.avatar || (opts && preIdx >= 0 ? opts.options[preIdx].avatar : ""))}</textarea></div>
+            </div>
+            <label class="q" for="apNote">Client's comments (optional)</label>
+            <textarea id="apNote" rows="2" placeholder="e.g. 'Prefers to work with working mothers only. Wants online, not in person.'">${esc(a.note || "")}</textarea>
+            <div class="row" style="margin-top:16px">
+              <button type="submit" class="primary" ${job ? "disabled" : ""}>${icon("check")} Client approved: build everything else</button>
+              <button type="button" id="saveOnly">Save without building</button>
+              ${a.approvedAt ? `<button type="button" id="cancelChange" class="ghost">Cancel</button>` : ""}
+            </div>
+            ${job ? `<p class="muted small">Something is generating right now; you can save and build when it finishes.</p>` : ""}
+          </form>`}
+        </div>
+        ${hasOutput(niche) ? `<details class="panel reason"><summary>Read the full micro-niche research</summary><div class="doc">${md(visibleText(niche.output))}</div></details>` : ""}
+      </section>
+    </div>`);
+  wireProjectChrome(p);
+  if (!hasOutput(niche)) return;
+  const pick = (i) => {
+    document.querySelectorAll(".option").forEach((el) => el.classList.toggle("selected", el.querySelector("input").checked));
+    if (i === "custom") { $("apProblem").focus(); return; }
+    const o = opts.options[Number(i)]; $("apProblem").value = o.problem || ""; $("apAvatar").value = o.avatar || "";
+  };
+  document.querySelectorAll("input[name=opt]").forEach((r) => r.onchange = () => pick(r.value));
+  if ($("copyMsg")) $("copyMsg").onclick = async () => {
+    const t = approvalMessage(p, opts);
+    try { await navigator.clipboard.writeText(t); notice("Message copied. Paste it into WhatsApp."); } catch { prompt("Copy this message:", t); }
+  };
+  if ($("changeChoice")) $("changeChoice").onclick = () => { $("approvedCard").style.display = "none"; $("choiceForm").style.display = ""; };
+  if ($("cancelChange")) $("cancelChange").onclick = () => route();
+  const save = async (build) => {
+    const problem = $("apProblem").value.trim(), avatar = $("apAvatar").value.trim();
+    if (!problem || !avatar) { alert("Write both the problem and the person the client chose."); (problem ? $("apAvatar") : $("apProblem")).focus(); return; }
+    const sel = document.querySelector("input[name=opt]:checked")?.value;
+    const label = opts && sel && sel !== "custom" ? opts.options[Number(sel)].label || "" : "";
+    const changed = !a.approvedAt || a.problem !== problem || a.avatar !== avatar || (a.note || "") !== $("apNote").value.trim();
+    const fresh = await updateProject(id, (x) => { x.approval = { problem, avatar, label, note: $("apNote").value.trim(), approvedAt: changed ? nowIso() : a.approvedAt, at: nowIso(), by: Team.me() }; });
+    if (!build) { notice("Saved"); route(); return; }
+    let todo = BUILD.filter((sid) => !hasOutput(fresh.steps[sid]));
+    if (builtAfter.length && changed) {
+      if (confirm(`${builtAfter.length} step${builtAfter.length > 1 ? "s were" : " was"} already built for the earlier choice. Rebuild everything from positioning onwards for the new choice?\n\nOK rebuilds all ${BUILD.length} steps. Cancel only builds the missing ones.`)) todo = [...BUILD];
+    }
+    if (!todo.length) { notice("Saved"); location.hash = `#/p/${id}/positioning`; return; }
+    runSteps(id, todo);
+  };
+  $("choiceForm").onsubmit = (e) => { e.preventDefault(); save(true); };
+  $("saveOnly").onclick = () => save(false);
+}
+
+// ============================================================ client document: one-page business plan + script extensions
+const EXTS = [
+  { id: "ads", title: "Ad scripts", on: true },
+  { id: "vsl1", title: "VSL 1 script", on: true },
+  { id: "vsl2", title: "VSL 2 script", on: true },
+  { id: "landing", title: "Landing page copy", on: false },
+];
+const PLAN_FROM = ["niche", "positioning", "avatar", "offer"];
+const hashStr = (t) => { let h = 5381; for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
+const docOf = (p) => p.doc || {};
+const extOn = (p, x) => (docOf(p).include?.[x.id] ?? x.on);
+const planBasis = (p) => hashStr(PLAN_FROM.map((s) => p.steps[s]?.output || "").join("\u0000") + "\u0000" + JSON.stringify(p.approval || {}));
+const extBasis = (p, sid) => hashStr(p.steps[sid]?.output || "");
+function docState(p) {
+  const d = docOf(p);
+  const planState = !d.plan?.data ? "missing" : d.plan.basedOn !== planBasis(p) ? "stale" : "ok";
+  const exts = EXTS.map((x) => ({ ...x, on: extOn(p, x), sec: d.ext?.[x.id], state: !d.ext?.[x.id]?.text ? "missing" : d.ext[x.id].basedOn !== extBasis(p, x.id) ? "stale" : "ok" }));
+  const missingSteps = [...new Set([...PLAN_FROM, ...exts.filter((x) => x.on).map((x) => x.id)])].filter((s) => !hasOutput(p.steps[s]));
+  const todo = (planState !== "ok" ? 1 : 0) + exts.filter((x) => x.on && x.state !== "ok").length;
+  return { d, planState, exts, missingSteps, todo };
+}
+function clientContext(p) {
+  // The same context for every part, so it is cached after the first call. The diagnosis is never included.
+  let c = `# Client: ${p.name}\n\n## Onboarding answers\n\n${intakeToMarkdown(p.answers, "")}\n\n---\n\n# The agency's internal foundation work\n`;
+  if (approved(p)) c += `\n${approvalBlock(p.approval)}\n`;
+  for (const s of STEPS) {
+    if (s.id === "diagnosis") continue;
     const st = p.steps[s.id];
-    context += `\n\n<step id="${s.id}" name="${s.title}">\n`;
-    if (st?.notes?.trim()) context += `<owner_decisions>\n${st.notes.trim()}\n</owner_decisions>\n`;
-    context += `<internal_output>\n${(st?.output || "").trim()}\n</internal_output>\n</step>`;
+    c += `\n\n<step id="${s.id}" name="${SHORT[s.id]}">\n`;
+    if (st?.notes?.trim()) c += `<owner_decisions>\n${st.notes.trim()}\n</owner_decisions>\n`;
+    c += `<internal_output>\n${visibleText(st?.output)}\n</internal_output>\n</step>`;
   }
-  return context;
+  return c;
+}
+function parsePlan(text) {
+  const t = String(text || ""); const a = t.indexOf("{"), b = t.lastIndexOf("}");
+  if (a < 0 || b < a) throw new Error("Claude didn't return the business plan in the expected format. Try again.");
+  const j = JSON.parse(t.slice(a, b + 1));
+  if (!j.niche || !j.positioning || !j.offer || !j.mechanism) throw new Error("The business plan came back incomplete. Try again.");
+  j.positioning.petals = (j.positioning.petals || []).slice(0, 7);
+  for (const k of ["includes", "bonuses"]) j.offer[k] = Array.isArray(j.offer[k]) ? j.offer[k] : [];
+  j.mechanism.steps = Array.isArray(j.mechanism.steps) ? j.mechanism.steps : [];
+  j.needFromYou = Array.isArray(j.needFromYou) ? j.needFromYou : [];
+  return j;
 }
 
 let clientJob = null; // { projectId, current, status, abort, listeners }
@@ -1497,33 +1962,34 @@ async function buildClientDoc(id, { only } = {}) {
   (async () => {
     try {
       let p = await Store.get(id);
-      const st0 = clientDocState(p);
-      if (st0.missing.length) throw new Error("Generate these steps first: " + st0.missing.map((s) => s.title).join(", "));
+      const st0 = docState(p);
+      if (st0.missingSteps.length) throw new Error("Generate these steps first: " + st0.missingSteps.map((s) => SHORT[s]).join(", "));
       const system = `${await frameworkText("00-core.md")}\n\n---\n\n${await frameworkText("10-client-document.md")}`;
-      const context = await clientPromptContext(p);
-      const todo = st0.rows.filter((r) => (only ? only.includes(r.step.id) : r.state !== "ok"));
-      for (const r of todo) {
+      const context = clientContext(p);
+      const parts = only || [...(st0.planState !== "ok" ? ["plan"] : []), ...st0.exts.filter((x) => x.on && x.state !== "ok").map((x) => x.id)];
+      const cb = (label) => ({ signal: j.abort.signal, onStatus: (m) => { j.status = `${label}: ${m}`; emit("status", j.status); }, onText: () => {}, onThinking: () => {}, onReset: () => {} });
+      for (const part of parts) {
         if (j.abort.signal.aborted) break;
-        j.current = r.step.id; j.status = `Writing “${CLIENT_TITLES[r.step.id]}”…`; emit("status", j.status);
-        const source = sectionSource(p.steps[r.step.id]);
-        const result = await runClaude({ system, context, instruction: `# Your task now: ${CLIENT_TITLES[r.step.id]}\n\nWrite the client-facing version of the internal step "${r.step.title}" (step id ${r.step.id}) following the client document format. Use "${CLIENT_TITLES[r.step.id]}" as the top heading. Apply the owner's decisions for this step. Reproduce every script, page section and message in full.\n\nOutput only the finished Markdown section, starting with its top-level heading.` }, 0, {
-          signal: j.abort.signal,
-          onStatus: (m) => { j.status = `${CLIENT_TITLES[r.step.id]}: ${m}`; emit("status", j.status); },
-          onText: () => {}, onThinking: () => {}, onReset: () => {},
-        });
-        if (!result.text.trim()) throw new Error("Claude returned an empty answer. Try again.");
-        p = await updateProject(id, (x) => { x.clientDoc ??= { sections: {}, summary: null }; x.clientDoc.sections[r.step.id] = { text: result.text, basedOn: source, at: nowIso(), edited: false }; });
-        emit("section", r.step.id);
-      }
-      const st1 = clientDocState(p);
-      if (!j.abort.signal.aborted && !only?.length && st1.rows.every((r) => r.sec?.text) && st1.summaryState !== "ok") {
-        j.current = "summary"; j.status = "Writing the summary and 30-day action plan…"; emit("status", j.status);
-        const sections = st1.rows.map((r) => r.sec.text).join("\n\n---\n\n");
-        const result = await runClaude({ system, context: `# Client: ${p.name}\n\n# The client-facing foundation sections\n\n${sections}`, instruction: `# Your task now: Your foundation at a glance\n\nWrite the opening section of the client's foundation document, using only the sections above. Use exactly these headings:\n\n# Your foundation at a glance\n## Who you serve\n## What makes you the only choice\n## Your offer (name, price, guarantee, in brief)\n## How clients will find and buy from you (ad → landing page → VSL 1 → call → VSL 2, one line each)\n## Your 30-day action plan (week by week, concrete)\n## Everything we need from you (every open request from the sections, merged and de-duplicated; omit if none)\n\nKeep it to about one to two pages. Warm, direct, "you" and "we". No new facts beyond the sections.\n\nOutput only the finished Markdown section, starting with its top-level heading.` }, 0, {
-          signal: j.abort.signal, onStatus: (m) => { j.status = `Summary: ${m}`; emit("status", j.status); }, onText: () => {}, onThinking: () => {}, onReset: () => {},
-        });
-        await updateProject(id, (x) => { x.clientDoc.summary = { text: result.text, basedOn: st1.summaryBasis, at: nowIso() }; });
-        emit("section", "summary");
+        j.current = part;
+        if (part === "plan") {
+          j.status = "Writing the one-page business plan…"; emit("status", j.status);
+          const basedOn = planBasis(p);
+          let data = null, lastErr = null;
+          for (let attempt = 0; attempt < 2 && !data; attempt++) {
+            const r = await runClaude({ system, context, instruction: `# Your task now: Part 1, the one-page business plan\n\nWrite the one-page business plan for ${p.name} as JSON, exactly in the shape from the client document format. Keep every field short so it fits one page with room to breathe.${attempt ? "\n\nYour last answer was not valid JSON. Output only the JSON object." : ""}` }, 0, cb("Business plan"));
+            try { data = parsePlan(r.text); } catch (e) { lastErr = e; }
+          }
+          if (!data) throw lastErr;
+          p = await updateProject(id, (x) => { x.doc ??= {}; x.doc.plan = { data, basedOn, at: nowIso(), by: Team.me() }; });
+        } else {
+          const x = EXTS.find((e) => e.id === part);
+          j.status = `Writing “${x.title}”…`; emit("status", j.status);
+          const basedOn = extBasis(p, part);
+          const r = await runClaude({ system, context, instruction: `# Your task now: Part 2, the "${x.title}" extension\n\nWrite the client-ready "${x.title}" from the internal step "${SHORT[part]}" (step id ${part}), following the script extension format. Use "${x.title}" as the top heading. Reproduce every script in full.` }, 0, cb(x.title));
+          if (!r.text.trim()) throw new Error("Claude returned an empty answer. Try again.");
+          p = await updateProject(id, (y) => { y.doc ??= {}; y.doc.ext ??= {}; y.doc.ext[part] = { text: r.text.trim(), basedOn, at: nowIso(), by: Team.me() }; });
+        }
+        emit("section", part);
       }
       emit("done", null);
     } catch (e) {
@@ -1535,55 +2001,162 @@ async function buildClientDoc(id, { only } = {}) {
   })();
 }
 
-function clientDocMarkdown(p) {
-  const { cd, rows } = clientDocState(p);
-  const parts = [];
-  if (cd.summary?.text) parts.push(cd.summary.text.trim());
-  for (const r of rows) if (r.sec?.text) parts.push(r.sec.text.trim());
-  return `# ${p.name}: Your Marketing Foundation\n\n_Prepared by HT Syndicate · ${new Date().toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" })}_\n\n${parts.map((x) => x.replace(/^(#{1,5}) /gm, "#$1 ")).join("\n\n---\n\n")}\n`;
+// ---- the designed pages (the same markup for the preview, the PDF and the print window)
+const DOC_CSS = `
+.paper { --ink:#14172f; --ink2:#3d4163; --mute:#6b6f8a; --gold:#c9a45c; --goldd:#9a7631; --goldsoft:#fbf5e8; --line:#e6e8f0;
+  font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: #fff; font-size: 10.5pt; line-height: 1.55; }
+.paper * { box-sizing: border-box; }
+.paper .sheet { width: 210mm; min-height: 297mm; padding: 16mm 16mm 14mm; margin: 0 auto 18px; background: #fff; position: relative; }
+.paper .kicker { font-size: 7.5pt; letter-spacing: .22em; font-weight: 700; color: var(--goldd); text-transform: uppercase; }
+.paper h1 { font-size: 24pt; line-height: 1.1; letter-spacing: -.02em; margin: 4px 0 6px; font-weight: 700; }
+.paper .tagline { font-size: 12pt; color: var(--ink2); margin: 0; max-width: 150mm; }
+.paper .plan-head { border-bottom: 1.5px solid var(--gold); padding-bottom: 10px; margin-bottom: 14px; display: flex; align-items: flex-end; gap: 16px; }
+.paper .plan-head .date { margin-left: auto; color: var(--mute); font-size: 8.5pt; white-space: nowrap; }
+.paper section.blk { margin-bottom: 13px; break-inside: avoid; }
+.paper h2 { font-size: 8.5pt; letter-spacing: .16em; text-transform: uppercase; color: var(--goldd); margin: 0 0 7px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+.paper h2 .n { display: inline-flex; width: 20px; height: 20px; border-radius: 50%; background: var(--ink); color: #fff; font-size: 8pt; letter-spacing: 0; align-items: center; justify-content: center; }
+.paper .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.paper .card { border: 1px solid var(--line); border-radius: 10px; padding: 9px 12px; background: #fff; }
+.paper .card.soft { background: var(--goldsoft); border-color: #ecdcb8; }
+.paper .lbl { font-size: 7.5pt; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--mute); margin-bottom: 2px; }
+.paper .big { font-size: 11pt; font-weight: 600; line-height: 1.4; }
+.paper .why { color: var(--ink2); font-size: 9.5pt; margin: 6px 0 0; }
+.paper .statement { font-size: 11.5pt; line-height: 1.45; font-weight: 500; border-left: 3px solid var(--gold); padding: 6px 0 6px 12px; margin: 0 0 9px; }
+.paper .petals { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+.paper .petal { border: 1px solid var(--line); border-radius: 10px; padding: 7px 9px; }
+.paper .petal.me { background: var(--ink); color: #fff; border-color: var(--ink); grid-column: 1 / -1; display: flex; gap: 10px; align-items: baseline; }
+.paper .petal.me .lbl { margin: 0; white-space: nowrap; }
+.paper .petal.me .lbl { color: var(--gold); }
+.paper .petal .t { font-size: 9pt; line-height: 1.35; }
+.paper .petal .lbl i { font-style: normal; color: var(--gold); margin-right: 4px; }
+.paper .two { display: grid; grid-template-columns: 1.1fr 1fr; gap: 12px; }
+.paper .offer-name { font-size: 13pt; font-weight: 700; margin: 0; }
+.paper .price { display: inline-block; margin: 5px 0; padding: 3px 10px; border-radius: 99px; background: var(--ink); color: #fff; font-weight: 600; font-size: 9.5pt; }
+.paper ul.ticks { list-style: none; padding: 0; margin: 5px 0 0; }
+.paper ul.ticks li { padding-left: 16px; position: relative; margin: 2px 0; font-size: 9.5pt; }
+.paper ul.ticks li::before { content: ""; position: absolute; left: 2px; top: 6px; width: 7px; height: 4px; border-left: 1.5px solid var(--goldd); border-bottom: 1.5px solid var(--goldd); transform: rotate(-45deg); }
+.paper .guarantee { margin-top: 7px; font-size: 9pt; color: var(--ink2); }
+.paper .flow { list-style: none; padding: 0; margin: 7px 0 0; counter-reset: s; }
+.paper .flow li { counter-increment: s; position: relative; padding: 0 0 8px 28px; }
+.paper .flow li::before { content: counter(s); position: absolute; left: 0; top: 0; width: 19px; height: 19px; border-radius: 50%; border: 1.5px solid var(--gold); color: var(--goldd); font-size: 8pt; font-weight: 700; display: flex; align-items: center; justify-content: center; }
+.paper .flow li:not(:last-child)::after { content: ""; position: absolute; left: 9px; top: 21px; bottom: 2px; width: 1.5px; background: #ecdcb8; }
+.paper .flow b { display: block; font-size: 9.5pt; } .paper .flow span { font-size: 9pt; color: var(--ink2); }
+.paper .need { margin-top: 4px; font-size: 9pt; color: var(--ink2); border-top: 1px dashed var(--line); padding-top: 8px; }
+.paper .need b { color: var(--ink); }
+.paper .foot { position: absolute; left: 16mm; right: 16mm; bottom: 8mm; display: flex; justify-content: space-between; font-size: 7.5pt; color: var(--mute); letter-spacing: .08em; }
+.paper .ext-head { border-bottom: 1.5px solid var(--gold); padding-bottom: 10px; margin-bottom: 18px; }
+.paper .ext h1 { display: none; }
+.paper .ext { font-size: 11pt; line-height: 1.75; max-width: 160mm; }
+.paper .ext h2 { font-size: 12.5pt; letter-spacing: -.01em; text-transform: none; color: var(--ink); margin: 26px 0 8px; padding-top: 14px; border-top: 1px solid var(--line); display: block; }
+.paper .ext h2:first-of-type { border-top: 0; padding-top: 0; margin-top: 6px; }
+.paper .ext h3 { font-size: 10pt; letter-spacing: .12em; text-transform: uppercase; color: var(--goldd); margin: 18px 0 4px; }
+.paper .ext p { margin: 0 0 11px; } .paper .ext em { color: var(--mute); }
+.paper .ext strong { color: var(--ink); }
+.paper .ext blockquote { margin: 10px 0; padding: 8px 14px; border-left: 3px solid var(--gold); background: var(--goldsoft); border-radius: 0 8px 8px 0; }
+.paper .ext ul, .paper .ext ol { padding-left: 20px; margin: 0 0 11px; }
+.paper .ext table { border-collapse: collapse; width: 100%; font-size: 9.5pt; margin: 10px 0; } .paper .ext th, .paper .ext td { border: 1px solid var(--line); padding: 6px 8px; text-align: left; vertical-align: top; }
+.paper .cover { display: flex; flex-direction: column; justify-content: center; min-height: 260mm; border-left: 5px solid var(--gold); padding-left: 14mm; }
+.paper .cover h1 { font-size: 34pt; } .paper .cover p { font-size: 13pt; color: var(--ink2); margin: 4px 0; }
+.paper .toc { list-style: none; padding: 0; margin: 28px 0 0; font-size: 11pt; } .paper .toc li { padding: 7px 0; border-bottom: 1px solid var(--line); display: flex; gap: 12px; } .paper .toc li span { color: var(--goldd); font-weight: 700; width: 22px; }
+.paper .research .doc-sec { break-before: page; }
+.paper .reasonbox { margin-top: 12px; padding: 10px 14px; background: #f6f7fb; border-radius: 10px; font-size: 9pt; color: var(--ink2); white-space: pre-wrap; }
+.paper .srcs { font-size: 8.5pt; color: var(--mute); word-break: break-word; }
+.paper [contenteditable=true] { outline: 1px dashed #c9a45c; outline-offset: 2px; border-radius: 4px; }
+.paper [contenteditable=true]:focus { outline: 2px solid #c9a45c; background: #fffdf7; }
+@media print { .paper .sheet { margin: 0; width: auto; min-height: 0; padding: 0; break-after: page; } .paper .sheet:last-child { break-after: auto; } .paper .foot { position: fixed; bottom: 0; left: 0; right: 0; } }
+`;
+const docDate = () => new Date().toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" });
+function planHtml(p, data, edit = false) {
+  const e = (path, v, tag = "span", cls = "") => `<${tag} class="${cls}" data-k="${path}"${edit ? ' contenteditable="true"' : ""}>${esc(v ?? "")}</${tag}>`;
+  const d = data, pos = d.positioning, of = d.offer, me = d.mechanism;
+  return `<div class="sheet plan">
+    <div class="plan-head"><div><div class="kicker">One-page business plan</div><h1>${esc(p.name)}</h1>${e("tagline", d.tagline, "p", "tagline")}</div><div class="date">HT SYNDICATE · ${esc(docDate())}</div></div>
+    <section class="blk"><h2><span class="n">1</span> Your micro-niche</h2>
+      <div class="pair"><div class="card soft"><div class="lbl">The problem you solve</div>${e("niche.problem", d.niche.problem, "div", "big")}</div>
+        <div class="card soft"><div class="lbl">The person you serve</div>${e("niche.avatar", d.niche.avatar, "div", "big")}</div></div>
+      ${d.niche.why ? e("niche.why", d.niche.why, "p", "why") : ""}</section>
+    <section class="blk"><h2><span class="n">2</span> Your positioning</h2>
+      ${e("positioning.statement", pos.statement, "p", "statement")}
+      <div class="petals">${pos.petals.map((pt, i) => `<div class="petal ${i === 6 ? "me" : ""}"><div class="lbl"><i>${i + 1}</i>${e(`positioning.petals.${i}.name`, pt.name)}</div>${e(`positioning.petals.${i}.text`, pt.text, "div", "t")}</div>`).join("")}</div></section>
+    <div class="two">
+      <section class="blk card"><h2><span class="n">3</span> Your offer</h2>
+        ${e("offer.name", of.name, "p", "offer-name")}${e("offer.promise", of.promise, "div", "why")}
+        ${of.price ? e("offer.price", of.price, "span", "price") : ""}
+        <ul class="ticks">${of.includes.map((x, i) => `<li>${e(`offer.includes.${i}`, x)}</li>`).join("")}</ul>
+        ${of.bonuses.length ? `<div class="lbl" style="margin-top:6px">Bonuses</div><ul class="ticks">${of.bonuses.map((x, i) => `<li>${e(`offer.bonuses.${i}`, x)}</li>`).join("")}</ul>` : ""}
+        ${of.guarantee ? `<div class="guarantee"><b>Guarantee:</b> ${e("offer.guarantee", of.guarantee)}</div>` : ""}</section>
+      <section class="blk card"><h2><span class="n">4</span> Your unique mechanism</h2>
+        ${e("mechanism.name", me.name, "p", "offer-name")}${e("mechanism.summary", me.summary, "div", "why")}
+        <ol class="flow">${me.steps.map((s, i) => `<li>${e(`mechanism.steps.${i}.name`, s.name, "b")}${e(`mechanism.steps.${i}.text`, s.text)}</li>`).join("")}</ol></section>
+    </div>
+    ${d.needFromYou.length ? `<div class="need"><b>Before we launch, we need from you:</b> ${d.needFromYou.map((x, i) => e(`needFromYou.${i}`, x)).join(" · ")}</div>` : ""}
+    <div class="foot"><span>HT SYNDICATE</span><span>${esc(p.name)} · Business plan</span></div>
+  </div>`;
 }
-
-/** Opens the client document as a print-ready page; the browser's "Save as PDF" makes the file. */
-function printClientDoc(p) {
-  const { cd, rows } = clientDocState(p);
-  const date = new Date().toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" });
-  const secs = [cd.summary?.text, ...rows.map((r) => r.sec?.text)].filter(Boolean);
-  const titleOf = (t) => (/^#\s+(.+)$/m.exec(t)?.[1] || "").trim();
-  const title = `${p.name} - Marketing Foundation`;
-  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title><style>
-    @page { size: A4; margin: 18mm 16mm 20mm; }
-    * { box-sizing: border-box; }
-    body { font: 11pt/1.55 Georgia, "Times New Roman", serif; color: #171a33; margin: 0; }
-    h1, h2, h3, h4, .cover, .toc { font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: #12142a; }
-    .cover { height: 250mm; display: flex; flex-direction: column; justify-content: center; border-left: 6px solid #c9a45c; padding-left: 14mm; page-break-after: always; }
-    .cover small { letter-spacing: .25em; color: #a8853f; font-weight: 700; font-size: 10pt; }
-    .cover h1 { font-size: 34pt; line-height: 1.1; margin: 10px 0 6px; }
-    .cover p { font-size: 13pt; color: #555a78; margin: 4px 0; }
-    .toc { page-break-after: always; } .toc h2 { font-size: 18pt; } .toc ol { font-size: 12pt; line-height: 2; }
-    section { page-break-before: always; } section:first-of-type { page-break-before: auto; }
-    h1 { font-size: 22pt; border-bottom: 2px solid #c9a45c; padding-bottom: 6px; margin: 0 0 14px; }
-    h2 { font-size: 14pt; margin: 20px 0 6px; } h3 { font-size: 12pt; margin: 16px 0 4px; }
-    h2, h3, h4 { page-break-after: avoid; } p, li { orphans: 3; widows: 3; }
-    table { border-collapse: collapse; width: 100%; margin: 10px 0; font-size: 10pt; page-break-inside: avoid; }
-    th, td { border: 1px solid #d4d7e3; padding: 6px 8px; text-align: left; vertical-align: top; } th { background: #f6f7fb; }
-    blockquote { margin: 10px 0; padding: 6px 12px; border-left: 3px solid #c9a45c; background: #fbf5e8; }
-    code, pre { font-family: Consolas, monospace; font-size: 9.5pt; white-space: pre-wrap; }
-    a { color: #12142a; }
-    .bar { position: sticky; top: 0; background: #14172f; color: #fff; padding: 10px 16px; font: 14px system-ui, sans-serif; display: flex; gap: 12px; align-items: center; }
-    .bar button { font: inherit; padding: 6px 14px; border-radius: 8px; border: 0; background: #c9a45c; color: #14172f; font-weight: 700; cursor: pointer; }
-    .page { max-width: 180mm; margin: 0 auto; padding: 10mm 0; }
-    @media print { .bar { display: none; } .page { padding: 0; max-width: none; } }
-  </style></head><body>
-  <div class="bar"><button onclick="print()">Save as PDF</button><span>In the print window, choose <b>Save as PDF</b> as the destination.</span></div>
-  <div class="page">
-    <div class="cover"><small>HT SYNDICATE</small><h1>${esc(p.name)}</h1><p>Your Marketing Foundation</p><p>${esc(date)}</p></div>
-    <div class="toc"><h2>Contents</h2><ol>${secs.map((t) => `<li>${esc(titleOf(t))}</li>`).join("")}</ol></div>
-    ${secs.map((t) => `<section>${md(t)}</section>`).join("\n")}
-  </div></body></html>`;
+function extHtml(p, x, text, letter) {
+  return `<div class="sheet"><div class="ext-head"><div class="kicker">Extension ${letter} · to the business plan</div><h1 style="display:block">${esc(x.title)}</h1></div>
+    <div class="ext">${md(text)}</div><div class="foot"><span>HT SYNDICATE</span><span>${esc(p.name)} · ${esc(x.title)}</span></div></div>`;
+}
+function clientPackHtml(p) {
+  const { d, exts } = docState(p);
+  const on = exts.filter((x) => x.on && x.sec?.text);
+  return (d.plan?.data ? planHtml(p, d.plan.data) : "") + on.map((x, i) => extHtml(p, x, x.sec.text, String.fromCharCode(65 + i))).join("");
+}
+function researchHtml(p) {
+  const steps = STEPS.filter((s) => hasOutput(p.steps[s.id]));
+  const a = p.approval;
+  return `<div class="sheet"><div class="cover"><div class="kicker">Internal · not for the client</div><h1>${esc(p.name)}</h1><p>Research &amp; reasoning behind the foundation</p><p style="font-size:10pt;color:#6b6f8a">HT Syndicate · ${esc(docDate())}</p>
+      <ol class="toc">${a?.approvedAt ? `<li><span>✓</span>The client's approved micro-niche</li>` : ""}${steps.map((s, i) => `<li><span>${i + 1}</span>${esc(SHORT[s.id])}</li>`).join("")}</ol></div></div>
+    <div class="research">
+    ${a?.approvedAt ? `<div class="sheet"><div class="ext-head"><div class="kicker">Client approval</div><h1 style="display:block">The client's approved micro-niche</h1></div><div class="ext"><p><b>Problem:</b> ${esc(a.problem)}</p><p><b>Avatar:</b> ${esc(a.avatar)}</p>${a.note ? `<p><b>Client's comments:</b> ${esc(a.note)}</p>` : ""}<p><em>Approved ${esc(fmtDate(a.approvedAt))}${Team.who(a.by) ? `, recorded by ${esc(Team.who(a.by))}` : ""}.</em></p></div></div>` : ""}
+    ${steps.map((s, i) => { const st = p.steps[s.id]; return `<div class="sheet doc-sec"><div class="ext-head"><div class="kicker">Part ${i + 1}${s.id === "diagnosis" ? " · internal" : ""}</div><h1 style="display:block">${esc(SHORT[s.id])}</h1></div>
+      <div class="ext">${md(visibleText(st.output).replace(/^#\s+.*\n/, ""))}
+      ${st.changes?.length ? `<h3>Changes the team asked for</h3><ol>${st.changes.map((c) => `<li>${esc(c.text)} <em>(${esc(fmtDate(c.at))})</em></li>`).join("")}</ol>` : ""}
+      ${st.reasoning ? `<h3>Claude's reasoning summary</h3><div class="reasonbox">${esc(st.reasoning)}</div>` : ""}
+      ${st.sources?.length ? `<h3>Research sources</h3><ol class="srcs">${st.sources.map((x) => `<li>${esc(x.title || "")} ${esc(x.url)}</li>`).join("")}</ol>` : ""}</div></div>`; }).join("")}
+    </div>`;
+}
+function planMarkdown(p, d) {
+  const b = (xs) => xs.map((x) => `- ${x}`).join("\n");
+  return `# ${p.name}: One-page business plan\n\n_${d.tagline || ""}_\n\n## 1. Your micro-niche\n\n**The problem you solve:** ${d.niche.problem}\n\n**The person you serve:** ${d.niche.avatar}\n\n${d.niche.why || ""}\n\n## 2. Your positioning\n\n> ${d.positioning.statement}\n\n${d.positioning.petals.map((x, i) => `${i + 1}. **${x.name}:** ${x.text}`).join("\n")}\n\n## 3. Your offer: ${d.offer.name}\n\n${d.offer.promise}\n\n**Investment:** ${d.offer.price}\n\n${b(d.offer.includes)}\n${d.offer.bonuses.length ? `\n**Bonuses**\n\n${b(d.offer.bonuses)}\n` : ""}${d.offer.guarantee ? `\n**Guarantee:** ${d.offer.guarantee}\n` : ""}\n## 4. Your unique mechanism: ${d.mechanism.name}\n\n${d.mechanism.summary}\n\n${d.mechanism.steps.map((x, i) => `${i + 1}. **${x.name}:** ${x.text}`).join("\n")}\n${d.needFromYou.length ? `\n## Before we launch, we need from you\n\n${b(d.needFromYou)}\n` : ""}`;
+}
+function clientPackMarkdown(p) {
+  const { d, exts } = docState(p);
+  const parts = [];
+  if (d.plan?.data) parts.push(planMarkdown(p, d.plan.data));
+  exts.filter((x) => x.on && x.sec?.text).forEach((x, i) => parts.push(x.sec.text.replace(/^#\s+(.+)$/m, `# Extension ${String.fromCharCode(65 + i)}: $1`)));
+  return parts.join("\n\n---\n\n") + "\n";
+}
+function researchMarkdown(p) {
+  const a = p.approval;
+  let out = `# ${p.name}: Research & reasoning (internal)\n\n_HT Syndicate · ${docDate()} · not for the client_\n\n`;
+  if (a?.approvedAt) out += `## The client's approved micro-niche\n\n**Problem:** ${a.problem}\n\n**Avatar:** ${a.avatar}\n\n${a.note ? `**Client's comments:** ${a.note}\n\n` : ""}_Approved ${fmtDate(a.approvedAt)}_\n\n---\n\n`;
+  for (const s of STEPS) {
+    const st = p.steps[s.id]; if (!hasOutput(st)) continue;
+    out += visibleText(st.output).replace(/^(#{1,5}) /gm, "#$1 ").replace(/^##\s+.*$/m, `## ${SHORT[s.id]}`) + "\n\n";
+    if (st.changes?.length) out += `### Changes the team asked for\n\n${st.changes.map((c) => `- ${c.text} (${fmtDate(c.at)})`).join("\n")}\n\n`;
+    if (st.reasoning) out += `### Claude's reasoning summary\n\n${st.reasoning}\n\n`;
+    if (st.sources?.length) out += `### Research sources\n\n${st.sources.map((x) => `- ${x.title || x.url}: ${x.url}`).join("\n")}\n\n`;
+    out += "---\n\n";
+  }
+  return out;
+}
+/** Opens a print-ready page; the browser's "Save as PDF" makes the file. */
+function printPages(title, body) {
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${esc(title)}</title>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <style>@page { size: A4; margin: 14mm 14mm 16mm; } body { margin: 0; background: #eef0f5; } ${DOC_CSS}
+  .bar { position: sticky; top: 0; z-index: 2; background: #14172f; color: #fff; padding: 10px 16px; font: 14px Inter, system-ui, sans-serif; display: flex; gap: 12px; align-items: center; }
+  .bar button { font: inherit; padding: 7px 16px; border-radius: 8px; border: 0; background: #c9a45c; color: #14172f; font-weight: 700; cursor: pointer; }
+  .paper { background: transparent; padding: 18px 0; } .paper .sheet { box-shadow: 0 2px 18px rgba(20,23,47,.08); }
+  @media print { body { background: #fff; } .bar { display: none; } .paper { padding: 0; } .paper .sheet { box-shadow: none; } }</style></head><body>
+  <div class="bar"><button onclick="print()">Save as PDF</button><span>In the print window, choose <b>Save as PDF</b>. Turn on <b>Background graphics</b> for the colours.</span></div>
+  <div class="paper">${body}</div></body></html>`;
   const w = window.open("", "_blank");
   if (w) {
     w.document.open(); w.document.write(html); w.document.close();
-    setTimeout(() => { try { w.focus(); w.print(); } catch { /* the page has its own button */ } }, 400);
+    const go = () => { try { w.focus(); w.print(); } catch { /* the page has its own button */ } };
+    if (w.document.fonts?.ready) w.document.fonts.ready.then(() => setTimeout(go, 150)); else setTimeout(go, 500);
     return;
   }
   // Pop-ups blocked: print from a hidden frame instead.
@@ -1591,79 +2164,115 @@ function printClientDoc(p) {
   f.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0";
   document.body.appendChild(f);
   f.contentDocument.open(); f.contentDocument.write(html); f.contentDocument.close();
-  setTimeout(() => { f.contentWindow.focus(); f.contentWindow.print(); setTimeout(() => f.remove(), 60000); }, 400);
+  setTimeout(() => { f.contentWindow.focus(); f.contentWindow.print(); setTimeout(() => f.remove(), 60000); }, 600);
 }
+(() => { const s = document.createElement("style"); s.textContent = DOC_CSS; document.head.appendChild(s); })();
 
+let docTab = "plan";
 async function viewClientDoc(id) {
-  const p = await Store.get(id);
-  if (!p) return h(`<div class="error">Client not found. <a href="#/">Back to clients</a></div>`);
-  const { cd, missing, rows, summaryState } = clientDocState(p);
+  const p = await loadProject(id);
+  if (!p) return notFound();
+  const { d, planState, exts, missingSteps, todo } = docState(p);
   const running = clientJob && clientJob.projectId === id ? clientJob : null;
-  const busyElsewhere = (clientJob && !running) || job;
-  const todo = rows.filter((r) => r.state !== "ok").length + (summaryState !== "ok" ? 1 : 0);
-  const any = rows.some((r) => r.sec?.text);
-  const complete = rows.every((r) => r.sec?.text) && cd.summary?.text;
-  const badge = (state, edited) => state === "missing" ? '<span class="badge">not written</span>' : state === "stale" ? '<span class="badge running" title="The step or your decisions changed after this was written">out of date</span>' : edited ? '<span class="badge approved">edited by you</span>' : '<span class="badge approved">ready</span>';
+  const busy = (clientJob && !running) || job;
+  const anyPart = !!d.plan?.data || exts.some((x) => x.sec?.text);
+  const tabs = [{ id: "plan", title: "Business plan", state: planState }, ...exts.filter((x) => x.on).map((x) => ({ id: x.id, title: x.title, state: x.state }))];
+  if (!tabs.some((t) => t.id === docTab)) docTab = "plan";
+  const stateTxt = { ok: '<span class="pill ok">ready</span>', stale: '<span class="pill gold" title="The foundation changed after this was written">out of date</span>', missing: '<span class="pill">not written</span>' };
+  const cur = tabs.find((t) => t.id === docTab);
+  const curExt = exts.find((x) => x.id === docTab);
   h(`
-    <div class="row" style="margin-bottom:6px"><a href="#/p/${id}">← ${esc(p.name)}</a></div>
-    <div class="row" style="margin-bottom:12px">
-      <h1 style="margin:0">Client document</h1><span class="spacer"></span>
-      ${running ? `<button class="danger" id="stopCd">Stop</button>` : `<button class="${complete && !todo ? "" : "primary"}" id="buildCd" ${missing.length || busyElsewhere || !todo ? "disabled" : ""}>${!any ? "Write client document" : todo ? `Update ${todo} part${todo > 1 ? "s" : ""}` : "Up to date"}</button>`}
-      <button class="${complete && !todo ? "primary" : ""}" id="pdfCd" ${any ? "" : "disabled"}>Download PDF</button>
-      <button id="docxCd" ${any ? "" : "disabled"}>Download Word</button>
-    </div>
-    <p class="muted" style="margin-top:0">One clean document for the client: for each step, only the final decision, why we chose it, what it means for them, the full deliverable (scripts and copy), and their next steps. Options you didn't pick, scoring of rejected ideas, the diagnosis and the "Working with us" answers are left out. Your decisions on each step are applied.</p>
-    ${missing.length ? `<div class="notice warn">Finish the foundation first. Still to generate: ${missing.map((s) => `<a href="#/p/${id}/${s.id}">${esc(s.title)}</a>`).join(", ")}.</div>` : ""}
-    ${busyElsewhere && !running ? `<div class="status">Something else is generating right now. You can write the client document when it finishes.</div>` : ""}
-    ${running ? `<div class="status" id="cdStatus">${esc(running.status)}</div>` : ""}
-    <div id="cdError"></div>
-    ${!any && !running && !missing.length ? `<div class="panel"><p style="margin:0">Click <b>Write client document</b>. Claude rewrites each of the ${CLIENT_STEPS.length} steps into its client version, then writes a one-page summary with a 30-day action plan. It takes a few minutes; keep this tab open.</p></div>` : ""}
-    ${any ? `
-    <div class="panel" style="margin-bottom:16px">
-      <div class="row"><h2 style="margin:0">Your foundation at a glance</h2>${badge(summaryState)}<span class="spacer"></span></div>
-      ${cd.summary?.text ? `<div class="doc">${md(cd.summary.text)}</div>` : `<p class="muted">Written after all sections are ready.</p>`}
-    </div>
-    ${rows.map((r) => `
-    <div class="panel" style="margin-bottom:16px" id="sec-${r.step.id}">
-      <div class="row"><h2 style="margin:0">${esc(CLIENT_TITLES[r.step.id])}</h2>${badge(r.state, r.sec?.edited)}<span class="spacer"></span>
-        ${r.sec?.text ? `<button data-edit="${r.step.id}">Edit</button>` : ""}
-        ${!running && !busyElsewhere && !missing.length ? `<button data-redo="${r.step.id}">${r.sec?.text ? "Rewrite" : "Write"}</button>` : ""}</div>
-      ${r.sec?.text ? `<div class="doc" data-view="${r.step.id}">${md(r.sec.text)}</div>
-        <div data-editor="${r.step.id}" style="display:none"><textarea class="code" style="min-height:420px">${esc(r.sec.text)}</textarea>
-          <div class="row" style="margin-top:8px"><button class="primary" data-save="${r.step.id}">Save</button><button data-cancel="${r.step.id}">Cancel</button></div></div>` : `<p class="muted">Not written yet.</p>`}
-    </div>`).join("")}` : ""}`);
-
+    ${await crumbs(p, "Client document", "client")}
+    ${projectHead(p)}
+    <div class="doc-layout">
+      <aside class="doc-side">
+        <div class="panel">
+          <div class="eyebrow">For the client</div>
+          <h3 class="h3">One-page business plan + scripts</h3>
+          <p class="muted small">Niche, positioning (7 petals), offer and unique mechanism on one page. The scripts follow as separate extensions. No diagnosis, no research, no options we didn't pick.</p>
+          <ul class="parts">
+            <li><span>Business plan</span>${stateTxt[planState]}</li>
+            ${exts.map((x) => `<li><label><input type="checkbox" data-inc="${x.id}" ${x.on ? "checked" : ""} ${running ? "disabled" : ""}> ${esc(x.title)}</label>${x.on ? stateTxt[x.state] : '<span class="muted small">left out</span>'}</li>`).join("")}
+          </ul>
+          ${missingSteps.length ? `<div class="notice warn small">Finish the foundation first: ${missingSteps.map((s) => `<a href="#/p/${id}/${s}">${esc(SHORT[s])}</a>`).join(", ")}.</div>` : ""}
+          ${running ? `<div class="status" id="cdStatus">${icon("refresh", "spin")} <span>${esc(running.status)}</span></div><button class="danger wide" id="stopCd">${icon("stop")} Stop</button>`
+            : `<button class="${todo ? "primary" : ""} wide" id="buildCd" ${missingSteps.length || busy || !todo ? "disabled" : ""}>${icon("sparkles")} ${!anyPart ? "Write the client document" : todo ? `Update ${todo} part${todo > 1 ? "s" : ""}` : "Up to date"}</button>`}
+          <div id="cdError"></div>
+          <div class="btn-pair"><button id="pdfCd" ${anyPart ? "" : "disabled"} class="${!todo && anyPart ? "primary" : ""}">${icon("download")} PDF</button><button id="docxCd" ${anyPart ? "" : "disabled"}>${icon("download")} Word</button></div>
+        </div>
+        <div class="panel">
+          <div class="eyebrow">For your team</div>
+          <h3 class="h3">Research &amp; reasoning</h3>
+          <p class="muted small">The diagnosis, research, scores, sources and every change you asked for. Keep it for when a client asks how we reached a decision.</p>
+          <div class="btn-pair"><button id="pdfRs">${icon("download")} PDF</button><button id="docxRs">${icon("download")} Word</button></div>
+        </div>
+      </aside>
+      <section class="doc-main">
+        <div class="tabs">${tabs.map((t) => `<button type="button" data-tab="${t.id}" class="${t.id === docTab ? "active" : ""}">${esc(t.title)}${t.state !== "ok" ? `<i class="tdot ${t.state}"></i>` : ""}</button>`).join("")}
+          <span class="spacer"></span>
+          ${(docTab === "plan" ? d.plan?.data : curExt?.sec?.text) && !running ? `<button type="button" id="editDoc">${icon("pencil")} Edit</button>${!busy && !missingSteps.length ? `<button type="button" id="redoDoc" title="Write this part again">${icon("refresh")} Rewrite</button>` : ""}` : ""}
+        </div>
+        <div class="paper preview" id="paper">
+          ${docTab === "plan" ? (d.plan?.data ? planHtml(p, d.plan.data) : `<div class="sheet placeholder"><div class="empty">${icon("file", "big")}<h3>The one-page business plan</h3><p class="muted">Click <b>Write the client document</b>. Claude writes the plan and the scripts in a few minutes. Keep this tab open.</p></div></div>`)
+            : curExt?.sec?.text ? extHtml(p, curExt, curExt.sec.text, String.fromCharCode(65 + exts.filter((x) => x.on).indexOf(curExt))) : `<div class="sheet placeholder"><div class="empty">${icon("file", "big")}<h3>${esc(cur.title)}</h3><p class="muted">Not written yet.</p></div></div>`}
+        </div>
+        <div id="extEditor" style="display:none"><textarea class="code" id="extText">${esc(curExt?.sec?.text || "")}</textarea></div>
+        <div class="row edit-bar" id="editBar" style="display:none"><span class="muted small">${docTab === "plan" ? "Click any text on the page to change it." : "Edit the Markdown text."}</span><span class="spacer"></span><button id="cancelDoc">Cancel</button><button class="primary" id="saveDoc">Save</button></div>
+      </section>
+    </div>`);
+  wireProjectChrome(p);
+  document.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => { docTab = b.dataset.tab; route(); });
+  document.querySelectorAll("[data-inc]").forEach((c) => c.onchange = async () => { await updateProject(id, (x) => { x.doc ??= {}; x.doc.include ??= {}; x.doc.include[c.dataset.inc] = c.checked; }); route(); });
   if ($("buildCd")) $("buildCd").onclick = async () => {
-    const edited = rows.filter((r) => r.state === "stale" && r.sec?.edited);
-    if (edited.length && !confirm(`Your hand edits to ${edited.map((r) => CLIENT_TITLES[r.step.id]).join(", ")} will be replaced because the step changed. Continue?`)) return;
+    const edited = (planState === "stale" && d.plan?.edited ? ["Business plan"] : []).concat(exts.filter((x) => x.on && x.state === "stale" && x.sec?.edited).map((x) => x.title));
+    if (edited.length && !confirm(`Your hand edits to ${edited.join(", ")} will be replaced because the foundation changed. Continue?`)) return;
+    if (!requireKey()) return;
     try { await buildClientDoc(id); route(); } catch (e) { alert(e.message); }
+  };
+  if ($("redoDoc")) $("redoDoc").onclick = async () => {
+    const edited = docTab === "plan" ? d.plan?.edited : curExt?.sec?.edited;
+    if (!confirm(edited ? "Replace your edits and write this part again?" : "Write this part again?")) return;
+    if (!requireKey()) return;
+    try { await buildClientDoc(id, { only: [docTab] }); route(); } catch (e) { alert(e.message); }
   };
   if ($("stopCd")) $("stopCd").onclick = () => { clientJob?.abort.abort(); $("stopCd").disabled = true; $("stopCd").textContent = "Stopping…"; };
   $("pdfCd").onclick = async () => {
-    const fresh = await Store.get(id); const st = clientDocState(fresh);
-    const gaps = st.rows.filter((r) => r.state !== "ok").length + (st.summaryState !== "ok" ? 1 : 0);
-    if (gaps && !confirm(`${gaps} part${gaps > 1 ? "s are" : " is"} not written or out of date. Download the PDF anyway?`)) return;
-    printClientDoc(fresh);
+    const fresh = await Store.get(id); const st = docState(fresh);
+    if (st.todo && !confirm(`${st.todo} part${st.todo > 1 ? "s are" : " is"} not written or out of date. Download the PDF anyway?`)) return;
+    printPages(`${fresh.name} - Business plan`, clientPackHtml(fresh));
   };
-  $("docxCd").onclick = async () => { const fresh = await Store.get(id); download(`${safeName(fresh.name)}-marketing-foundation.docx`, markdownToDocx(clientDocMarkdown(fresh))); };
-  document.querySelectorAll("[data-redo]").forEach((b) => b.onclick = async () => {
-    const sid = b.dataset.redo; const sec = cd.sections[sid];
-    if (sec?.edited && !confirm("Replace your hand edits to this section?")) return;
-    try { await buildClientDoc(id, { only: [sid] }); route(); } catch (e) { alert(e.message); }
-  });
-  document.querySelectorAll("[data-edit]").forEach((b) => b.onclick = () => { const sid = b.dataset.edit; document.querySelector(`[data-view="${sid}"]`).style.display = "none"; document.querySelector(`[data-editor="${sid}"]`).style.display = ""; });
-  document.querySelectorAll("[data-cancel]").forEach((b) => b.onclick = () => route());
-  document.querySelectorAll("[data-save]").forEach((b) => b.onclick = async () => {
-    const sid = b.dataset.save; const text = document.querySelector(`[data-editor="${sid}"] textarea`).value;
-    await updateProject(id, (x) => { Object.assign(x.clientDoc.sections[sid], { text, edited: true }); });
-    route();
-  });
+  $("docxCd").onclick = async () => { const fresh = await Store.get(id); download(`${safeName(fresh.name)}-business-plan.docx`, markdownToDocx(clientPackMarkdown(fresh))); };
+  $("pdfRs").onclick = async () => { const fresh = await Store.get(id); printPages(`${fresh.name} - Research and reasoning (internal)`, researchHtml(fresh)); };
+  $("docxRs").onclick = async () => { const fresh = await Store.get(id); download(`${safeName(fresh.name)}-research-and-reasoning-INTERNAL.docx`, markdownToDocx(researchMarkdown(fresh))); };
+  if ($("editDoc")) $("editDoc").onclick = () => {
+    $("editDoc").disabled = true; $("editBar").style.display = "";
+    if (docTab === "plan") { $("paper").innerHTML = planHtml(p, d.plan.data, true); $("paper").querySelector("[contenteditable]")?.focus(); }
+    else { $("paper").style.display = "none"; $("extEditor").style.display = ""; $("extText").focus(); }
+  };
+  if ($("cancelDoc")) $("cancelDoc").onclick = () => route();
+  if ($("saveDoc")) $("saveDoc").onclick = async () => {
+    if (docTab === "plan") {
+      const data = structuredClone(d.plan.data);
+      $("paper").querySelectorAll("[data-k]").forEach((el) => {
+        const path = el.dataset.k.split("."); let o = data;
+        for (const k of path.slice(0, -1)) o = o[k];
+        o[path.at(-1)] = el.innerText.replace(/\s+/g, " ").trim();
+      });
+      for (const k of ["includes", "bonuses"]) data.offer[k] = data.offer[k].filter(Boolean);
+      data.needFromYou = data.needFromYou.filter(Boolean);
+      await updateProject(id, (x) => { Object.assign(x.doc.plan, { data, edited: true, at: nowIso(), by: Team.me() }); });
+    } else {
+      const text = $("extText").value;
+      await updateProject(id, (x) => { Object.assign(x.doc.ext[docTab], { text, edited: true, at: nowIso(), by: Team.me() }); });
+    }
+    notice("Saved"); route();
+  };
   if (running) {
     const listener = (type, data) => {
-      if (type === "status") { const el = $("cdStatus"); if (el) el.textContent = data; }
+      if (type === "status") { const el = document.querySelector("#cdStatus span"); if (el) el.textContent = data; }
       else if (type === "error") { const el = $("cdError"); if (el) el.innerHTML = `<div class="error">${esc(data)}</div>`; }
       else if (type === "idle") { const err = $("cdError")?.innerHTML; route().then(() => { if (err && $("cdError")) $("cdError").innerHTML = err; }); }
-      else if (type === "section") route();
+      else if (type === "section") { docTab = data; route(); }
     };
     running.listeners.add(listener);
     viewCleanup = async () => { running.listeners.delete(listener); };

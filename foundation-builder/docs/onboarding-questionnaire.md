@@ -1,6 +1,6 @@
 # Client Onboarding: Foundation Questionnaire
 
-This form helps us build your foundation: your micro-niche, positioning, customer avatar, offer, ads, landing page and video scripts. The more detail and the more honest you are, the stronger your foundation will be. There are no wrong answers. Write the way you speak; voice notes transcribed into the answers are fine. It takes about 45-60 minutes. If you are signed in to Google, your progress is saved as you go.
+This form helps us build your foundation: your micro-niche, positioning, customer avatar, offer, ads, landing page and video scripts. The more detail and the more honest you are, the stronger your foundation will be. There are no wrong answers. Write the way you speak; voice notes transcribed into the answers are fine. It takes about 45-60 minutes. If you are signed in to Google, your progress is saved as you go. There is no length limit on any answer: write as much as you like.
 
 > Field types match Google Forms. Each numbered section should be its own Form section (page break).
 > Faster: run `intake/create-google-form.gs` in Google Apps Script to build the whole form in one click (see README).
