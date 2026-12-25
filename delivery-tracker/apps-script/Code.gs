@@ -1811,11 +1811,11 @@ function syncForm() {
 
 // ---------- HTS Sales Tracker (Pawan's workbook) ----------
 // Reads the separate HTS Sales Tracker spreadsheet and copies the known tabs into hts_* tables on this Delivery Tracker Sheet.
-// Existing 12 delivery tabs are left unchanged. Set SALES_SHEET_ID in Script properties, or save the ID in Settings.
+// Existing 12 delivery tabs are left unchanged. The workbook ID comes from Script properties or the built-in default.
+// Settings may show the ID, but the script does not open a Sheet ID typed into the tracker UI.
 var DEFAULT_SALES_SHEET_ID = "1hOrC--NZopzKrAg8Pld4M1FJYQ-FdJnt1Op_JL-JF0c";
 function salesSheetId() {
-  var db = readAll(), S = settingsFrom(db);
-  return props().getProperty("SALES_SHEET_ID") || S.salesSheetId || DEFAULT_SALES_SHEET_ID;
+  return props().getProperty("SALES_SHEET_ID") || DEFAULT_SALES_SHEET_ID;
 }
 function salesHeaderMap(headers, aliases) {
   var idx = {};

@@ -75,7 +75,7 @@ After pasting a new `Code.gs`, run **setup** once more: it keeps your data and p
 
 ### HTS Sales Tracker (Pawan)
 
-The HTSyndicate page reads Pawan's **HTS Sales Tracker** (`1hOrC--NZopzKrAg8Pld4M1FJYQ-FdJnt1Op_JL-JF0c`) through the Delivery Tracker's Apps Script. Share that workbook with the Google account that owns the script, paste the new `Code.gs`, run **setup**, and deploy a new version. Then use **Pull HTS Sales Tracker now** on HTSyndicate → Ops, or wait for the 8 AM job. The script copies `Data - *`, `Sales - *`, `Leads`, `HTS - Call Booking`, `Cashfree - *` and `*Optin Form` into `hts_*` tabs. The original 12 delivery tabs stay as they are. Until the Sheet is connected, **Load sample data** fills December funnel numbers so every view works.
+The HTSyndicate page reads Pawan's **HTS Sales Tracker** (`1hOrC--NZopzKrAg8Pld4M1FJYQ-FdJnt1Op_JL-JF0c`) through the Delivery Tracker's Apps Script. Share that workbook with the Google account that owns the script, paste the new `Code.gs`, run **setup**, and deploy a new version. To point the script at a different workbook, set the `SALES_SHEET_ID` script property. The ID shown in Settings is display-only and is not used to open a Sheet. Then use **Pull HTS Sales Tracker now** on HTSyndicate → Ops, or wait for the 8 AM job. The script copies `Data - *`, `Sales - *`, `Leads`, `HTS - Call Booking`, `Cashfree - *` and `*Optin Form` into `hts_*` tabs. The original 12 delivery tabs stay as they are. Until the Sheet is connected, **Load sample data** fills December funnel numbers so every view works.
 
 ## Automations
 

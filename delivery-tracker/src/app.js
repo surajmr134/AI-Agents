@@ -433,12 +433,12 @@ function reminderButtons(item) {
   const text = reminderCopy(item.copyKind, item.ctx || {}, S);
   const phone = item.phone || "";
   const wa = waLink(phone, text);
-  const payload = encodeURIComponent(JSON.stringify({
+  const payload = h(JSON.stringify({
     clientId: item.clientId || "", text: (item.ctx && (item.ctx.text || item.title)) || item.title || text.slice(0, 140),
     dueDate: (item.ctx && item.ctx.dueDate) || TODAY, owner: item.owner || "", actionId: item.actionId || "",
     copyKind: item.copyKind || "", note: item.detail || "",
   }));
-  return `<div class="actbtns"><button class="sm primary" onclick="openAssignReminder(decodeURIComponent('${payload}'))">Assign Reminder</button>${wa ? `<a class="btn sm iconbtn" href="${h(wa)}" target="_blank" rel="noopener" title="Open WhatsApp" aria-label="Open WhatsApp"><svg viewBox="0 0 24 24"><path d="M5 19.5 6.2 16A7.5 7.5 0 1 1 8 18.3Z"/><path d="M9.2 9.8c.4 2.2 2.6 4.4 4.8 4.8l1.2-1.2 2 .8-.4 1.8c-3.6.6-8-3.6-8.6-8l1.8-.4.8 2Z"/></svg></a>` : ""}<button class="sm" data-copy="${h(text)}" onclick="copyReminder(this.getAttribute('data-copy'))" title="Copy reminder text">Copy</button></div>`;
+  return `<div class="actbtns"><button class="sm primary" data-assign="${payload}" onclick="openAssignReminder(this.getAttribute('data-assign'))">Assign Reminder</button>${wa ? `<a class="btn sm iconbtn" href="${h(wa)}" target="_blank" rel="noopener" title="Open WhatsApp" aria-label="Open WhatsApp"><svg viewBox="0 0 24 24"><path d="M5 19.5 6.2 16A7.5 7.5 0 1 1 8 18.3Z"/><path d="M9.2 9.8c.4 2.2 2.6 4.4 4.8 4.8l1.2-1.2 2 .8-.4 1.8c-3.6.6-8-3.6-8.6-8l1.8-.4.8 2Z"/></svg></a>` : ""}<button class="sm" data-copy="${h(text)}" onclick="copyReminder(this.getAttribute('data-copy'))" title="Copy reminder text">Copy</button></div>`;
 }
 function openAssignReminder(raw) {
   let item = {};
@@ -2021,7 +2021,7 @@ function pageSettings() {
     <label><b>Cashfree minimum</b><div class="help">payments below this (lead / workshop purchases, tests) are skipped, not listed or counted</div></label><input type="number" id="s_cashfreeMinAmount" value="${h(S.cashfreeMinAmount)}">
     <label><b>Cashfree minimum for clients</b><div class="help">a known client's payment counts from this amount (a token or booking amount); smaller ones, like ₹97 call fees, are skipped</div></label><input type="number" id="s_cashfreeClientMinAmount" value="${h(S.cashfreeClientMinAmount)}">
     <label><b>Tracker link</b><div class="help">put in the daily email to account managers</div></label><input type="url" id="s_trackerUrl" value="${h(S.trackerUrl || "")}">
-    <label><b>HTS Sales Tracker Sheet ID</b><div class="help">Pawan's sales workbook. The Apps Script pulls Data / Sales / Leads / Call Booking / Cashfree / Opt-in tabs.</div></label><input type="text" id="s_salesSheetId" value="${h(S.salesSheetId || "")}">
+    <label><b>HTS Sales Tracker Sheet ID</b><div class="help">Shown for the team. The Apps Script opens only SALES_SHEET_ID from Script properties, or the built-in HTS Sales Tracker ID. Changing this field does not change which workbook the script opens.</div></label><input type="text" id="s_salesSheetId" value="${h(S.salesSheetId || "")}" readonly>
   </div>
   <div class="row" style="margin-top:20px"><button class="primary" onclick="saveSettingsForm()">Save settings</button></div></div>
   </section>
