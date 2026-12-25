@@ -51,7 +51,16 @@ var DEFAULT_SETTINGS = {
     { name: "Ads live", days: 3, owner: "us" },
     { name: "Optimisation (ongoing)", days: 0, owner: "us" },
   ],
-  team: [{ name: "Suraj", email: "" }],
+  team: [
+    { name: "Suraj", email: "", phone: "" },
+    { name: "Pawan", email: "", phone: "" },
+    { name: "Ritesh", email: "", phone: "" },
+    { name: "Jovita", email: "", phone: "" },
+    { name: "Shivani", email: "", phone: "" },
+    { name: "Prananjay", email: "", phone: "" },
+    { name: "Anjali", email: "", phone: "" },
+  ],
+  launchDays: 14,
   // Sessions whose attendance is tracked. Every past Zoom meeting on the account is checked and sorted into one of these
   // (first match wins): a fixed meeting ID, a word in the meeting topic, or the day + start time (with at least
   // minClients clients present). oneToOne: a meeting with exactly one client in it (the weekly 1:1 reviews).
@@ -88,6 +97,22 @@ var DEFAULT_SETTINGS = {
     payment_overdue: {
       subject: "[Payment overdue] {{client}}: {{amount}} was due on {{dueDate}}",
       body: "{{client}} has {{amount}} outstanding for \"{{description}}\", due on {{dueDate}} ({{days}} days ago).\n\nPlease follow up.\n\n{{agency}} Delivery Tracker",
+    },
+    payment_reminder: {
+      subject: "Payment reminder: {{amount}} due on {{dueDate}}",
+      body: "Hi {{client}},\n\nA quick reminder that {{amount}} for \"{{description}}\" is due on {{dueDate}}.\n\nPlease complete the payment and share the UTR once it is done.\n\nTeam {{agency}}",
+    },
+    payment_pawan: {
+      subject: "[Pawan call] {{client}}: {{amount}} is {{days}} days overdue",
+      body: "Hi Pawan,\n\n{{client}} still has {{amount}} outstanding for \"{{description}}\", due on {{dueDate}} ({{days}} days ago). Please call them in the next 48 hours to close this.\n\n{{agency}} Delivery Tracker",
+    },
+    payment_pause: {
+      subject: "[Pause] {{client}}: Delivery / Ads / 1:1 Pause",
+      body: "{{client}} has {{amount}} outstanding for \"{{description}}\", due on {{dueDate}} ({{days}} days ago).\n\nAs per the payment ladder, Delivery / Ads / 1:1s are paused until this is cleared.\n\n{{agency}} Delivery Tracker",
+    },
+    payment_vip: {
+      subject: "[VIP pause] {{client}}: VIP Group Pause",
+      body: "{{client}} has {{amount}} outstanding for \"{{description}}\", due on {{dueDate}} ({{days}} days ago).\n\nAs per the payment ladder, VIP group access is paused until this is cleared.\n\n{{agency}} Delivery Tracker",
     },
   },
 };
@@ -160,7 +185,24 @@ function mergeSettings(saved) {
     return o;
   });
   if (!s.sessionTypes.some(function (t) { return truthyStr(t.oneToOne); })) s.sessionTypes.push(JSON.parse(JSON.stringify(defs[2])));
+  s.team = ensureTeam(s.team);
+  if (s.launchDays === undefined || s.launchDays === "") s.launchDays = DEFAULT_SETTINGS.launchDays;
   return s;
+}
+// Keep every saved team member, and add the HT Syndicate roster names that are not there yet.
+function ensureTeam(team) {
+  var out = (team || []).map(function (t) {
+    var o = {}; for (var k in t) o[k] = t[k];
+    if (o.phone === undefined) o.phone = "";
+    if (o.email === undefined) o.email = "";
+    return o;
+  });
+  var have = {};
+  out.forEach(function (t) { if (t.name) have[String(t.name).toLowerCase()] = 1; });
+  (DEFAULT_SETTINGS.team || []).forEach(function (d) {
+    if (d.name && !have[d.name.toLowerCase()]) out.push({ name: d.name, email: d.email || "", phone: d.phone || "" });
+  });
+  return out;
 }
 function settingsFrom(db) {
   var row = (db.settings || []).filter(function (r) { return r.id === "main"; })[0];
@@ -523,8 +565,15 @@ function truthyStr(v) { return v === true || /^(y|yes|true|1)$/i.test(String(v |
 function fillTemplate(t, vars) { return String(t || "").replace(/\{\{(\w+)\}\}/g, function (_, k) { return vars[k] !== undefined ? vars[k] : ""; }); }
 function money(v, S) { return (S && S.currency || "₹") + Math.round(num(v)).toLocaleString("en-IN"); }
 function teamEmail(S, name) {
-  var t = (S.team || []).filter(function (m) { return m.name && name && m.name.toLowerCase() === String(name).toLowerCase(); })[0];
+  var t = teamMember(S, name);
   return t && t.email ? t.email : "";
+}
+function teamPhone(S, name) {
+  var t = teamMember(S, name);
+  return t && t.phone ? t.phone : "";
+}
+function teamMember(S, name) {
+  return (S.team || []).filter(function (m) { return m.name && name && m.name.toLowerCase() === String(name).toLowerCase(); })[0] || null;
 }
 function lastSent(db, type, clientId, refId) {
   var last = null;
@@ -586,11 +635,24 @@ function computeReminders(db, today, S) {
         if (due("budget_low", c.id, "")) push("budget_low", c, "", c.email, internal, { remaining: money(Math.max(0, b.remaining), S), daysLeft: b.daysLeft === null ? 0 : Math.floor(b.daysLeft) }, "Budget left " + money(b.remaining, S));
       }
     }
-    // 4. our invoices overdue (internal only)
+    // 4. payment ladder: Day -3 / 0 / +2 reminder, Day +3 Pawan call, Day +5 pause, Day +7 VIP pause
     byClient(db, "payments", c.id).forEach(function (p) {
+      var lad = paymentLadder(p, today);
+      if (!lad) return;
       var o = paymentOutstanding(p);
-      if (o > 0 && p.dueDate && normDate(p.dueDate) < today && due("payment_overdue", c.id, p.id)) {
-        push("payment_overdue", c, p.id, internal, "", { amount: money(o, S), dueDate: normDate(p.dueDate), description: p.description || p.kind || "payment", days: daysBetween(normDate(p.dueDate), today) }, "Invoice overdue");
+      var vars = { amount: money(o, S), dueDate: normDate(p.dueDate), description: p.description || p.kind || "payment", days: Math.max(0, lad.days) };
+      var ref = p.id + ":" + lad.key;
+      if (lad.key === "soon" || lad.key === "due" || lad.key === "plus2") {
+        if (due("payment_reminder", c.id, ref, true)) push("payment_reminder", c, ref, c.email, internal, vars, lad.label + ": " + money(o, S));
+      } else if (lad.key === "pawan") {
+        var pawan = teamEmail(S, "Pawan") || S.ownerEmail;
+        if (due("payment_pawan", c.id, ref, true)) push("payment_pawan", c, ref, pawan, internal, vars, "Pawan call: " + money(o, S) + " is " + lad.days + " days overdue");
+      } else if (lad.key === "pause") {
+        if (due("payment_pause", c.id, ref, true)) push("payment_pause", c, ref, internal, "", vars, "Delivery / Ads / 1:1 Pause: " + money(o, S));
+      } else if (lad.key === "vip") {
+        if (due("payment_vip", c.id, ref, lad.days === 7)) push("payment_vip", c, ref, internal, "", vars, "VIP Group Pause: " + money(o, S));
+      } else if (lad.days > 0 && due("payment_overdue", c.id, p.id)) {
+        push("payment_overdue", c, p.id, internal, "", vars, "Invoice overdue");
       }
     });
   });
@@ -615,4 +677,189 @@ function computeReminders(db, today, S) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState };
+// ---------- launch clock, bottlenecks, payment ladder, command list ----------
+var BOTTLENECKS = [
+  { key: "foundation", label: "Foundation" },
+  { key: "shoot", label: "Ad/VSL Shoot" },
+  { key: "tech", label: "Tech/Funnel" },
+  { key: "ads", label: "Ads Live" },
+];
+function bottleneckOf(stage) {
+  var s = String(stage || "").toLowerCase();
+  if (/ads live|optimisation|optimization/.test(s)) return BOTTLENECKS[3];
+  if (/funnel|tech/.test(s)) return BOTTLENECKS[2];
+  if (/ad script|ad shoot|landing|vsl/.test(s)) return BOTTLENECKS[1];
+  return BOTTLENECKS[0];
+}
+function adsLiveDone(ms) {
+  var cur = currentMilestone(ms);
+  if (ms.some(function (m) { return /ads live/i.test(m.stage) && m.doneDate; })) return true;
+  if (cur && /optimisation|optimization/i.test(cur.stage)) return true;
+  return ms.length > 0 && !cur;
+}
+function launchInfo(db, c, today, S) {
+  var ms = clientMilestones(db, c.id);
+  var start = normDate(c.startDate) || normDate(c.createdAt);
+  var days = start ? daysBetween(start, today) : null;
+  var launched = adsLiveDone(ms);
+  var cur = currentMilestone(ms);
+  var bn = cur ? bottleneckOf(cur.stage) : { key: "done", label: "Launched" };
+  var limit = num(S && S.launchDays) || 14;
+  var pre = isLive(c, today, S) && !launched;
+  return {
+    start: start, days: days, launched: launched, preLaunch: pre, current: cur, bottleneck: bn,
+    stalled: !!(pre && days !== null && days > limit),
+    limit: limit,
+  };
+}
+// days = today - dueDate: -3 means due in 3 days, 0 = due today, +5 = 5 days overdue.
+function paymentLadder(p, today) {
+  if (!p || paymentOutstanding(p) <= 0 || !p.dueDate) return null;
+  var days = daysBetween(normDate(p.dueDate), today);
+  var key = "later", label = "Upcoming", badge = "";
+  if (days >= 7) { key = "vip"; label = "VIP Group Pause"; badge = "red"; }
+  else if (days >= 5) { key = "pause"; label = "Delivery / Ads / 1:1 Pause"; badge = "red"; }
+  else if (days >= 3) { key = "pawan"; label = "Pawan call"; badge = "red"; }
+  else if (days >= 2) { key = "plus2"; label = "Payment reminder due"; badge = "amber"; }
+  else if (days >= 1) { key = "overdue"; label = "Payment overdue"; badge = "amber"; }
+  else if (days === 0) { key = "due"; label = "Payment reminder due"; badge = "amber"; }
+  else if (days >= -3) { key = "soon"; label = "Payment reminder due"; badge = "gold"; }
+  return {
+    key: key, label: label, badge: badge, days: days,
+    crossed0: days >= 0, crossed3: days >= 3, crossed5: days >= 5, crossed7: days >= 7,
+    reminderDay: days === -3 || days === 0 || days === 2,
+  };
+}
+function waDigits(phone) {
+  var d = String(phone || "").replace(/\D/g, "");
+  if (d.length === 10) d = "91" + d;
+  if (d.length === 11 && d.charAt(0) === "0") d = "91" + d.slice(1);
+  return d.length >= 10 ? d : "";
+}
+function waLink(phone, text) {
+  var d = waDigits(phone);
+  return d ? "https://wa.me/" + d + (text ? "?text=" + encodeURIComponent(text) : "") : "";
+}
+function ownerNames(db, S) {
+  var seen = {}, out = [];
+  function add(n) {
+    n = String(n || "").trim();
+    if (!n || /^client$/i.test(n) || seen[n.toLowerCase()]) return;
+    seen[n.toLowerCase()] = 1; out.push(n);
+  }
+  (S.team || []).forEach(function (t) { add(t.name); });
+  (db.clients || []).forEach(function (c) { add(c.manager); });
+  (db.milestones || []).forEach(function (m) { add(m.assignee); });
+  (db.actions || []).forEach(function (a) { add(a.owner); });
+  return out;
+}
+function sameOwner(a, b) { return a && b && String(a).toLowerCase() === String(b).toLowerCase(); }
+function firstName(n) { return String(n || "").replace(/^Sample:\s*/i, "").split(/\s+/)[0] || "there"; }
+function fmtDay(s) {
+  if (!isDate(s)) return s || "";
+  var M = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  var p = String(s).slice(0, 10).split("-");
+  return +p[2] + " " + M[+p[1] - 1] + " " + p[0];
+}
+function reminderCopy(kind, ctx, S) {
+  var agency = (S && S.agencyName) || "HT Syndicate";
+  var who = firstName(ctx.client);
+  var amt = ctx.amount ? money(ctx.amount, S) : "";
+  var due = fmtDay(ctx.dueDate);
+  if (kind === "pay_soon") return "Hi " + who + ", a quick reminder that " + amt + " for " + (ctx.description || "your program") + " is due on " + due + ". Please complete the payment and share the UTR once it is done. Team " + agency;
+  if (kind === "pay_due") return "Hi " + who + ", your payment of " + amt + " for " + (ctx.description || "your program") + " is due today. Kindly complete it today so we can keep delivery moving. Team " + agency;
+  if (kind === "pay_plus2") return "Hi " + who + ", " + amt + " for " + (ctx.description || "your program") + " was due on " + due + " and is still pending. Please clear it today and share the UTR. Team " + agency;
+  if (kind === "pay_pawan") return "Hi " + who + ", " + amt + " was due on " + due + " and is still pending. Pawan will call you in the next 48 hours to close this. Please keep your phone available. Team " + agency;
+  if (kind === "pay_pause") return "Hi " + who + ", payment of " + amt + " is " + ctx.days + " days overdue. As per our terms, delivery, ads and 1:1s are paused until this is cleared. Please pay today. Team " + agency;
+  if (kind === "pay_vip") return "Hi " + who + ", payment of " + amt + " is " + ctx.days + " days overdue. VIP group access is paused until the amount is received. Please settle this today. Team " + agency;
+  if (kind === "pay_overdue") return "Hi " + who + ", " + amt + " for " + (ctx.description || "your program") + " was due on " + due + " and is still pending. Please clear it today and share the UTR. Team " + agency;
+  if (kind === "stalled_client") return "Hi " + who + ", we are on day " + ctx.days + " and your launch is still waiting at " + (ctx.stage || "the current step") + ". Could you finish this today so we can keep your launch on track? Team " + agency;
+  if (kind === "stalled_team") return (ctx.owner || "Team") + ", " + (ctx.client || "this client") + " is on day " + ctx.days + " and still not launched. They are stuck at " + (ctx.stage || "the current step") + " (" + (ctx.bottleneck || "") + "). Please chase this today and update the tracker.";
+  if (kind === "stuck_client") return "Hi " + who + ", the \"" + (ctx.stage || "current") + "\" step has been waiting on your side for " + ctx.days + " days. Could you finish it today so we can keep your launch on schedule? Team " + agency;
+  if (kind === "stuck_team") return (ctx.owner || "Team") + ", " + (ctx.client || "this client") + " has been stuck at \"" + (ctx.stage || "current") + "\" for " + ctx.days + " days past due. This step is ours. Please finish it or update the tracker with the reason.";
+  if (kind === "action_overdue") return (ctx.owner || "Team") + ", action item for " + (ctx.client || "a client") + " is overdue: \"" + (ctx.text || "") + "\"" + (ctx.dueDate ? " (due " + fmtDay(ctx.dueDate) + ")" : "") + ". Please close it or log a follow-up today.";
+  if (kind === "pawan_internal") return "Pawan, " + (ctx.client || "a client") + " still has " + amt + " outstanding, due on " + fmtDay(ctx.dueDate) + " (" + ctx.days + " days ago). Please call them in the next 48 hours to close this.";
+  return "Hi " + who + ", following up from Team " + agency + ".";
+}
+function payReminderKind(lad) {
+  if (!lad) return "pay_overdue";
+  if (lad.key === "soon") return "pay_soon";
+  if (lad.key === "due") return "pay_due";
+  if (lad.key === "plus2") return "pay_plus2";
+  if (lad.key === "pawan") return "pay_pawan";
+  if (lad.key === "pause") return "pay_pause";
+  if (lad.key === "vip") return "pay_vip";
+  return "pay_overdue";
+}
+// Everything that needs a person today. Each item is ready for the Needs action page.
+function commandItems(db, today, S) {
+  var items = [];
+  (db.clients || []).forEach(function (c) {
+    if (c.status === "churned" || c.plan === "Internal") return;
+    var li = launchInfo(db, c, today, S);
+    var st = stuckInfo(db, c, today, S);
+    if (li.stalled) {
+      var owner = (li.current && li.current.owner === "client") ? (c.manager || "Suraj") : ((li.current && li.current.assignee) || c.manager || "Suraj");
+      items.push({
+        id: "stall:" + c.id, kind: "stalled", sev: 3, clientId: c.id, owner: owner,
+        title: c.name + " stalled past Day " + li.limit, detail: "Day " + li.days + " · stuck at " + (li.current ? li.current.stage : "unknown") + " · " + li.bottleneck.label,
+        stage: li.current ? li.current.stage : "", bottleneck: li.bottleneck.key, days: li.days,
+        phone: c.phone || "", copyKind: li.current && li.current.owner === "client" ? "stalled_client" : "stalled_team",
+        ctx: { client: c.name, days: li.days, stage: li.current ? li.current.stage : "", bottleneck: li.bottleneck.label, owner: owner },
+        milestoneId: li.current ? li.current.id : "",
+      });
+    } else if (st) {
+      var own = st.milestone.owner === "client" ? (c.manager || "Suraj") : (st.milestone.assignee || c.manager || "Suraj");
+      items.push({
+        id: "stuck:" + st.milestone.id, kind: "stuck", sev: 3, clientId: c.id, owner: own,
+        title: c.name + " overdue at " + st.milestone.stage, detail: st.days + " days past due · " + (st.milestone.owner === "client" ? "waiting on client" : "on us"),
+        stage: st.milestone.stage, days: st.days, phone: st.milestone.owner === "client" ? (c.phone || "") : teamPhone(S, own),
+        copyKind: st.milestone.owner === "client" ? "stuck_client" : "stuck_team",
+        ctx: { client: c.name, days: st.days, stage: st.milestone.stage, owner: own },
+        milestoneId: st.milestone.id,
+      });
+    }
+    byClient(db, "payments", c.id).forEach(function (p) {
+      var lad = paymentLadder(p, today);
+      if (!lad || lad.key === "later") return;
+      var o = paymentOutstanding(p);
+      var payOwner = lad.crossed3 ? "Pawan" : (c.manager || "Suraj");
+      items.push({
+        id: "pay:" + p.id, kind: "payment", sev: lad.crossed5 ? 3 : lad.crossed0 ? 2 : 1, clientId: c.id, owner: payOwner,
+        title: c.name + " · " + money(o, S), detail: lad.label + (lad.days > 0 ? " · " + lad.days + " days overdue" : lad.days === 0 ? " · due today" : " · due in " + (-lad.days) + " days"),
+        ladder: lad, amount: o, paymentId: p.id, phone: c.phone || "",
+        copyKind: payReminderKind(lad),
+        ctx: { client: c.name, amount: o, description: p.description || p.kind || "payment", dueDate: normDate(p.dueDate), days: Math.max(0, lad.days) },
+      });
+    });
+  });
+  (db.actions || []).forEach(function (a) {
+    if (truthy(a.done) || !a.dueDate || normDate(a.dueDate) >= today) return;
+    var c = (db.clients || []).filter(function (x) { return x.id === a.clientId; })[0];
+    if (!c || c.status === "churned") return;
+    var own = a.owner || c.manager || "Suraj";
+    items.push({
+      id: "act:" + a.id, kind: "action", sev: 2, clientId: c.id, owner: own,
+      title: a.text, detail: "Action overdue · " + c.name + (a.dueDate ? " · due " + normDate(a.dueDate) : ""),
+      actionId: a.id, phone: /^client$/i.test(own) ? (c.phone || "") : teamPhone(S, own),
+      copyKind: "action_overdue",
+      ctx: { client: c.name, owner: own, text: a.text, dueDate: normDate(a.dueDate) },
+    });
+  });
+  return items.sort(function (a, b) { return b.sev - a.sev || String(a.title).localeCompare(String(b.title)); });
+}
+function ownerPlate(db, today, S, name) {
+  var items = commandItems(db, today, S).filter(function (it) { return !name || sameOwner(it.owner, name); });
+  var stalled = (db.clients || []).filter(function (c) {
+    var li = launchInfo(db, c, today, S);
+    if (!li.stalled) return false;
+    if (!name) return true;
+    var owner = (li.current && li.current.assignee) || c.manager;
+    return sameOwner(owner, name) || sameOwner(c.manager, name);
+  });
+  var openActs = (db.actions || []).filter(function (a) { return !truthy(a.done) && (!name || sameOwner(a.owner, name)); });
+  var overdueActs = openActs.filter(function (a) { return a.dueDate && normDate(a.dueDate) < today; });
+  return { name: name || "All", items: items, stalled: stalled, openActs: openActs, overdueActs: overdueActs, overdue: items.filter(function (it) { return it.sev >= 2; }).length };
+}
+
+if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings };
