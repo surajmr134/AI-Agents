@@ -105,7 +105,7 @@ function readTable(t) {
   if (last < 2) return [];
   var h = headers(sh);
   return sh.getRange(2, 1, last - 1, h.length).getValues().filter(function (r) { return r[0] !== ""; }).map(function (r) {
-    var o = {}; h.forEach(function (k, i) { o[k] = r[i] instanceof Date ? normDate(r[i]) : r[i]; }); return o;
+    var o = {}; h.forEach(function (k, i) { var v = r[i] instanceof Date ? normDate(r[i]) : r[i]; o[k] = t === "call_analyser_logs" ? sheetPlain(v) : v; }); return o;
   });
 }
 function readAll() { var db = {}; TABLES.forEach(function (t) { db[t] = readTable(t); }); db.meta = dedupeMeta(db.meta); return db; }
@@ -124,10 +124,18 @@ function upsertMany(t, recs) {
   recs.forEach(function (rec) {
     if (!rec.id) throw new Error("Record without id");
     var row = toRow(h, rec);
-    if (index[rec.id]) sh.getRange(index[rec.id], 1, 1, h.length).setValues([row]);
-    else { appends.push(row); index[rec.id] = -1; }
+    if (t === "call_analyser_logs") row = row.map(sheetSafe);
+    if (index[rec.id]) {
+      var dest = sh.getRange(index[rec.id], 1, 1, h.length);
+      if (t === "call_analyser_logs") dest.setNumberFormat("@");
+      dest.setValues([row]);
+    } else { appends.push(row); index[rec.id] = -1; }
   });
-  if (appends.length) sh.getRange(sh.getLastRow() + 1, 1, appends.length, h.length).setValues(appends);
+  if (appends.length) {
+    var add = sh.getRange(sh.getLastRow() + 1, 1, appends.length, h.length);
+    if (t === "call_analyser_logs") add.setNumberFormat("@");
+    add.setValues(appends);
+  }
   return recs.length;
 }
 function deleteRow(t, id) { deleteRowAt(t, id); }
@@ -203,11 +211,9 @@ function analyserRateKeys(q) {
   if (!keys.length) keys.push("anl_unknown");
   return keys;
 }
+function analyserFailBucket() { return "anl_fail_" + Math.floor(Date.now() / 60000); }
 function analyserGlobalBusy() {
-  var cache = CacheService.getScriptCache();
-  var n = Number(cache.get("anl_global") || 0) + 1;
-  cache.put("anl_global", String(n), 60);
-  return n > 40;
+  return Number(CacheService.getScriptCache().get(analyserFailBucket()) || 0) >= 30;
 }
 function analyserLocked(q) {
   var cache = CacheService.getScriptCache();
@@ -221,6 +227,8 @@ function analyserPrecheck(q) {
 function analyserFail(q) {
   var cache = CacheService.getScriptCache();
   analyserRateKeys(q).forEach(function (k) { cache.put(k, String(Number(cache.get(k) || 0) + 1), 900); });
+  var bucket = analyserFailBucket();
+  cache.put(bucket, String(Number(cache.get(bucket) || 0) + 1), 60);
 }
 function analyserClearFails(q) {
   var cache = CacheService.getScriptCache();

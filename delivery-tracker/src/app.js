@@ -125,7 +125,7 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 function normalise() {
   TABLE_NAMES.forEach((t) => { DB[t] = (DB[t] || []).map((r) => { const o = {}; for (const k in r) o[k] = typeof r[k] === "string" || typeof r[k] === "number" || typeof r[k] === "boolean" ? r[k] : r[k] === null ? "" : String(r[k]); o.id = String(o.id); return o; }); });
   DB.meta = dedupeMeta(DB.meta);
-  DB.call_analyser_logs = DB.call_analyser_logs || [];
+  DB.call_analyser_logs = (DB.call_analyser_logs || []).map((r) => { const o = Object.assign({}, r); ["client_name", "client_email", "prospect_type", "blind_spots"].forEach((k) => { o[k] = sheetPlain(o[k]); }); return o; });
   S = settingsFrom(DB);
   S.users = usersFrom(DB, S);
   (DB.clients || []).forEach((c) => {

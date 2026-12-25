@@ -1437,8 +1437,12 @@ function newAnalyserCode(used) {
   return fallback;
 }
 function sheetSafe(v) {
-  // Keep the original text. Formula injection is blocked by writing the log sheet as plain text.
-  return String(v === undefined || v === null ? "" : v);
+  var s = String(v === undefined || v === null ? "" : v);
+  return /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+}
+function sheetPlain(v) {
+  var s = String(v === undefined || v === null ? "" : v);
+  return s.charAt(0) === "'" && /^[=+\-@\t\r]/.test(s.slice(1)) ? s.slice(1) : s;
 }
 function analyserCodeStrong(code) {
   return /^HTS-[A-Z0-9]{8,}$/i.test(String(code || "").trim());
@@ -1533,16 +1537,16 @@ function analyserLogFromPayload(p, client) {
   return {
     id: analyserLogIdFor(client, p),
     client_id: (client && client.id) || "",
-    client_name: sheetSafe((client && client.name) || ""),
-    client_email: sheetSafe((client && client.email) || ""),
+    client_name: (client && client.name) || "",
+    client_email: (client && client.email) || "",
     activity_type: activity,
     call_type: callType,
     duration_minutes: clampAnalyserNumber(p.duration_minutes !== undefined && p.duration_minutes !== "" ? p.duration_minutes : p.durationMinutes, 0, 600),
     score: clampAnalyserNumber(p.score !== undefined && p.score !== "" ? p.score : p.overallScore, 0, 100),
     feedback_applied: clampAnalyserNumber(p.feedback_applied !== undefined && p.feedback_applied !== "" ? p.feedback_applied : p.feedbackApplied, 0, 100),
     feedback_total: clampAnalyserNumber(p.feedback_total !== undefined && p.feedback_total !== "" ? p.feedback_total : p.feedbackTotal, 0, 100),
-    prospect_type: sheetSafe(String(p.prospect_type || p.prospectType || p.prospectLabel || "").slice(0, 80)),
-    blind_spots: sheetSafe(String(spots || "").slice(0, 500)),
+    prospect_type: String(p.prospect_type || p.prospectType || p.prospectLabel || "").slice(0, 80),
+    blind_spots: String(spots || "").slice(0, 500),
     created_at: created,
   };
 }
@@ -1734,7 +1738,7 @@ function readTable(t) {
   if (last < 2) return [];
   var h = headers(sh);
   return sh.getRange(2, 1, last - 1, h.length).getValues().filter(function (r) { return r[0] !== ""; }).map(function (r) {
-    var o = {}; h.forEach(function (k, i) { o[k] = r[i] instanceof Date ? normDate(r[i]) : r[i]; }); return o;
+    var o = {}; h.forEach(function (k, i) { var v = r[i] instanceof Date ? normDate(r[i]) : r[i]; o[k] = t === "call_analyser_logs" ? sheetPlain(v) : v; }); return o;
   });
 }
 function readAll() { var db = {}; TABLES.forEach(function (t) { db[t] = readTable(t); }); db.meta = dedupeMeta(db.meta); return db; }
@@ -1753,10 +1757,18 @@ function upsertMany(t, recs) {
   recs.forEach(function (rec) {
     if (!rec.id) throw new Error("Record without id");
     var row = toRow(h, rec);
-    if (index[rec.id]) sh.getRange(index[rec.id], 1, 1, h.length).setValues([row]);
-    else { appends.push(row); index[rec.id] = -1; }
+    if (t === "call_analyser_logs") row = row.map(sheetSafe);
+    if (index[rec.id]) {
+      var dest = sh.getRange(index[rec.id], 1, 1, h.length);
+      if (t === "call_analyser_logs") dest.setNumberFormat("@");
+      dest.setValues([row]);
+    } else { appends.push(row); index[rec.id] = -1; }
   });
-  if (appends.length) sh.getRange(sh.getLastRow() + 1, 1, appends.length, h.length).setValues(appends);
+  if (appends.length) {
+    var add = sh.getRange(sh.getLastRow() + 1, 1, appends.length, h.length);
+    if (t === "call_analyser_logs") add.setNumberFormat("@");
+    add.setValues(appends);
+  }
   return recs.length;
 }
 function deleteRow(t, id) { deleteRowAt(t, id); }
@@ -1832,11 +1844,9 @@ function analyserRateKeys(q) {
   if (!keys.length) keys.push("anl_unknown");
   return keys;
 }
+function analyserFailBucket() { return "anl_fail_" + Math.floor(Date.now() / 60000); }
 function analyserGlobalBusy() {
-  var cache = CacheService.getScriptCache();
-  var n = Number(cache.get("anl_global") || 0) + 1;
-  cache.put("anl_global", String(n), 60);
-  return n > 40;
+  return Number(CacheService.getScriptCache().get(analyserFailBucket()) || 0) >= 30;
 }
 function analyserLocked(q) {
   var cache = CacheService.getScriptCache();
@@ -1850,6 +1860,8 @@ function analyserPrecheck(q) {
 function analyserFail(q) {
   var cache = CacheService.getScriptCache();
   analyserRateKeys(q).forEach(function (k) { cache.put(k, String(Number(cache.get(k) || 0) + 1), 900); });
+  var bucket = analyserFailBucket();
+  cache.put(bucket, String(Number(cache.get(bucket) || 0) + 1), 60);
 }
 function analyserClearFails(q) {
   var cache = CacheService.getScriptCache();

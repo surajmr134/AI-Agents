@@ -380,7 +380,9 @@ assert.equal(injected.score, "");
 assert.equal(injected.duration_minutes, 12);
 assert.equal(injected.blind_spots, "=IMPORTXML(\"x\")");
 assert.equal(injected.prospect_type, "@SUM(A1)");
-assert.equal(L.sheetSafe("-1+1"), "-1+1");
+assert.equal(L.sheetSafe("-1+1"), "'-1+1");
+assert.equal(L.sheetPlain("'-1+1"), "-1+1");
+assert.equal(L.sheetPlain("-1+1"), "-1+1");
 assert.equal(L.checkClientAccess(accessDb, { client_id: "c_live", email: "other@example.com", code: "HTS-AB12" }, today, S).allowed, false);
 
 const practiceDb = {
