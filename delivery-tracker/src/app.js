@@ -400,11 +400,22 @@ function ladderBadge(p) {
   if (!lad || lad.key === "later") return "";
   return `<span class="badge ${lad.badge}">${h(lad.label)}</span>`;
 }
+function copyBtn(text) {
+  return `<button class="sm" data-copy="${h(text)}" onclick="copyReminder(this.getAttribute('data-copy'))">Copy reminder</button>`;
+}
 function reminderButtons(item) {
   const text = reminderCopy(item.copyKind, item.ctx || {}, S);
   const phone = item.phone || "";
   const wa = waLink(phone, text);
-  return `<div class="actbtns"><button class="sm" onclick='copyReminder(${JSON.stringify(text)})'>Copy reminder</button>${wa ? `<a class="btn sm" href="${h(wa)}" target="_blank" rel="noopener">WhatsApp</a>` : ""}</div>`;
+  return `<div class="actbtns">${copyBtn(text)}${wa ? `<a class="btn sm" href="${h(wa)}" target="_blank" rel="noopener">WhatsApp</a>` : ""}</div>`;
+}
+function reminderPhone(r) {
+  const internal = /^(stuck_team|payment_overdue|payment_pawan|payment_pause|payment_vip|daily_log)$/.test(r.type);
+  if (!internal) { const c = clientById(r.clientId); return (c && c.phone) || ""; }
+  if (r.type === "payment_pawan") return teamPhone(S, "Pawan");
+  const to = String(r.to || "").split(",")[0].trim().toLowerCase();
+  const member = (S.team || []).find((t) => t.email && t.email.toLowerCase() === to);
+  return (member && member.phone) || "";
 }
 async function copyReminder(text) {
   try { await navigator.clipboard.writeText(text); toast("Reminder copied"); }
@@ -531,10 +542,15 @@ function pageToday() {
   const kind = f.todayKind || "";
   const owner = f.todayOwner || "";
   const bn = f.todayBn || "";
+  const pay = f.todayPay || "";
   let items = commandItems(DB, TODAY, S);
   if (kind) items = items.filter((it) => it.kind === kind);
   if (owner) items = items.filter((it) => String(it.owner || "").toLowerCase() === owner.toLowerCase());
   if (bn) items = items.filter((it) => it.bottleneck === bn);
+  if (pay === "d0") items = items.filter((it) => it.ladder && it.ladder.crossed0);
+  if (pay === "pawan") items = items.filter((it) => it.ladder && it.ladder.crossed3);
+  if (pay === "pause") items = items.filter((it) => it.ladder && it.ladder.crossed5);
+  if (pay === "vip") items = items.filter((it) => it.ladder && it.ladder.crossed7);
   const all = commandItems(DB, TODAY, S);
   const stalled = all.filter((it) => it.kind === "stalled");
   const pays = all.filter((it) => it.kind === "payment");
@@ -542,12 +558,12 @@ function pageToday() {
   const owners = ownerNames(DB, S);
   return `${needsSetupNotice()}<div class="head"><div><h1>Needs action today</h1><p class="sub">Overdue steps, clients stalled past Day ${S.launchDays || 14} before launch, overdue action items, and payments on the reminder ladder. Copy a reminder or open WhatsApp in one click.</p></div></div>
   <div class="tiles">
-    ${tile("Needs action", all.length, "", all.length ? "alert" : "", "UI.filters.todayKind='';rerender()")}
-    ${tile("Stalled past Day " + (S.launchDays || 14), stalled.length, "still pre-launch", stalled.length ? "alert" : "", "UI.filters.todayKind='stalled';rerender()")}
-    ${tile("Payments past Day 0", crossed(0), "", crossed(0) ? "warnt" : "", "UI.filters.todayKind='payment';rerender()")}
-    ${tile("Pawan call (Day +3)", crossed(3), "", crossed(3) ? "alert" : "", "UI.filters.todayKind='payment';rerender()")}
-    ${tile("Pause (Day +5)", crossed(5), "Delivery / Ads / 1:1", crossed(5) ? "alert" : "", "UI.filters.todayKind='payment';rerender()")}
-    ${tile("VIP pause (Day +7)", crossed(7), "", crossed(7) ? "alert" : "", "UI.filters.todayKind='payment';rerender()")}
+    ${tile("Needs action", all.length, "", all.length ? "alert" : "", "UI.filters.todayKind='';UI.filters.todayPay='';rerender()")}
+    ${tile("Stalled past Day " + (S.launchDays || 14), stalled.length, "still pre-launch", stalled.length ? "alert" : "", "UI.filters.todayKind='stalled';UI.filters.todayPay='';rerender()")}
+    ${tile("Payments past Day 0", crossed(0), "", crossed(0) ? "warnt" : "", "UI.filters.todayKind='payment';UI.filters.todayPay='d0';rerender()")}
+    ${tile("Pawan call (Day +3)", crossed(3), "", crossed(3) ? "alert" : "", "UI.filters.todayKind='payment';UI.filters.todayPay='pawan';rerender()")}
+    ${tile("Pause (Day +5)", crossed(5), "Delivery / Ads / 1:1", crossed(5) ? "alert" : "", "UI.filters.todayKind='payment';UI.filters.todayPay='pause';rerender()")}
+    ${tile("VIP pause (Day +7)", crossed(7), "", crossed(7) ? "alert" : "", "UI.filters.todayKind='payment';UI.filters.todayPay='vip';rerender()")}
   </div>
   <div class="chips" style="margin-top:16px">
     ${[["", "All"], ["stalled", "Stalled"], ["stuck", "Overdue steps"], ["action", "Action items"], ["payment", "Payments"]].map(([v, l]) => `<button class="${kind === v ? "on" : ""}" onclick="UI.filters.todayKind='${v}';rerender()">${l}</button>`).join("")}
@@ -557,9 +573,9 @@ function pageToday() {
     ${BOTTLENECKS.map((b) => `<button class="${bn === b.key ? "on" : ""}" onclick="UI.filters.todayBn='${b.key}';rerender()">${h(b.label)}</button>`).join("")}
   </div>
   <div class="filters"><select onchange="UI.filters.todayOwner=this.value;rerender()"><option value="">Any owner</option>${owners.map((n) => `<option ${owner === n ? "selected" : ""}>${h(n)}</option>`).join("")}</select>
-    ${kind || owner || bn ? `<button class="sm" onclick="UI.filters.todayKind='';UI.filters.todayOwner='';UI.filters.todayBn='';rerender()">Clear filters</button>` : ""}</div>
+    ${kind || owner || bn || pay ? `<button class="sm" onclick="UI.filters.todayKind='';UI.filters.todayOwner='';UI.filters.todayBn='';UI.filters.todayPay='';rerender()">Clear filters</button>` : ""}</div>
   <div class="tbl-wrap"><table class="t"><thead><tr><th></th><th>What needs doing</th><th>Owner</th><th>Stage / ladder</th><th>Remind</th><th>Do</th></tr></thead><tbody>
-    ${items.length ? items.map(commandRow).join("") : `<tr><td colspan="6" class="empty">Nothing needs action${kind || owner || bn ? " for this filter" : " today"}.</td></tr>`}
+    ${items.length ? items.map(commandRow).join("") : `<tr><td colspan="6" class="empty">Nothing needs action${kind || owner || bn || pay ? " for this filter" : " today"}.</td></tr>`}
   </tbody></table></div>`;
 }
 
@@ -571,7 +587,7 @@ function pageOwners() {
   return `${needsSetupNotice()}<div class="head"><div><h1>Team plates</h1><p class="sub">Open actions, overdue items and stalled clients for each owner. Click a person to see their plate, mark items done, or copy a reminder.</p></div></div>
   <div class="owner-grid">${names.map((n) => {
     const p = ownerPlate(DB, TODAY, S, n);
-    return `<div class="owner-card ${pick === n ? "on" : ""}" onclick="UI.filters.ownerPick='${h(n)}';rerender()"><h3>${h(n)}</h3>
+    return `<div class="owner-card ${pick === n ? "on" : ""}" onclick="UI.filters.ownerPick=decodeURIComponent('${encodeURIComponent(n)}');rerender()"><h3>${h(n)}</h3>
       <div class="small muted">${p.openActs.length} open actions · <span class="${p.overdueActs.length ? "down" : ""}">${p.overdueActs.length} overdue</span> · <span class="${p.stalled.length ? "down" : ""}">${p.stalled.length} stalled</span></div></div>`;
   }).join("") || '<p class="muted">No owners yet. Add the team in Settings.</p>'}</div>
   <div class="section"><h2>${pick ? h(pick) + "'s plate" : "Everyone"}</h2>${pick ? `<button class="sm" onclick="UI.filters.ownerPick='';rerender()">Show everyone</button>` : ""}</div>
@@ -582,7 +598,7 @@ function pageOwners() {
   </tbody></table></div>
   <div class="section"><h2>Open action items</h2></div>
   <div class="tbl-wrap"><table class="t"><thead><tr><th></th><th>Action</th><th>Client</th><th>Owner</th><th>Due</th><th></th></tr></thead><tbody>
-    ${plate.openActs.length ? plate.openActs.map((a) => `<tr><td><input type="checkbox" onchange="toggleAction('${h(a.id)}',this.checked)"></td><td>${h(a.text)}</td><td><a href="#/client/${h(a.clientId)}">${h(clientName(a.clientId))}</a></td><td>${h(a.owner)}</td><td class="${a.dueDate && normDate(a.dueDate) < TODAY ? "down" : ""}">${fmtDate(a.dueDate) || "–"}</td><td>${reminderButtons({ copyKind: "action_overdue", phone: teamPhone(S, a.owner), ctx: { client: clientName(a.clientId), owner: a.owner, text: a.text, dueDate: normDate(a.dueDate) } })}</td></tr>`).join("") : `<tr><td colspan="6" class="empty">No open action items.</td></tr>`}
+    ${plate.openActs.length ? plate.openActs.map((a) => { const overdue = a.dueDate && normDate(a.dueDate) < TODAY; const c = clientById(a.clientId); const phone = /^client$/i.test(a.owner) ? ((c && c.phone) || "") : teamPhone(S, a.owner); return `<tr><td><input type="checkbox" onchange="toggleAction('${h(a.id)}',this.checked)"></td><td>${h(a.text)}</td><td><a href="#/client/${h(a.clientId)}">${h(clientName(a.clientId))}</a></td><td>${h(a.owner)}</td><td class="${overdue ? "down" : ""}">${fmtDate(a.dueDate) || "–"}</td><td>${reminderButtons({ copyKind: overdue ? "action_overdue" : "action_open", phone, ctx: { client: clientName(a.clientId), owner: a.owner, text: a.text, dueDate: normDate(a.dueDate) } })}</td></tr>`; }).join("") : `<tr><td colspan="6" class="empty">No open action items.</td></tr>`}
   </tbody></table></div>`;
 }
 
@@ -1685,14 +1701,13 @@ function pagePayments() {
 }
 
 // ====================== Reminders ======================
-const REM_LABEL = { stuck_client: "Stuck: waiting on client", stuck_team: "Stuck: our step", renewal_due: "Renewal due", term_ended: "Term ended", budget_low: "Meta budget low", payment_overdue: "Payment overdue", payment_reminder: "Payment reminder", payment_pawan: "Pawan call", payment_pause: "Delivery / Ads / 1:1 Pause", payment_vip: "VIP Group Pause", daily_log: "Daily update to account managers" };
+const REM_LABEL = { stuck_client: "Stuck: waiting on client", stuck_team: "Stuck: our step", renewal_due: "Renewal due", term_ended: "Term ended", budget_low: "Meta budget low", payment_overdue: "Payment overdue", payment_reminder: "Payment reminder", payment_plus2: "Payment reminder Day +2", payment_pawan: "Pawan call", payment_pause: "Delivery / Ads / 1:1 Pause", payment_vip: "VIP Group Pause", daily_log: "Daily update to account managers" };
 function reminderList(list, showClient) {
   return `<div class="tbl-wrap"><table class="t"><thead><tr><th>Type</th>${showClient ? "<th>Client</th>" : ""}<th>Why</th><th>To</th><th>Email</th><th>Remind</th></tr></thead><tbody>${list.length ? list.map((r) => {
-    const c = clientById(r.clientId);
     const copy = r.body || r.subject;
-    const phone = (c && c.phone) || "";
+    const phone = reminderPhone(r);
     const wa = waLink(phone, copy);
-    return `<tr><td><span class="badge ${r.type.startsWith("stuck") || r.type === "budget_low" || String(r.type).startsWith("payment") ? "red" : "amber"}">${REM_LABEL[r.type] || r.type}</span></td>${showClient ? `<td><a href="#/client/${h(r.clientId)}">${h(clientName(r.clientId))}</a></td>` : ""}<td class="small">${h(r.reason)}</td><td class="small">${r.to ? h(r.to) : '<span class="down">no email set</span>'}${r.cc ? `<div class="muted">cc ${h(r.cc)}</div>` : ""}</td><td class="small"><details><summary>${h(r.subject)}</summary><div class="pre">${h(r.body)}</div></details></td><td><div class="actbtns"><button class="sm" onclick='copyReminder(${JSON.stringify(copy)})'>Copy reminder</button>${wa ? `<a class="btn sm" href="${h(wa)}" target="_blank" rel="noopener">WhatsApp</a>` : ""}</div></td></tr>`;
+    return `<tr><td><span class="badge ${r.type.startsWith("stuck") || r.type === "budget_low" || String(r.type).startsWith("payment") ? "red" : "amber"}">${REM_LABEL[r.type] || r.type}</span></td>${showClient ? `<td><a href="#/client/${h(r.clientId)}">${h(clientName(r.clientId))}</a></td>` : ""}<td class="small">${h(r.reason)}</td><td class="small">${r.to ? h(r.to) : '<span class="down">no email set</span>'}${r.cc ? `<div class="muted">cc ${h(r.cc)}</div>` : ""}</td><td class="small"><details><summary>${h(r.subject)}</summary><div class="pre">${h(r.body)}</div></details></td><td><div class="actbtns">${copyBtn(copy)}${wa ? `<a class="btn sm" href="${h(wa)}" target="_blank" rel="noopener">WhatsApp</a>` : ""}</div></td></tr>`;
   }).join("") : `<tr><td colspan="${showClient ? 6 : 5}" class="empty">Nothing due today.</td></tr>`}</tbody></table></div>`;
 }
 function reminderLog(log, showClient) {
@@ -1957,7 +1972,10 @@ function pageFoundation() {
 // ====================== sample data ======================
 async function loadDemo() {
   if (DB.clients.length && !confirm("Add sample clients next to your existing data? (They are named 'Sample: …' so you can delete them later.)")) return;
-  S.team = ensureTeam(S.team).map((t, i) => Object.assign({}, t, { phone: t.phone || ("98" + String(10000000 + i * 111111).slice(-8)) }));
+  const have = {};
+  S.team = ensureTeam(S.team);
+  S.team.forEach((t) => { if (t.name) have[t.name.toLowerCase()] = 1; });
+  (DEFAULT_SETTINGS.team || []).forEach((d) => { if (d.name && !have[d.name.toLowerCase()]) S.team.push({ name: d.name, email: "", phone: "" }); });
   await saveSettings();
   let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   const people = [["Anjali Mehta", "Mindful Money Coaching", 0, 380], ["Rohit Sharma", "FitAfter40", 1, 200], ["Kavya Iyer", "Career Leap Academy", 2, 75], ["Vikram Rao", "Trade Smart Academy", 0, 25], ["Neha Kapoor", "Glow Within Wellness", 1, 6], ["Arjun Nair", "Founder Sales Lab", 2, 100]];
