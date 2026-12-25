@@ -18,7 +18,7 @@ function needsLogin() { return !!(CONN.url && !CONN.key); }
 // Someone who opened the plain address (not the team link) on a fresh browser: show how to get in instead of an empty demo.
 function needsTeamLink() { return !CONN.url && !hasLocalDb() && !(DB.clients && DB.clients.length) && !localStorage.getItem("dt_local_ok"); }
 let META_TOKEN = false, ZOOM = false, CASHFREE = false;
-const UI = { gran: "month", period: null, metaMetric: "spend", perfMetric: "revenue", payMetric: "cash", clientTab: "overview", filters: {} };
+const UI = { gran: "month", period: null, metaMetric: "spend", perfMetric: "revenue", payMetric: "cash", clientTab: "overview", filters: {}, htsGran: "month", htsView: "exec", htsPeriod: null };
 
 function emptyDb() { const d = {}; TABLE_NAMES.forEach((t) => (d[t] = [])); return d; }
 function h(v) { return String(v === undefined || v === null ? "" : v).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
@@ -126,6 +126,7 @@ function normalise() {
   TABLE_NAMES.forEach((t) => { DB[t] = (DB[t] || []).map((r) => { const o = {}; for (const k in r) o[k] = typeof r[k] === "string" || typeof r[k] === "number" || typeof r[k] === "boolean" ? r[k] : r[k] === null ? "" : String(r[k]); o.id = String(o.id); return o; }); });
   DB.meta = dedupeMeta(DB.meta);
   S = settingsFrom(DB);
+  S.users = usersFrom(DB, S);
 }
 async function api(body) { await synced(); return apiNow(body); }
 async function apiNow(body) {
@@ -165,7 +166,10 @@ async function remove(table, id) {
   DB[table] = DB[table].filter((r) => r.id !== id); persistLocal();
   if (isSheet()) queueSheet({ action: "delete", table, id });
 }
-async function saveSettings() { await save("settings", { id: "main", json: JSON.stringify(S) }); }
+async function saveSettings() {
+  await save("settings", { id: "main", json: JSON.stringify(S) });
+  if (S.users && S.users.length) await saveRecs("users", S.users.map((u) => Object.assign({}, u, { id: u.id, active: u.active === false || u.active === "false" ? "false" : "true" })));
+}
 
 // ====================== router ======================
 const ROUTES = {
@@ -187,6 +191,7 @@ function render() {
   conn.className = isSheet() ? "" : "local";
   conn.onclick = () => (location.hash = "#/settings");
   syncBadge();
+  renderActing();
   const y = scrollY;
   if (!needsLogin() && needsTeamLink() && r.name !== "settings") { navVisible(false); $app.innerHTML = pageNoLink(); return; }
   if (needsLogin()) { navVisible(false); $app.innerHTML = pageLogin(); setTimeout(() => { const i = document.getElementById("team_pw"); if (i) i.focus(); }); return; }
@@ -249,6 +254,23 @@ function openForm(title, fields, values, onSave, opts) {
 }
 const clientOptions = () => DB.clients.slice().sort((a, b) => a.name.localeCompare(b.name)).map((c) => [c.id, c.name]);
 const teamOptions = () => [["", "(not set)"]].concat((S.team || []).map((t) => [t.name, t.name]));
+const userOptions = () => (S.users || []).filter((u) => u.active !== false && u.active !== "false" && u.active !== 0 && u.active !== "0").map((u) => [u.id, u.id + " · " + u.name]);
+function actingId() { try { return localStorage.getItem("dt_acting") || "USR-001"; } catch (e) { return "USR-001"; } }
+function actingUser() { return findUser(S.users, actingId()) || (S.users || [])[0] || { id: "USR-001", name: "Suraj More" }; }
+function setActing(id) { try { localStorage.setItem("dt_acting", id); } catch (e) {} renderActing(); toast("Acting as " + userLabel(S.users, id)); }
+function renderActing() {
+  const el = document.getElementById("acting"); if (!el) return;
+  const users = (S.users || []).filter((u) => u.active !== false && u.active !== "false");
+  const cur = actingId();
+  el.innerHTML = `<label>Acting as</label><select onchange="setActing(this.value)">${users.map((u) => `<option value="${h(u.id)}" ${u.id === cur ? "selected" : ""}>${h(u.id + " " + u.name)}</option>`).join("")}</select>`;
+}
+function stampNow() { return new Date().toISOString(); }
+function fmtStamp(s) {
+  if (!s) return "";
+  const d = new Date(s); if (isNaN(d)) return h(s);
+  return d.toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+}
+function hydratedActions() { return (DB.actions || []).map((a) => hydrateAction(a, TODAY, S.users)); }
 const planOptions = () => (S.plans || []).map((p) => [p.name, p.name]);
 
 // ====================== metrics + periods ======================
@@ -401,13 +423,40 @@ function ladderBadge(p) {
   return `<span class="badge ${lad.badge}">${h(lad.label)}</span>`;
 }
 function copyBtn(text) {
-  return `<button class="sm" data-copy="${h(text)}" onclick="copyReminder(this.getAttribute('data-copy'))">Copy reminder</button>`;
+  return `<button class="sm" data-copy="${h(text)}" onclick="copyReminder(this.getAttribute('data-copy'))">Copy text</button>`;
 }
 function reminderButtons(item) {
   const text = reminderCopy(item.copyKind, item.ctx || {}, S);
   const phone = item.phone || "";
   const wa = waLink(phone, text);
-  return `<div class="actbtns">${copyBtn(text)}${wa ? `<a class="btn sm" href="${h(wa)}" target="_blank" rel="noopener">WhatsApp</a>` : ""}</div>`;
+  const payload = encodeURIComponent(JSON.stringify({
+    clientId: item.clientId || "", text: (item.ctx && (item.ctx.text || item.title)) || item.title || text.slice(0, 140),
+    dueDate: (item.ctx && item.ctx.dueDate) || TODAY, owner: item.owner || "", actionId: item.actionId || "",
+    copyKind: item.copyKind || "", note: item.detail || "",
+  }));
+  return `<div class="actbtns"><button class="sm primary" onclick="openAssignReminder(decodeURIComponent('${payload}'))">Assign Reminder</button>${wa ? `<a class="btn sm iconbtn" href="${h(wa)}" target="_blank" rel="noopener" title="Open WhatsApp" aria-label="Open WhatsApp"><svg viewBox="0 0 24 24"><path d="M5 19.5 6.2 16A7.5 7.5 0 1 1 8 18.3Z"/><path d="M9.2 9.8c.4 2.2 2.6 4.4 4.8 4.8l1.2-1.2 2 .8-.4 1.8c-3.6.6-8-3.6-8.6-8l1.8-.4.8 2Z"/></svg></a>` : ""}<button class="sm" data-copy="${h(text)}" onclick="copyReminder(this.getAttribute('data-copy'))" title="Copy reminder text">Copy</button></div>`;
+}
+function openAssignReminder(raw) {
+  let item = {};
+  try { item = typeof raw === "string" ? JSON.parse(raw) : (raw || {}); } catch (e) { item = {}; }
+  const defUser = findUser(S.users, item.owner) || actingUser();
+  openForm("Assign Reminder", [
+    { k: "assignedToId", label: "Assign to", type: "select", options: userOptions(), req: 1 },
+    { k: "dueDate", label: "Due date", type: "date", req: 1 },
+    { k: "clientId", label: "Client", type: "select", options: [["", "(no client)"]].concat(clientOptions()) },
+    { k: "text", label: "Task", type: "textarea", rows: 3, req: 1 },
+    { k: "note", label: "Note (optional)", type: "textarea", rows: 2 },
+  ], { assignedToId: defUser.id, dueDate: isDate(item.dueDate) ? normDate(item.dueDate) : TODAY, clientId: item.clientId || "", text: item.text || "", note: item.note || "" }, async (v) => {
+    const who = findUser(S.users, v.assignedToId);
+    const existing = item.actionId ? DB.actions.find((a) => a.id === item.actionId) : null;
+    const rec = assignAction(existing || { id: uid("a") }, {
+      id: existing ? existing.id : uid("a"), text: v.text, clientId: v.clientId, dueDate: v.dueDate, note: v.note,
+      assignedToId: v.assignedToId, assignedById: actingUser().id, assignedAt: stampNow(), ownerName: who ? (who.shortName || who.name) : "",
+      today: TODAY, kind: "reminder",
+    });
+    await save("actions", rec);
+    toast("Assigned to " + userLabel(S.users, v.assignedToId));
+  }, { saveLabel: "Assign Reminder", intro: "Creates a tracked task on that person's Team plate, with your User ID as the assigner." });
 }
 function reminderPhone(r) {
   const internal = /^(stuck_team|payment_overdue|payment_pawan|payment_pause|payment_vip|daily_log)$/.test(r.type);
@@ -556,7 +605,7 @@ function pageToday() {
   const pays = all.filter((it) => it.kind === "payment");
   const crossed = (n) => pays.filter((it) => it.ladder && it.ladder.days >= n).length;
   const owners = ownerNames(DB, S);
-  return `${needsSetupNotice()}<div class="head"><div><h1>Needs action today</h1><p class="sub">Overdue steps, clients stalled past Day ${S.launchDays || 14} before launch, overdue action items, and payments on the reminder ladder. Copy a reminder or open WhatsApp in one click.</p></div></div>
+  return `${needsSetupNotice()}<div class="head"><div><h1>Needs action today</h1><p class="sub">Overdue steps, clients stalled past Day ${S.launchDays || 14} before launch, overdue action items, and payments on the reminder ladder. Assign a tracked reminder to a User ID, or open WhatsApp if you still need the chat.</p></div></div>
   <div class="tiles">
     ${tile("Needs action", all.length, "", all.length ? "alert" : "", "UI.filters.todayKind='';UI.filters.todayPay='';rerender()")}
     ${tile("Stalled past Day " + (S.launchDays || 14), stalled.length, "still pre-launch", stalled.length ? "alert" : "", "UI.filters.todayKind='stalled';UI.filters.todayPay='';rerender()")}
@@ -581,26 +630,58 @@ function pageToday() {
 }
 
 // ====================== Team / owner plates ======================
-function pageOwners() {
-  const names = ownerNames(DB, S);
-  const pick = UI.filters.ownerPick || "";
-  const plate = ownerPlate(DB, TODAY, S, pick);
-  return `${needsSetupNotice()}<div class="head"><div><h1>Team plates</h1><p class="sub">Open actions, overdue items and stalled clients for each owner. Click a person to see their plate, mark items done, or copy a reminder.</p></div></div>
-  <div class="owner-grid">${names.map((n) => {
-    const p = ownerPlate(DB, TODAY, S, n);
-    return `<div class="owner-card ${pick === n ? "on" : ""}" onclick="UI.filters.ownerPick=decodeURIComponent('${encodeURIComponent(n)}');rerender()"><h3>${h(n)}</h3>
-      <div class="small muted">${p.openActs.length} open actions · <span class="${p.overdueActs.length ? "down" : ""}">${p.overdueActs.length} overdue</span> · <span class="${p.stalled.length ? "down" : ""}">${p.stalled.length} stalled</span></div></div>`;
-  }).join("") || '<p class="muted">No owners yet. Add the team in Settings.</p>'}</div>
-  <div class="section"><h2>${pick ? h(pick) + "'s plate" : "Everyone"}</h2>${pick ? `<button class="sm" onclick="UI.filters.ownerPick='';rerender()">Show everyone</button>` : ""}</div>
-  <div class="tiles">${tile("Open actions", plate.openActs.length)}${tile("Overdue actions", plate.overdueActs.length, "", plate.overdueActs.length ? "alert" : "")}${tile("Stalled clients", plate.stalled.length, "", plate.stalled.length ? "alert" : "")}${tile("Needs action", plate.items.length, "", plate.items.length ? "warnt" : "")}</div>
-  <div class="section"><h2>Needs action</h2></div>
-  <div class="tbl-wrap"><table class="t"><thead><tr><th></th><th>What needs doing</th><th>Owner</th><th>Stage / ladder</th><th>Remind</th><th>Do</th></tr></thead><tbody>
-    ${plate.items.length ? plate.items.map(commandRow).join("") : `<tr><td colspan="6" class="empty">Nothing open${pick ? " for " + h(pick) : ""}.</td></tr>`}
-  </tbody></table></div>
-  <div class="section"><h2>Open action items</h2></div>
-  <div class="tbl-wrap"><table class="t"><thead><tr><th></th><th>Action</th><th>Client</th><th>Owner</th><th>Due</th><th></th></tr></thead><tbody>
-    ${plate.openActs.length ? plate.openActs.map((a) => { const overdue = a.dueDate && normDate(a.dueDate) < TODAY; const c = clientById(a.clientId); const phone = /^client$/i.test(a.owner) ? ((c && c.phone) || "") : teamPhone(S, a.owner); return `<tr><td><input type="checkbox" onchange="toggleAction('${h(a.id)}',this.checked)"></td><td>${h(a.text)}</td><td><a href="#/client/${h(a.clientId)}">${h(clientName(a.clientId))}</a></td><td>${h(a.owner)}</td><td class="${overdue ? "down" : ""}">${fmtDate(a.dueDate) || "–"}</td><td>${reminderButtons({ copyKind: overdue ? "action_overdue" : "action_open", phone, ctx: { client: clientName(a.clientId), owner: a.owner, text: a.text, dueDate: normDate(a.dueDate) } })}</td></tr>`; }).join("") : `<tr><td colspan="6" class="empty">No open action items.</td></tr>`}
+function metricTilesTeam(m) {
+  const pct = (v) => v === null || v === undefined ? "–" : Math.round(v * 100) + "%";
+  const tat = m.avgTurnaroundHours === null ? "–" : (m.avgTurnaroundHours >= 48 ? m.avgTurnaroundDays.toFixed(1) + " days" : Math.round(m.avgTurnaroundHours) + " h");
+  return `<div class="tiles">
+    ${tile("Total assigned", m.assigned)}${tile("Open", m.open, "", m.open ? "warnt" : "")}${tile("Completed", m.completed)}
+    ${tile("Completion rate", pct(m.completionRate))}${tile("On-time completion", pct(m.onTimeRate))}
+    ${tile("Overdue", m.overdue, "", m.overdue ? "alert" : "")}${tile("Avg turnaround", tat)}
+  </div>
+  <div class="chips" style="margin-top:12px">
+    <span class="badge gold">Stage 1 · Due today ${m.stages.due_today || 0}</span>
+    <span class="badge amber">Stage 2 · Overdue 1–2d ${m.stages.overdue_1_2 || 0}</span>
+    <span class="badge amber">Stage 3 · Overdue 3–4d ${m.stages.overdue_3_4 || 0}</span>
+    <span class="badge red">Stage 4 · Critical 5d+ ${m.stages.critical || 0}</span>
+  </div>`;
+}
+function actionRows(list, showDone) {
+  return `<div class="tbl-wrap"><table class="t"><thead><tr><th></th><th>Task</th><th>Assigned to</th><th>Due</th><th>Stage</th><th>Audit</th><th></th></tr></thead><tbody>
+    ${list.length ? list.map((a) => {
+      const st = a._stage || pendingStage(a.dueDate, TODAY, a.done);
+      const who = userLabel(S.users, a.assignedToId || a.owner);
+      return `<tr><td>${showDone ? "" : `<input type="checkbox" onchange="toggleAction('${h(a.id)}',this.checked)">`}</td>
+        <td><b>${h(a.text)}</b>${a.clientId ? `<div class="small"><a href="#/client/${h(a.clientId)}">${h(clientName(a.clientId))}</a></div>` : ""}${a.note ? `<div class="muted small">${h(a.note)}</div>` : ""}</td>
+        <td><span class="uid">${h((findUser(S.users, a.assignedToId) || {}).id || "")}</span> ${h((findUser(S.users, a.assignedToId || a.owner) || {}).name || a.owner || "–")}</td>
+        <td class="${st.stage >= 2 ? "down" : ""}">${fmtDate(a.dueDate) || "–"}</td>
+        <td><span class="badge ${st.badge}">${h(st.label)}</span></td>
+        <td class="audit">${h(actionAudit(a, S.users).replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/g, (x) => fmtStamp(x)))}</td>
+        <td>${truthy(a.done) ? "" : reminderButtons({ clientId: a.clientId, owner: a.owner, actionId: a.id, title: a.text, copyKind: st.stage ? "action_overdue" : "action_open", phone: teamPhone(S, a.owner), ctx: { client: clientName(a.clientId), owner: a.owner, text: a.text, dueDate: normDate(a.dueDate) } })}</td></tr>`;
+    }).join("") : `<tr><td colspan="7" class="empty">No tasks${showDone ? " completed yet" : " on this plate"}.</td></tr>`}
   </tbody></table></div>`;
+}
+function pageOwners() {
+  const users = (S.users || []).filter((u) => u.active !== false && u.active !== "false");
+  const pick = UI.filters.ownerPick || "";
+  const acts = hydratedActions();
+  const scoped = pick ? acts.filter((a) => a.assignedToId === pick) : acts;
+  const metrics = teamMetrics(scoped, TODAY, pick || "");
+  const open = scoped.filter((a) => !truthy(a.done)).sort((a, b) => (b._stage.stage - a._stage.stage) || String(a.dueDate || "9").localeCompare(String(b.dueDate || "9")));
+  const done = scoped.filter((a) => truthy(a.done)).sort((a, b) => String(b.completedAt || "").localeCompare(String(a.completedAt || "")));
+  const pickUser = findUser(S.users, pick);
+  return `${needsSetupNotice()}<div class="head"><div><h1>Team accountability</h1><p class="sub">Assign tasks to a User ID, track completion, and flag pending work by stage. Metrics are team-wide or per person. Acting as <b>${h(userLabel(S.users, actingId()))}</b>.</p></div><button class="primary" onclick="openAssignReminder('{}')">+ Assign Reminder</button></div>
+  <div class="owner-grid">${users.map((u) => {
+    const m = teamMetrics(acts, TODAY, u.id);
+    return `<div class="owner-card ${pick === u.id ? "on" : ""}" onclick="UI.filters.ownerPick='${h(u.id)}';rerender()"><div class="uid">${h(u.id)}</div><h3>${h(u.name)}</h3>
+      <div class="small muted">${h(u.role || u.function || "")}</div>
+      <div class="small muted" style="margin-top:6px">${m.open} open · <span class="${m.overdue ? "down" : ""}">${m.overdue} overdue</span> · ${m.completed} done</div></div>`;
+  }).join("")}</div>
+  <div class="section"><h2>${pickUser ? h(pickUser.id + " " + pickUser.name) : "Team-wide"} metrics</h2>${pick ? `<button class="sm" onclick="UI.filters.ownerPick='';rerender()">Show everyone</button>` : ""}</div>
+  ${metricTilesTeam(metrics)}
+  <div class="section"><h2>Open actionables</h2></div>
+  ${actionRows(open, false)}
+  <div class="section"><h2>Completed · audit trail</h2></div>
+  ${actionRows(done.slice(0, 40), true)}`;
 }
 
 // ====================== Clients list ======================
@@ -802,10 +883,37 @@ function completeMilestone(id) {
   }, { saveLabel: "Mark done" });
 }
 
+function topicPills(text) {
+  const bits = String(text || "").split(/[.;\n]/).map((s) => s.trim()).filter((s) => s.length > 2 && s.length < 42).slice(0, 3);
+  return bits.length ? `<div class="topic-pills">${bits.map((b) => `<span>${h(b)}</span>`).join("")}</div>` : "";
+}
+function discussedCell(x) {
+  const text = [x.discussed, x.notes].filter(Boolean).join(" · ");
+  if (!text) return '<span class="muted">No notes yet</span>';
+  return `<div class="notes-preview">${h(x.discussed || x.notes)}</div>${topicPills(x.discussed)}<button class="sm" style="margin-top:6px" onclick="openCallDrawer('${h(x.id)}')">Read full notes</button>`;
+}
+function openCallDrawer(id) {
+  const x = DB.calls.find((c) => c.id === id); if (!x) return;
+  const acts = DB.actions.filter((a) => a.callId === x.id);
+  const bg = document.getElementById("drawer");
+  bg.hidden = false;
+  bg.innerHTML = `<div class="drawer"><button class="sm close" onclick="closeDrawer()">Close</button>
+    <p class="muted small">${fmtDate(x.date)} · ${h(clientName(x.clientId))}</p>
+    <h2>What was discussed</h2>
+    ${callBadge(x.status)}
+    <p class="small muted" style="margin-top:10px">Attendees: ${h(x.attendees || "–")}</p>
+    <div class="pre" style="margin-top:12px">${h(x.discussed || "No discussion notes.")}</div>
+    ${x.notes ? `<h3>Other notes</h3><div class="pre">${h(x.notes)}</div>` : ""}
+    <h3>Action items</h3>
+    ${acts.length ? acts.map((a) => `<div class="chk"><input type="checkbox" ${truthy(a.done) ? "checked" : ""} onchange="toggleAction('${h(a.id)}',this.checked)"><span>${h(a.text)} <span class="muted">· ${h(userLabel(S.users, a.assignedToId || a.owner))}</span></span></div>`).join("") : '<p class="muted">No action items on this call.</p>'}
+    <div class="row" style="margin-top:18px"><button class="primary" onclick="closeDrawer();editCall('${h(x.clientId)}','${h(x.id)}')">Edit call</button></div></div>`;
+  bg.onclick = (e) => { if (e.target === bg) closeDrawer(); };
+}
+function closeDrawer() { const bg = document.getElementById("drawer"); if (bg) { bg.hidden = true; bg.innerHTML = ""; } }
 function callRows(calls, showClient) {
   return `<div class="tbl-wrap"><table class="t"><thead><tr><th>Date</th>${showClient ? "<th>Client</th>" : ""}<th>Status</th><th>Attendees</th><th>What was discussed</th><th>Action items</th><th></th></tr></thead><tbody>${calls.length ? calls.map((x) => {
     const acts = DB.actions.filter((a) => a.callId === x.id);
-    return `<tr><td style="white-space:nowrap">${fmtDate(x.date)}</td>${showClient ? `<td><a href="#/client/${h(x.clientId)}" onclick="UI.clientTab='calls'"><b>${h(clientName(x.clientId))}</b></a></td>` : ""}<td>${callBadge(x.status)}</td><td class="small">${h(x.attendees)}</td><td class="small" style="max-width:380px;white-space:pre-wrap">${h(x.discussed)}${x.notes ? `<div class="muted">${h(x.notes)}</div>` : ""}</td>
+    return `<tr><td style="white-space:nowrap">${fmtDate(x.date)}</td>${showClient ? `<td><a href="#/client/${h(x.clientId)}" onclick="UI.clientTab='calls'"><b>${h(clientName(x.clientId))}</b></a></td>` : ""}<td>${callBadge(x.status)}</td><td class="small">${h(x.attendees)}</td><td>${discussedCell(x)}</td>
     <td class="small">${acts.map((a) => `<div class="chk"><input type="checkbox" ${truthy(a.done) ? "checked" : ""} onchange="toggleAction('${h(a.id)}',this.checked)"><span class="${truthy(a.done) ? "done-text" : ""}">${h(a.text)}${a.owner ? ` <span class="muted">· ${h(a.owner)}</span>` : ""}${a.dueDate ? ` <span class="${!truthy(a.done) && normDate(a.dueDate) < TODAY ? "down" : "muted"}">· ${fmtDate(a.dueDate)}</span>` : ""}</span></div>`).join("")}</td>
     <td><button class="sm" onclick="editCall('${h(x.clientId)}','${h(x.id)}')">Edit</button></td></tr>`;
   }).join("") : `<tr><td colspan="${showClient ? 7 : 6}" class="empty">No review calls logged yet.</td></tr>`}</tbody></table></div>`;
@@ -817,7 +925,11 @@ function clientCalls(c) {
   return `<div class="tiles">${tile("Calls held", cnt("held"))}${tile("Missed: our side", cnt("missed_us"), "", cnt("missed_us") ? "alert" : "")}${tile("Client no-show", cnt("noshow_client"), "", cnt("noshow_client") ? "warnt" : "")}${tile("Open action items", open.length)}</div>
   <div class="section"><h2>Weekly review calls</h2><button class="primary sm" onclick="editCall('${h(c.id)}')">+ Log review call</button></div>${callRows(calls, false)}`;
 }
-async function toggleAction(id, done) { const a = DB.actions.find((x) => x.id === id); await save("actions", Object.assign({}, a, { done: done })); rerender(); }
+async function toggleAction(id, done) {
+  const a = DB.actions.find((x) => x.id === id); if (!a) return;
+  const rec = done ? completeAction(hydrateAction(a, TODAY, S.users), actingUser().id, stampNow(), TODAY) : reopenAction(a, TODAY);
+  await save("actions", rec); rerender();
+}
 function editCall(cid, id) {
   const x = id ? DB.calls.find((r) => r.id === id) : null;
   const date = x ? normDate(x.date) : TODAY;
@@ -849,7 +961,7 @@ function editCall(cid, id) {
     }
     const lines = v.actionsText.split("\n").map((l) => l.trim()).filter(Boolean);
     const keep = [];
-    const recs = lines.map((l, i) => { const [text, owner, due] = l.split("|").map((s) => (s || "").trim()); const old = acts[i]; const rec = Object.assign({}, old || { id: uid("a"), done: false }, { clientId: v.clientId, callId: call.id, text, owner: owner || "", dueDate: isDate(due) ? due : "" }); keep.push(rec.id); return rec; });
+    const recs = lines.map((l, i) => { const [text, owner, due] = l.split("|").map((s) => (s || "").trim()); const old = acts[i]; const u = findUser(S.users, owner); const rec = Object.assign({}, old || { id: uid("a"), done: false }, { clientId: v.clientId, callId: call.id, text, owner: owner || "", dueDate: isDate(due) ? due : "", assignedToId: (old && old.assignedToId) || (u ? u.id : ""), assignedById: (old && old.assignedById) || actingUser().id, assignedAt: (old && old.assignedAt) || stampNow(), kind: "action" }); keep.push(rec.id); return rec; });
     for (const a of acts) if (!keep.includes(a.id)) await remove("actions", a.id);
     if (recs.length) await saveRecs("actions", recs);
     toast("Review call saved");
@@ -1037,10 +1149,10 @@ function pageMilestones() {
   <div class="tiles">${tile("Live clients", live.length)}${tile("Stuck now", stuck.length, "waiting on us: " + stuck.filter((c) => stuckInfo(DB, c, TODAY, S).milestone.owner !== "client").length + " · client: " + stuck.filter((c) => stuckInfo(DB, c, TODAY, S).milestone.owner === "client").length, stuck.length ? "alert" : "")}${tile("Stalled past Day " + (S.launchDays || 14), stalled.length, "still pre-launch", stalled.length ? "alert" : "", "location.hash='#/today'")}${tile("Delay days by us", d.us.days, d.us.count + " late steps", d.us.days ? "warnt" : "")}${tile("Delay days by clients", d.client.days, d.client.count + " late steps")}</div>
   <div class="chips">${[["", "All live"], ...BOTTLENECKS.map((b) => [b.key, b.label])].map(([v, l]) => `<button class="${bnF === v ? "on" : ""}" onclick="UI.filters.msBn='${v}';rerender()">${l}</button>`).join("")}</div>
   <div class="section"><h2>Live clients</h2></div>
-  <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th><th>Current stage</th><th>Bottleneck</th><th>Waiting on</th><th>Due</th><th class="n">Day</th><th class="n">Delay so far (us / client)</th></tr></thead><tbody>${shown.map((c) => {
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th><th>Current stage</th><th>Bottleneck</th><th>Waiting on</th><th>Due</th><th class="n">Day</th><th class="n">Delay so far (us / client)</th><th>Remind</th></tr></thead><tbody>${shown.map((c) => {
     const m = currentMilestone(clientMilestones(DB, c.id)); const dd = delayBreakdown(DB, [c], TODAY); const li = launchInfo(DB, c, TODAY, S);
-    return `<tr class="click" onclick="UI.clientTab='milestones';location.hash='#/client/${h(c.id)}'"><td><b>${h(c.name)}</b><div class="small muted">${h(c.plan)}</div></td><td style="min-width:240px">${stageCell(c)}</td><td>${li.launched ? '<span class="badge green">Launched</span>' : `<span class="badge ${li.stalled ? "red" : "navy"}">${h(li.bottleneck.label)}</span>${li.stalled ? ' <span class="badge red">stalled</span>' : ""}`}</td><td>${m ? (m.owner === "client" ? '<span class="badge amber">Client</span>' : `<span class="badge">${h(m.assignee || "Team")}</span>`) : "–"}</td><td>${m ? fmtDate(m.dueDate) : "–"}</td><td class="n">${li.days === null ? "–" : li.days}</td><td class="n">${dd.us.days}d / ${dd.client.days}d</td></tr>`;
-  }).join("") || '<tr><td colspan="7" class="empty">No live clients.</td></tr>'}</tbody></table></div>
+    return `<tr class="click" onclick="UI.clientTab='milestones';location.hash='#/client/${h(c.id)}'"><td><b>${h(c.name)}</b><div class="small muted">${h(c.plan)}</div></td><td style="min-width:240px">${stageCell(c)}</td><td>${li.launched ? '<span class="badge green">Launched</span>' : `<span class="badge ${li.stalled ? "red" : "navy"}">${h(li.bottleneck.label)}</span>${li.stalled ? ' <span class="badge red">stalled</span>' : ""}`}</td><td>${m ? (m.owner === "client" ? '<span class="badge amber">Client</span>' : `<span class="badge">${h(m.assignee || "Team")}</span>`) : "–"}</td><td>${m ? fmtDate(m.dueDate) : "–"}</td><td class="n">${li.days === null ? "–" : li.days}</td><td class="n">${dd.us.days}d / ${dd.client.days}d</td><td onclick="event.stopPropagation()">${m && !m.doneDate ? reminderButtons({ clientId: c.id, owner: m.assignee || c.manager, title: "Finish " + m.stage + " for " + c.name, copyKind: m.owner === "client" ? "stuck_client" : "stuck_team", phone: m.owner === "client" ? c.phone : teamPhone(S, m.assignee || c.manager), ctx: { client: c.name, owner: m.assignee || c.manager, stage: m.stage, days: delayDays(m, TODAY), dueDate: m.dueDate } }) : ""}</td></tr>`;
+  }).join("") || '<tr><td colspan="8" class="empty">No live clients.</td></tr>'}</tbody></table></div>
   <div class="section"><h2>Tick off steps</h2><span class="muted small">tick a box when a step is done: the date and time are recorded</span></div>
   <div class="tbl-wrap"><table class="t tickgrid"><thead><tr><th>Client</th>${(S.stages || []).map((st) => `<th class="c" style="min-width:76px;font-size:11px;line-height:1.25">${h(st.name)}</th>`).join("")}</tr></thead><tbody>${live.map((c) => { const ms = clientMilestones(DB, c.id); return `<tr><td><a href="#/client/${h(c.id)}" onclick="UI.clientTab='milestones'"><b>${h(c.name)}</b></a></td>${(S.stages || []).map((st) => { const x = ms.find((m) => m.stage === st.name); if (!x) return '<td class="c muted">–</td>'; const late = !x.doneDate && x.dueDate && normDate(x.dueDate) < TODAY; return `<td class="c" title="${h(x.doneDate ? "Done " + (x.doneAt || x.doneDate) : x.dueDate ? "Due " + fmtDate(x.dueDate) : "Ongoing")}"><input type="checkbox" ${x.doneDate ? "checked" : ""} onchange="tickMilestone('${h(x.id)}',this.checked)">${x.doneDate ? `<div class="small muted">${h(fmtDate(x.doneDate).replace(/ \d{4}$/, ""))}</div>` : late ? '<div class="small down">late</div>' : ""}</td>`; }).join("")}</tr>`; }).join("") || `<tr><td colspan="${(S.stages || []).length + 1}" class="empty">No live clients.</td></tr>`}</tbody></table></div>
   <details class="fold"><summary>Which steps run late <span class="muted">finished steps, all clients · click to open</span></summary>
@@ -1414,11 +1526,106 @@ function htsMetaBlock(c) {
   if (!daily.length) return head + note + (noAccess ? "" : `<div class="notice">No numbers yet for this ad account. ${metaToken() ? `<button class="sm" onclick="metaPull()">Pull now</button>` : `<a href="#/meta-connect">Connect Meta</a> to pull them.`}</div>`);
   return head + note + periodControls() + metricTiles(rows, META_METRICS, CC_KEYS).replace('class="tiles"', 'class="tiles cc-tiles"') + `<div style="margin-top:16px">${ccCharts(rows)}</div>`;
 }
+function htsDaily() { return (DB.hts_daily || []).map((r) => Object.assign({}, r, { date: sheetSerialToDate(r.date) || normDate(r.date) })); }
+function htsPeriodKey() {
+  const g = UI.htsGran || "month";
+  const curK = g === "day" ? TODAY : periodKey(TODAY, g);
+  if (UI.htsPeriod && (g === "day" ? isDate(UI.htsPeriod) : periodKey(periodRange(UI.htsPeriod, g)[0], g) === UI.htsPeriod) && UI.htsPeriod <= curK) return UI.htsPeriod;
+  return g === "day" ? (htsDaily().map((r) => r.date).sort().pop() || TODAY) : curK;
+}
+function htsPeriodControls() {
+  const g = UI.htsGran || "month", sel = htsPeriodKey();
+  const keys = g === "day" ? [...new Set(htsDaily().map((r) => r.date))].sort().reverse() : lastKeys(g, g === "month" ? 12 : 16).reverse();
+  return `<div class="filters">
+    <div class="seg">${[["day", "Daily"], ["week", "Weekly"], ["month", "Monthly"]].map(([v, l]) => `<button class="${g === v ? "on" : ""}" onclick="UI.htsGran='${v}';UI.htsPeriod=null;rerender()">${l}</button>`).join("")}</div>
+    <select onchange="UI.htsPeriod=this.value;rerender()">${keys.map((k) => `<option value="${k}" ${k === sel ? "selected" : ""}>${g === "day" ? fmtDate(k) : h(periodLabel(k, g))}</option>`).join("")}</select>
+  </div>`;
+}
+function ownerLine(ids) { return ids.map((id) => userLabel(S.users, id)).join(" · "); }
+function funnelBlock(f) {
+  const steps = [
+    ["Ad spend", f.adSpend, "money"], ["Impressions", f.impressions, "int"], ["Clicks", f.clicks, "int"], ["Leads", f.leads, "int"],
+    ["Opt-ins", (DB.hts_optins || []).length, "int"], ["Auto T calls", f.autoCalls, "int"], ["Total calls booked", f.callsBooked, "int"],
+    ["TS taken", f.tsTaken, "int"], ["SS booked", f.ssBooked, "int"], ["SS taken", f.ssTaken, "int"], ["Offered", f.offered, "int"],
+    ["Closes", f.closes, "int"], ["Revenue booked", f.revenue, "money"], ["New cash", f.newCash, "money"], ["Recurring cash", f.recurring, "money"],
+  ];
+  const countMax = Math.max(1, ...steps.filter((s) => s[2] !== "money").map((s) => num(s[1])));
+  const barW = (v, fmt) => {
+    if (fmt === "money") return Math.min(100, (num(v) / Math.max(f.revenue, f.adSpend, 1)) * 100);
+    return Math.min(100, (Math.log10(num(v) + 1) / Math.log10(countMax + 1)) * 100);
+  };
+  return `<div class="card"><h3>Funnel · ${h(UI.htsGran === "day" ? fmtDate(htsPeriodKey()) : periodLabel(htsPeriodKey(), UI.htsGran))}</h3>
+    <div class="funnel">${steps.map(([lab, v, fmt]) => `<div class="step"><span>${lab}</span><div class="bar"><i style="width:${barW(v, fmt)}%"></i></div><b>${fmt === "money" ? fmtMoney(v, true) : fmtVal(v, "int")}</b></div>`).join("")}</div>
+    <div class="tiles" style="margin-top:14px">${tile("ROAS", f.roas === null ? "–" : f.roas.toFixed(2) + "x")}${tile("Cash ROAS", f.cashRoas === null ? "–" : f.cashRoas.toFixed(2) + "x")}${tile("CPL", f.cpl === null ? "–" : fmtMoney(f.cpl))}${tile("CPA", f.cpa === null ? "–" : fmtMoney(f.cpa))}</div></div>`;
+}
 function pageHTS() {
-  if (!UI.ccInit) { UI.ccInit = true; if (UI.gran !== "week") { UI.gran = "week"; UI.period = null; } }
+  const view = UI.htsView || "exec";
+  const g = UI.htsGran || "month", sel = htsPeriodKey();
+  const rows = dailyInPeriod(htsDaily(), sel, g);
+  const f = funnelFromDaily(rows);
+  const sales = (DB.hts_sales || []).filter((r) => inPeriod(sheetSerialToDate(r.date) || r.date, sel, g) || g === "month" && String(r.date).slice(0, 7) === sel);
+  const leads = DB.hts_leads || [];
+  const ls = leadStats(leads);
+  const cf = cashfreeStats(DB.hts_cashfree || []);
+  const sla = teamMetrics(hydratedActions(), TODAY, "");
+  const live = liveClients();
+  const stalled = live.filter((c) => launchInfo(DB, c, TODAY, S).stalled);
+  const held = DB.calls.filter((c) => c.status === "held").length;
+  const views = [["exec", "Executive"], ["marketing", "Marketing & Ads"], ["setting", "Setting & Triage"], ["sales", "Sales & Closing"], ["finance", "Finance & Collections"], ["delivery", "Delivery & Coaching"], ["ops", "Ops & Tech"]];
   const c = htsClient();
-  return `<div class="head"><div><h1>HT Syndicate</h1><p class="sub">Our own business: cash collected from clients and our own Meta ads.</p></div>${c ? `<div class="row"><button onclick="editClient('${h(c.id)}')">Edit entry</button></div>` : ""}</div>
-  ${htsCashBlock()}${htsMetaBlock(c)}`;
+  const empty = !(DB.hts_daily || []).length;
+  let body = "";
+  if (view === "exec") {
+    body = `${htsPeriodControls()}
+    <div class="tiles cc-tiles">${tile("Ad spend", fmtMoney(f.adSpend, true))}${tile("Leads", fmtVal(f.leads, "int"), f.cpl ? "CPL " + fmtMoney(f.cpl) : "")}${tile("Closes", f.closes, f.closeRate === null ? "" : Math.round(f.closeRate * 100) + "% close rate")}${tile("Revenue booked", fmtMoney(f.revenue, true))}${tile("New cash", fmtMoney(f.newCash, true))}${tile("Recurring", fmtMoney(f.recurring, true))}${tile("ROAS", f.roas === null ? "–" : f.roas.toFixed(2) + "x")}${tile("Cash ROAS", f.cashRoas === null ? "–" : f.cashRoas.toFixed(2) + "x")}</div>
+    <div style="margin-top:16px">${funnelBlock(f)}</div>
+    <div class="section"><h2>Functions</h2><span class="muted small">exact numbers and the owner accountable</span></div>
+    <div class="fn-grid">${HTS_FUNCTIONS.map((fn) => `<div class="fn-card" onclick="UI.htsView='${fn.key}';rerender()"><h3>${h(fn.label)}</h3><div class="who">${h(ownerLine(fn.owners))}</div><div class="small muted">Open function view →</div></div>`).join("")}</div>`;
+  } else if (view === "marketing") {
+    body = `${htsPeriodControls()}<p class="sub">Owner: ${h(ownerLine(["USR-003"]))}</p>
+    <div class="tiles">${tile("Ad spend", fmtMoney(f.adSpend, true))}${tile("Impressions", fmtVal(f.impressions, "int"))}${tile("Reach", fmtVal(f.reach, "int"))}${tile("Clicks", fmtVal(f.clicks, "int"))}${tile("CPC", f.cpc === null ? "–" : fmtMoney(f.cpc))}${tile("Leads", f.leads)}${tile("CPL", f.cpl === null ? "–" : fmtMoney(f.cpl))}${tile("LP conversion", f.lpConv === null ? "–" : (f.lpConv * 100).toFixed(1) + "%")}${tile("Auto T calls", f.autoCalls)}${tile("Cost / auto call", f.costPerAuto === null ? "–" : fmtMoney(f.costPerAuto))}</div>
+    <div class="cols2" style="margin-top:16px"><div class="card"><h3>Top campaigns</h3>${topUtms(DB.hts_optins, "utmCampaign", 6).map((x) => `<div class="hbar"><span>${h(x.name)}</span><div class="track"><div class="fill" style="width:${Math.min(100, x.n * 18)}%"></div></div><b>${x.n}</b></div>`).join("") || '<p class="muted">No opt-in rows yet.</p>'}</div>
+    <div class="card"><h3>Top creatives</h3>${topUtms(DB.hts_optins, "utmContent", 6).map((x) => `<div class="hbar"><span>${h(x.name)}</span><div class="track"><div class="fill" style="width:${Math.min(100, x.n * 18)}%"></div></div><b>${x.n}</b></div>`).join("") || '<p class="muted">No creatives yet.</p>'}</div></div>
+    ${htsMetaBlock(c)}`;
+  } else if (view === "setting") {
+    body = `${htsPeriodControls()}<p class="sub">Owner: ${h(ownerLine(["USR-007"]))}</p>
+    <div class="tiles">${tile("Calls booked", f.callsBooked)}${tile("Cost / call", f.costPerCall === null ? "–" : fmtMoney(f.costPerCall))}${tile("Contacted", ls.contactedPct === null ? "–" : Math.round(ls.contactedPct * 100) + "%", ls.contacted + " of " + ls.leads)}${tile("Fit / unfit", ls.fit + " / " + ls.unfit)}${tile("TS taken", f.tsTaken)}${tile("Triage no-shows", f.triageNoShows)}${tile("Triage show rate", f.triageShow === null ? "–" : Math.round(f.triageShow * 100) + "%")}${tile("SS booked", f.ssBooked)}</div>
+    <div class="section"><h2>Pipeline stages</h2></div>
+    <div class="tbl-wrap"><table class="t"><thead><tr><th>Stage</th><th class="n">Opportunities</th></tr></thead><tbody>${bookingStages(DB.hts_bookings).map((x) => `<tr><td>${h(x.name)}</td><td class="n">${x.n}</td></tr>`).join("") || '<tr><td colspan="2" class="empty">No booking rows yet.</td></tr>'}</tbody></table></div>`;
+  } else if (view === "sales") {
+    const br = closerBreakdown(sales.length ? sales : DB.hts_sales);
+    body = `${htsPeriodControls()}<p class="sub">Owners: ${h(ownerLine(["USR-001", "USR-005", "USR-006"]))}</p>
+    <div class="tiles">${tile("SS booked", f.ssBooked)}${tile("SS taken", f.ssTaken)}${tile("Sales show rate", f.salesShow === null ? "–" : Math.round(f.salesShow * 100) + "%")}${tile("Offered", f.offered)}${tile("Sales no-shows", f.salesNoShows)}${tile("Cancelled", f.cancelled)}${tile("Closes", f.closes)}${tile("Close rate", f.closeRate === null ? "–" : Math.round(f.closeRate * 100) + "%")}${tile("CPA", f.cpa === null ? "–" : fmtMoney(f.cpa))}${tile("Revenue booked", fmtMoney(f.revenue, true))}</div>
+    <div class="section"><h2>Per closer</h2></div>
+    <div class="tbl-wrap"><table class="t"><thead><tr><th>Closer</th><th class="n">Calls</th><th class="n">Showed</th><th class="n">Closes</th><th class="n">Close rate</th></tr></thead><tbody>${br.map((x) => `<tr><td>${h(x.closer)}</td><td class="n">${x.calls}</td><td class="n">${x.showed}</td><td class="n">${x.closes}</td><td class="n">${x.closeRate === null ? "–" : Math.round(x.closeRate * 100) + "%"}</td></tr>`).join("") || '<tr><td colspan="5" class="empty">No sales-call rows yet.</td></tr>'}</tbody></table></div>`;
+  } else if (view === "finance") {
+    body = `${htsPeriodControls()}<p class="sub">Owner: ${h(ownerLine(["USR-008"]))}</p>
+    <div class="tiles">${tile("Revenue booked", fmtMoney(f.revenue, true))}${tile("New cash", fmtMoney(f.newCash, true))}${tile("Recurring cash", fmtMoney(f.recurring, true))}${tile("Collection %", f.collectionRate === null ? "–" : Math.round(f.collectionRate * 100) + "%")}${tile("ROAS", f.roas === null ? "–" : f.roas.toFixed(2) + "x")}${tile("Cash ROAS", f.cashRoas === null ? "–" : f.cashRoas.toFixed(2) + "x")}${tile("Cashfree success", cf.success, fmtMoney(cf.successAmt, true))}${tile("Failed / refunded", (cf.failed + cf.refunded), cf.failed + " failed · " + cf.refunded + " refunded")}</div>
+    ${htsCashBlock()}`;
+  } else if (view === "delivery") {
+    body = `<p class="sub">Owner: ${h(ownerLine(["USR-002"]))}</p>
+    <div class="tiles">${tile("Active clients", live.length)}${tile("Pre-launch >14 days", stalled.length, "", stalled.length ? "alert" : "")}${tile("Review calls held", held)}${tile("Open actions", sla.open)}</div>
+    <div class="section"><h2>Bottlenecks</h2></div>
+    <div class="tiles">${BOTTLENECKS.map((b) => tile(b.label, live.filter((c) => { const li = launchInfo(DB, c, TODAY, S); return li.preLaunch && li.bottleneck.key === b.key; }).length)).join("")}</div>`;
+  } else {
+    body = `<p class="sub">Owner: ${h(ownerLine(["USR-004"]))}</p>
+    ${metricTilesTeam(sla)}
+    <div class="notice" style="margin-top:16px">Sales Tracker Sheet ID: <b>${h(S.salesSheetId || DEFAULT_SETTINGS.salesSheetId)}</b>. ${isSheet() ? `<button class="sm" onclick="syncSalesNow()">Pull HTS Sales Tracker now</button>` : "Connect the Google Sheet to sync Pawan's HTS Sales Tracker tabs."} Sample December numbers load with sample data so every view works offline.</div>`;
+  }
+  return `<div class="head"><div><h1>HTSyndicate</h1><p class="sub">Company executive view across ads, setting, sales, cash, delivery and team SLA. Amounts in ₹.</p></div><div class="row">${c ? `<button onclick="editClient('${h(c.id)}')">Edit HT Syndicate entry</button>` : ""}${empty ? `<button class="primary" onclick="loadSalesSample()">Load sales sample</button>` : ""}</div></div>
+  ${empty ? `<div class="notice warn">No HTS Sales Tracker rows yet. Load sample data, or connect the Sheet and pull Pawan's tracker.</div>` : ""}
+  <div class="chips">${views.map(([v, l]) => `<button class="${view === v ? "on" : ""}" onclick="UI.htsView='${v}';rerender()">${l}</button>`).join("")}</div>
+  ${body}`;
+}
+async function loadSalesSample() {
+  const pack = sampleSalesTracker();
+  for (const t of Object.keys(pack)) await saveRecs(t, pack[t]);
+  toast("HTS Sales Tracker sample loaded"); rerender();
+}
+async function syncSalesNow() {
+  toast("Pulling HTS Sales Tracker…");
+  try { const r = await api({ action: "syncSales" }); await loadAll(); rerender(); toast(r.result.error || `Synced ${r.result.rows || 0} sales-tracker rows`, !!r.result.error); }
+  catch (e) { toast(/unknown action/i.test(e.message) ? "Paste the new Code.gs and deploy a new version, then run setup." : e.message, true); }
 }
 
 // ====================== Results (client business performance) ======================
@@ -1708,7 +1915,7 @@ function reminderList(list, showClient) {
     const copy = r.body || r.subject;
     const phone = reminderPhone(r);
     const wa = waLink(phone, copy);
-    return `<tr><td><span class="badge ${r.type.startsWith("stuck") || r.type === "budget_low" || String(r.type).startsWith("payment") ? "red" : "amber"}">${REM_LABEL[r.type] || r.type}</span></td>${showClient ? `<td><a href="#/client/${h(r.clientId)}">${h(clientName(r.clientId))}</a></td>` : ""}<td class="small">${h(r.reason)}</td><td class="small">${r.to ? h(r.to) : '<span class="down">no email set</span>'}${r.cc ? `<div class="muted">cc ${h(r.cc)}</div>` : ""}</td><td class="small"><details><summary>${h(r.subject)}</summary><div class="pre">${h(r.body)}</div></details></td><td><div class="actbtns">${copyBtn(copy)}${wa ? `<a class="btn sm" href="${h(wa)}" target="_blank" rel="noopener">WhatsApp</a>` : ""}</div></td></tr>`;
+    return `<tr><td><span class="badge ${r.type.startsWith("stuck") || r.type === "budget_low" || String(r.type).startsWith("payment") ? "red" : "amber"}">${REM_LABEL[r.type] || r.type}</span></td>${showClient ? `<td><a href="#/client/${h(r.clientId)}">${h(clientName(r.clientId))}</a></td>` : ""}<td class="small">${h(r.reason)}</td><td class="small">${r.to ? h(r.to) : '<span class="down">no email set</span>'}${r.cc ? `<div class="muted">cc ${h(r.cc)}</div>` : ""}</td><td class="small"><details><summary>${h(r.subject)}</summary><div class="pre">${h(r.body)}</div></details></td><td>${reminderButtons({ clientId: r.clientId, title: r.subject, copyKind: "action_open", phone, ctx: { client: clientName(r.clientId), text: r.subject, dueDate: TODAY } })}</td></tr>`;
   }).join("") : `<tr><td colspan="${showClient ? 6 : 5}" class="empty">Nothing due today.</td></tr>`}</tbody></table></div>`;
 }
 function reminderLog(log, showClient) {
@@ -1723,7 +1930,7 @@ function pageReminders() {
     <div class="card"><h3>Renewal and term end</h3><p class="small muted" style="margin:0">${S.renewalDays} days before the plan ends, the client gets a renew-or-upgrade email. Once it ends, a final email. Each is sent once per term.</p></div>
     <div class="card"><h3>Meta budget and payments</h3><p class="small muted" style="margin:0">Client emailed when their Meta budget covers ${S.budgetDaysWarn} days or less (every ${S.repeatDays} days). Payment ladder: Day -3 / 0 / +2 reminder, Day +3 Pawan call, Day +5 Delivery / Ads / 1:1 Pause, Day +7 VIP Group Pause.</p></div>
   </div>
-  <div class="section"><h2>Copy a reminder now</h2><span class="muted small">WhatsApp or paste into chat. Automatic emails still go out from the Sheet.</span></div>
+  <div class="section"><h2>Assign a reminder now</h2><span class="muted small">Puts a tracked task on a User ID. WhatsApp stays available as a secondary action. Automatic emails still go out from the Sheet.</span></div>
   ${(() => { const items = commandItems(DB, TODAY, S); return items.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>What</th><th>Owner</th><th>Remind</th></tr></thead><tbody>${items.slice(0, 40).map((it) => `<tr><td><a href="#/client/${h(it.clientId)}"><b>${h(clientName(it.clientId))}</b></a><div class="small muted">${h(String(it.detail || "").replace(/\d{4}-\d{2}-\d{2}/g, (d) => fmtDate(d)))}</div></td><td>${h(it.owner)}</td><td>${reminderButtons(it)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="muted">Nothing to remind anyone about today.</p>'; })()}
   <div class="section"><h2>Due today (${pending.length})</h2></div>${reminderList(pending, true)}
   <div class="section"><h2>Sent log</h2></div>${reminderLog(log, true)}`;
@@ -1741,6 +1948,7 @@ const PLAN_COLS = [{ k: "name", label: "Plan" }, { k: "price", label: "Price (�
 const STAGE_COLS = [{ k: "name", label: "Step" }, { k: "days", label: "Days to finish", type: "number", w: "110px" }, { k: "owner", label: "Whose step", options: [["us", "Ours"], ["client", "Client's"]] }];
 const SESSION_COLS = [{ k: "label", label: "Session" }, { k: "key", label: "Short code", w: "80px" }, { k: "days", label: "Days (e.g. Wed,Fri or daily)", w: "130px" }, { k: "time", label: "Start time", w: "80px" }, { k: "topic", label: "Topic contains", w: "110px" }, { k: "minClients", label: "Min clients", type: "number", w: "80px" }, { k: "oneToOne", label: "1:1 (one client)", options: [["", "No"], ["yes", "Yes"]], w: "90px" }, { k: "zoomMeetingId", label: "Fixed Zoom meeting ID (optional)" }];
 const TEAM_COLS = [{ k: "name", label: "Name" }, { k: "email", label: "Email", type: "email" }, { k: "phone", label: "WhatsApp" }];
+const USER_COLS = [{ k: "id", label: "User ID", w: "90px" }, { k: "name", label: "Name" }, { k: "role", label: "Role" }, { k: "function", label: "Function" }, { k: "email", label: "Email", type: "email" }, { k: "phone", label: "WhatsApp" }, { k: "active", label: "Active", options: [["true", "Active"], ["false", "Inactive"]], w: "100px" }];
 // Settings tabs switch without re-drawing the page, so anything typed in another tab is kept until "Save settings".
 function setStab(k) {
   UI.filters.stab = k;
@@ -1794,6 +2002,7 @@ function pageSettings() {
     <label><b>Cashfree minimum</b><div class="help">payments below this (lead / workshop purchases, tests) are skipped, not listed or counted</div></label><input type="number" id="s_cashfreeMinAmount" value="${h(S.cashfreeMinAmount)}">
     <label><b>Cashfree minimum for clients</b><div class="help">a known client's payment counts from this amount (a token or booking amount); smaller ones, like ₹97 call fees, are skipped</div></label><input type="number" id="s_cashfreeClientMinAmount" value="${h(S.cashfreeClientMinAmount)}">
     <label><b>Tracker link</b><div class="help">put in the daily email to account managers</div></label><input type="url" id="s_trackerUrl" value="${h(S.trackerUrl || "")}">
+    <label><b>HTS Sales Tracker Sheet ID</b><div class="help">Pawan's sales workbook. The Apps Script pulls Data / Sales / Leads / Call Booking / Cashfree / Opt-in tabs.</div></label><input type="text" id="s_salesSheetId" value="${h(S.salesSheetId || "")}">
   </div>
   <div class="row" style="margin-top:20px"><button class="primary" onclick="saveSettingsForm()">Save settings</button></div></div>
   </section>
@@ -1803,7 +2012,8 @@ function pageSettings() {
   <div class="row" style="margin-top:20px"><button class="primary" onclick="saveSettingsForm()">Save settings</button></div></div>
   </section>
   <section class="stab" data-tab="team" ${stab === "team" ? "" : "hidden"}>
-  <div class="panel"><h2 style="margin-top:0">Team members</h2><p class="help">Account managers and people responsible for steps. Each one gets a daily 9 AM email listing their clients to update, plus the "stuck" reminders for our steps. Clients with no account manager go to your email. Add a WhatsApp number so Needs action can open a chat with that person.</p>${rowsEditor("ed_team", TEAM_COLS, S.team)}
+  <div class="panel"><h2 style="margin-top:0">Users directory</h2><p class="help">Every person has an immutable User ID (USR-001…). Add a row and leave the ID blank to auto-assign the next ID. Role, function and active status are used on Team and HTSyndicate.</p>${rowsEditor("ed_users", USER_COLS, (S.users || []).map((u) => Object.assign({}, u, { active: u.active === false || u.active === "false" ? "false" : "true" })))}
+  <h2>Team emails and WhatsApp</h2><p class="help">Account managers still get the daily 9 AM email. Names stay backward-compatible with older Sheet rows.</p>${rowsEditor("ed_team", TEAM_COLS, S.team)}
   <div class="row" style="margin-top:20px"><button class="primary" onclick="saveSettingsForm()">Save settings</button></div></div>
   </section>
   <section class="stab" data-tab="attendance" ${stab === "attendance" ? "" : "hidden"}>
@@ -1899,10 +2109,20 @@ async function pushLocalToSheet() {
   await synced(); await delLocal("dt_db"); await loadAll(); render(); toast("Copied to the Sheet");
 }
 async function saveSettingsForm() {
-  ["agencyName", "ownerEmail", "trackerUrl"].forEach((k) => (S[k] = document.getElementById("s_" + k).value.trim()));
+  ["agencyName", "ownerEmail", "trackerUrl", "salesSheetId"].forEach((k) => { const el = document.getElementById("s_" + k); if (el) S[k] = el.value.trim(); });
   ["renewalDays", "stuckGraceDays", "budgetDaysWarn", "repeatDays", "newClientDays", "launchDays", "whatsappSetupFee", "whatsappMonthlyFee", "cashfreeMinAmount", "cashfreeClientMinAmount"].forEach((k) => (S[k] = num(document.getElementById("s_" + k).value)));
   S.plans = readEditor("ed_plans", PLAN_COLS); S.stages = readEditor("ed_stages", STAGE_COLS); S.team = readEditor("ed_team", TEAM_COLS); S.sessionTypes = readEditor("ed_sessions", SESSION_COLS).map((t) => Object.assign(t, { key: t.key || normName(t.label).replace(/\s+/g, "_").slice(0, 12) }));
-  await saveSettings(); toast("Settings saved"); rerender();
+  const edited = [...document.querySelectorAll("#ed_users tbody tr")].map((tr) => { const o = {}; USER_COLS.forEach((c) => { const el = tr.querySelector(`[data-k="${c.k}"]`); o[c.k] = el ? el.value.trim() : ""; }); return o; }).filter((o) => o.name);
+  const kept = [];
+  edited.forEach((u) => {
+    const id = /^USR-\d+$/i.test(u.id) ? u.id.toUpperCase() : nextUserId(kept.concat(S.users || []));
+    kept.push({ id, name: u.name, shortName: firstName(u.name), role: u.role, function: u.function, email: u.email, phone: u.phone, active: u.active !== "false", createdAt: ((S.users || []).find((x) => x.id === id) || {}).createdAt || TODAY });
+  });
+  S.users = kept.length ? kept : ensureUsers(S.users, S.team);
+  S.team = syncTeamFromUsers(S.team, S.users);
+  await saveSettings();
+  await saveRecs("users", S.users.map((u) => Object.assign({}, u, { active: u.active ? "true" : "false" })));
+  toast("Settings saved"); rerender();
 }
 async function saveTemplate(k) { S.templates[k] = { subject: document.getElementById("t_subject").value, body: document.getElementById("t_body").value }; await saveSettings(); toast("Email saved"); }
 async function resetTemplate(k) { S.templates[k] = JSON.parse(JSON.stringify(DEFAULT_SETTINGS.templates[k])); await saveSettings(); rerender(); }
@@ -1977,6 +2197,7 @@ async function loadDemo() {
   S.team = ensureTeam(S.team);
   S.team.forEach((t) => { if (t.name) have[t.name.toLowerCase()] = 1; });
   (DEFAULT_SETTINGS.team || []).forEach((d) => { if (d.name && !have[d.name.toLowerCase()]) S.team.push({ name: d.name, email: "", phone: "" }); });
+  S.users = ensureUsers(S.users, S.team);
   await saveSettings();
   let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   const people = [["Anjali Mehta", "Mindful Money Coaching", 0, 380], ["Rohit Sharma", "FitAfter40", 1, 200], ["Kavya Iyer", "Career Leap Academy", 2, 75], ["Vikram Rao", "Trade Smart Academy", 0, 25], ["Neha Kapoor", "Glow Within Wellness", 1, 6], ["Arjun Nair", "Founder Sales Lab", 2, 100]];
@@ -2026,10 +2247,15 @@ async function loadDemo() {
         const wkMeta = recs.meta.filter((m) => m.clientId === c.id && weekStart(m.date) === w);
         const leads = sum(wkMeta, "leads"), sales = sum(wkMeta, "purchases") + Math.round(rnd() * 2);
         const revenue = sales * [4999, 7999, 2999, 0, 0, 14999][idx] * (1.1 + rnd() * 0.4);
-        const call = { id: uid("call"), clientId: c.id, date: callDate, status, attendees: status === "held" ? name.split(" ")[0] + ", " + c.manager : "", discussed: status === "held" ? ["CPL trend and best ad", "Lead quality from the form", "Sales call show-up rate", "New creative angles", "Offer tweak for the webinar"][Math.floor(rnd() * 5)] : "", notes: status === "missed_us" ? "Manager was unavailable" : status === "noshow_client" ? "Client didn't join, rescheduling" : "" };
+        const call = { id: uid("call"), clientId: c.id, date: callDate, status, attendees: status === "held" ? name.split(" ")[0] + ", " + c.manager : "", discussed: status === "held" ? ["CPL is down on the new hook, but two leads were unqualified. We reviewed the form answers, agreed to tighten the budget filter, and booked a creative review for Friday.", "Lead quality from the form improved after the VSL tweak. Sales-call show-up is still the gap: three booked, one no-show. Next step is a reminder sequence the day before.", "Sales call show-up rate and closer notes. Offer is landing with coaches who already run ads. We will send two new thumbnails and a follow-up script.", "New creative angles for the cold audience. Team Backed Growth is winning on CTR. Client will record one extra hook this week.", "Offer tweak for the webinar: add a 14-day launch guarantee in the close. Cash collection on the second instalment is the finance follow-up."][Math.floor(rnd() * 5)] : "", notes: status === "missed_us" ? "Manager was unavailable" : status === "noshow_client" ? "Client didn't join, rescheduling" : status === "held" ? "Recording saved in the client folder." : "" };
         recs.calls.push(call);
         recs.performance.push({ id: "perf_" + c.id + "_" + w, clientId: c.id, weekStart: w, adSpend: "", leads, sales, revenue: Math.round(revenue), cash: Math.round(revenue * (0.55 + rnd() * 0.35)), source: status === "held" ? "review call" : "manual", notes: "" });
-        if (status === "held") recs.actions.push({ id: uid("a"), clientId: c.id, callId: call.id, text: ["Launch 2 new hooks", "Client to share sales call recordings", "Fix form drop-off", "Test new VSL thumbnail"][Math.floor(rnd() * 4)], owner: rnd() < 0.5 ? c.manager : "Client", dueDate: addDays(callDate, 5), done: addDays(callDate, 5) < TODAY ? rnd() < 0.8 : false });
+        if (status === "held") {
+          const owner = rnd() < 0.5 ? c.manager : "Jovita";
+          const u = findUser(S.users, owner) || findUser(S.users, "USR-004");
+          const due = addDays(callDate, 5); const done = due < TODAY ? rnd() < 0.8 : false;
+          recs.actions.push({ id: uid("a"), clientId: c.id, callId: call.id, text: ["Launch 2 new hooks", "Client to share sales call recordings", "Fix form drop-off", "Test new VSL thumbnail"][Math.floor(rnd() * 4)], owner: u ? u.shortName : owner, dueDate: due, done, assignedToId: u ? u.id : "", assignedById: "USR-001", assignedAt: callDate + "T10:00:00.000Z", completedById: done ? (u ? u.id : "") : "", completedAt: done ? due + "T16:15:00.000Z" : "", pendingStage: done ? "done" : pendingStage(due, TODAY, false).key, kind: "action", note: "" });
+        }
       }
     }
   });
@@ -2043,7 +2269,8 @@ async function loadDemo() {
     ms.forEach((m, idx) => { if (idx < reached) { m.doneDate = m.dueDate || start; m.doneAt = m.doneDate; } if (!m.assignee || m.assignee === c.manager) m.assignee = m.owner === "client" ? "Client" : mgr; });
     recs.milestones.push(...ms);
     recs.payments.push({ id: uid("p"), clientId: c.id, kind: "instalment", description: stallPlan.name + " fee, part 2", amount: Math.round(num(stallPlan.price) / 2), dueDate: addDays(TODAY, -payDays), paidAmount: "", paidDate: "", method: "", notes: "" });
-    recs.actions.push({ id: uid("a"), clientId: c.id, callId: "", text: "Chase " + (ms[reached] ? ms[reached].stage : "launch") + " today", owner: mgr, dueDate: addDays(TODAY, -2), done: false });
+    const mu = findUser(S.users, mgr);
+    recs.actions.push({ id: uid("a"), clientId: c.id, callId: "", text: "Chase " + (ms[reached] ? ms[reached].stage : "launch") + " today", owner: mgr, dueDate: addDays(TODAY, i === 0 ? 0 : i === 1 ? -1 : i === 2 ? -3 : i === 3 ? -5 : -2), done: false, assignedToId: mu ? mu.id : "", assignedById: "USR-001", assignedAt: addDays(TODAY, -6) + "T09:30:00.000Z", completedById: "", completedAt: "", pendingStage: "", kind: "reminder", note: "Assigned from Needs action" });
   });
   recs.clients.filter((c) => /Vikram|Neha/.test(c.name)).forEach((c) => {
     recs.milestones.filter((m) => m.clientId === c.id).forEach((m) => { if (m.owner !== "client") m.assignee = c.manager; });
@@ -2061,8 +2288,12 @@ async function loadDemo() {
       recs.clients.forEach((c, i) => { if (expectedAt(c, d) && rnd() < keen[i] * (t === "mock" ? 0.6 : 1)) recs.attendance.push({ id: "att_" + sid + "_" + c.id, sessionId: sid, clientId: c.id, date: d, type: t, minutes: 30 + Math.floor(rnd() * 60), joinedAs: "" }); });
     });
   }
+  recs.actions.push(completeAction({ id: uid("a"), clientId: recs.clients[0].id, callId: "", text: "Send December cash reconciliation", owner: "Riddhi", dueDate: addDays(TODAY, -1), assignedToId: "USR-008", assignedById: "USR-001", assignedAt: addDays(TODAY, -3) + "T11:00:00.000Z", kind: "reminder", note: "" }, "USR-008", TODAY + "T14:15:00.000Z", TODAY));
+  recs.users = (S.users || DEFAULT_USERS).map((u) => Object.assign({}, u, { active: "true" }));
+  const sales = sampleSalesTracker();
+  Object.keys(sales).forEach((t) => { recs[t] = sales[t]; });
   for (const t of Object.keys(recs)) await saveRecs(t, recs[t]);
-  normalise(); location.hash = "#/"; render(); toast("Sample data loaded");
+  normalise(); location.hash = "#/hts"; render(); toast("Sample data loaded");
 }
 
 // ====================== start ======================

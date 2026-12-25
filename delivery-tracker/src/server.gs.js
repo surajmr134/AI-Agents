@@ -43,6 +43,7 @@ function onOpen() {
     .addItem("Pull Zoom attendance now", "syncZoom")
     .addItem("Pull onboarding form now", "syncForm")
     .addItem("Pull Cashfree payments now", "syncCashfreeNow")
+    .addItem("Pull HTS Sales Tracker now", "syncSales")
     .addItem("Send due reminders now", "runReminders")
     .addItem("Show passcode", "showPasscode")
     .addToUi();
@@ -67,6 +68,7 @@ function setup() {
   ScriptApp.newTrigger("syncZoom").timeBased().everyHours(3).create();
   ScriptApp.newTrigger("runReminders").timeBased().everyDays(1).atHour(9).create();
   ScriptApp.newTrigger("syncForm").timeBased().everyMinutes(15).create();
+  ScriptApp.newTrigger("syncSales").timeBased().everyDays(1).atHour(8).create();
   try { ScriptApp.newTrigger("onOpen").forSpreadsheet(book).onOpen().create(); } catch (e) { Logger.log("No Sheet menu (" + e.message + ")"); }
   Logger.log("Setup done. Passcode: " + props().getProperty("PASSCODE"));
   alertUi("Setup done.\n\nPasscode for the tracker: " + props().getProperty("PASSCODE") + "\n\nNext: Deploy > New deployment > Web app (Execute as Me, Anyone).");
@@ -77,8 +79,13 @@ function showPasscode() { alertUi("Passcode: " + props().getProperty("PASSCODE")
 // ---------- table storage ----------
 function sheetFor(t) {
   if (!SCHEMA[t]) throw new Error("Unknown table " + t);
-  var sh = ss().getSheetByName(t);
-  if (!sh) throw new Error("Tab '" + t + "' is missing. Run setup.");
+  var book = ss();
+  var sh = book.getSheetByName(t);
+  if (!sh) {
+    sh = book.insertSheet(t);
+    sh.getRange(1, 1, 1, SCHEMA[t].length).setValues([SCHEMA[t]]).setFontWeight("bold").setBackground("#14172f").setFontColor("#ffffff");
+    sh.setFrozenRows(1);
+  }
   return sh;
 }
 function headers(sh) { return sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String); }
@@ -198,6 +205,7 @@ function doPost(e) {
     if (b.action === "syncCashfree") { lock.releaseLock(); return json({ ok: true, result: syncCashfree(true) }); }
     if (b.action === "syncForm") { lock.releaseLock(); return json({ ok: true, result: syncForm() }); }
     if (b.action === "syncMeta") { lock.releaseLock(); return json({ ok: true, result: syncMeta(b.days) }); }
+    if (b.action === "syncSales") { lock.releaseLock(); return json({ ok: true, result: syncSales() }); }
     throw new Error("Unknown action " + b.action);
   } catch (err) { return json({ ok: false, error: String(err.message || err) }); }
   finally { try { lock.releaseLock(); } catch (e2) {} }
@@ -550,4 +558,78 @@ function syncForm() {
   var keep = {}; Object.keys(done).slice(-400).forEach(function (k) { keep[k] = 1; });
   props().setProperty("FORM_DONE", JSON.stringify(keep));
   return { responses: responses.length, clients: r.clients.length };
+}
+
+// ---------- HTS Sales Tracker (Pawan's workbook) ----------
+// Reads the separate HTS Sales Tracker spreadsheet and copies the known tabs into hts_* tables on this Delivery Tracker Sheet.
+// Existing 12 delivery tabs are left unchanged. Set SALES_SHEET_ID in Script properties, or save the ID in Settings.
+var DEFAULT_SALES_SHEET_ID = "1hOrC--NZopzKrAg8Pld4M1FJYQ-FdJnt1Op_JL-JF0c";
+function salesSheetId() {
+  var db = readAll(), S = settingsFrom(db);
+  return props().getProperty("SALES_SHEET_ID") || S.salesSheetId || DEFAULT_SALES_SHEET_ID;
+}
+function salesHeaderMap(headers, aliases) {
+  var idx = {};
+  headers.forEach(function (h, i) { idx[String(h || "").trim().toLowerCase()] = i; });
+  var out = {};
+  Object.keys(aliases).forEach(function (k) {
+    var names = aliases[k];
+    for (var i = 0; i < names.length; i++) if (idx[names[i]] !== undefined) { out[k] = idx[names[i]]; break; }
+  });
+  return out;
+}
+function salesCell(row, map, key) { return map[key] === undefined ? "" : row[map[key]]; }
+function readSalesTab(book, title) {
+  var sh = book.getSheetByName(title);
+  if (!sh || sh.getLastRow() < 2) return { headers: [], rows: [] };
+  var lastC = Math.max(1, sh.getLastColumn()), lastR = sh.getLastRow();
+  var values = sh.getRange(1, 1, lastR, lastC).getValues();
+  var headerRow = 0;
+  if (values.length > 1 && String(values[0][0] || "").length < 20 && String(values[1][0] || "").toLowerCase() === "date") headerRow = 1;
+  var headers = values[headerRow].map(function (h) { return String(h || "").trim(); });
+  var rows = values.slice(headerRow + 1).filter(function (r) { return r.some(function (c) { return c !== "" && c !== null; }); });
+  return { headers: headers, rows: rows };
+}
+function syncSales() {
+  var id = salesSheetId();
+  var book;
+  try { book = SpreadsheetApp.openById(id); } catch (e) { return { error: "Can't open HTS Sales Tracker (" + e.message + "). Share that Sheet with the account that owns this script, or set SALES_SHEET_ID." }; }
+  var n = 0, notes = [];
+  book.getSheets().forEach(function (sh) {
+    var title = sh.getName();
+    var tab = readSalesTab(book, title);
+    if (!tab.rows.length) return;
+    if (/^Data\s*-/i.test(title)) {
+      var map = salesHeaderMap(tab.headers, { date: ["date"], adSpend: ["ad spend"], leads: ["leads"], cpl: ["$cpl", "cpl"], impressions: ["impressions"], reach: ["reach"], clicks: ["clicks"], cpc: ["cpc"], lpConv: ["lp conversion %"], autoCalls: ["auto t calls booked"], costPerAuto: ["cost per auto call"], callsBooked: ["total calls booked"], costPerCall: ["cost per call"], tsTaken: ["ts taken"], ssBooked: ["ss booked"], ssTaken: ["ss taken"], offered: ["offered"], triageNoShows: ["triage no shows"], salesNoShows: ["sales no shows"], cancelled: ["cancelled"], closes: ["closes"], cpa: ["cpa"], revenue: ["revenue"], newCash: ["new cash"], recurring: ["recurring"], clients: ["clients"] });
+      var recs = [];
+      tab.rows.forEach(function (r) {
+        var date = sheetSerialToDate(salesCell(r, map, "date"));
+        if (!date || /total/i.test(String(salesCell(r, map, "date")))) return;
+        recs.push({ id: "htsd_" + date, date: date, adSpend: salesCell(r, map, "adSpend"), leads: salesCell(r, map, "leads"), cpl: salesCell(r, map, "cpl"), impressions: salesCell(r, map, "impressions"), reach: salesCell(r, map, "reach"), clicks: salesCell(r, map, "clicks"), cpc: salesCell(r, map, "cpc"), lpConv: salesCell(r, map, "lpConv"), autoCalls: salesCell(r, map, "autoCalls"), costPerAuto: salesCell(r, map, "costPerAuto"), callsBooked: salesCell(r, map, "callsBooked"), costPerCall: salesCell(r, map, "costPerCall"), tsTaken: salesCell(r, map, "tsTaken"), ssBooked: salesCell(r, map, "ssBooked"), ssTaken: salesCell(r, map, "ssTaken"), offered: salesCell(r, map, "offered"), triageNoShows: salesCell(r, map, "triageNoShows"), salesNoShows: salesCell(r, map, "salesNoShows"), cancelled: salesCell(r, map, "cancelled"), closes: salesCell(r, map, "closes"), cpa: salesCell(r, map, "cpa"), revenue: salesCell(r, map, "revenue"), newCash: salesCell(r, map, "newCash"), recurring: salesCell(r, map, "recurring"), clients: salesCell(r, map, "clients") });
+      });
+      if (recs.length) { upsertMany("hts_daily", recs); n += recs.length; }
+    } else if (/^Sales\s*-/i.test(title) && !/old/i.test(title)) {
+      var sm = salesHeaderMap(tab.headers, { date: ["date"], outcome: ["calling outcomes"], name: ["name"], contact: ["contact"], email: ["email"], source: ["source"], closer: ["closer"], grading: ["grading details"], salesNotes: ["sales notes"], loopingNotes: ["looping notes"], looping: ["looping"], tShowed: ["t. showed"], sBooked: ["s. booked"], sShowed: ["s. showed"], closed: ["closed?"], quality: ["quality"], recording: ["call recording"], comment: ["comment"] });
+      var srecs = tab.rows.map(function (r, i) { return { id: "htss_" + title.replace(/\W+/g, "_") + "_" + i, date: sheetSerialToDate(salesCell(r, sm, "date")) || salesCell(r, sm, "date"), outcome: salesCell(r, sm, "outcome"), name: salesCell(r, sm, "name"), contact: salesCell(r, sm, "contact"), email: salesCell(r, sm, "email"), source: salesCell(r, sm, "source"), closer: salesCell(r, sm, "closer"), grading: salesCell(r, sm, "grading"), salesNotes: salesCell(r, sm, "salesNotes"), loopingNotes: salesCell(r, sm, "loopingNotes"), looping: salesCell(r, sm, "looping"), tShowed: salesCell(r, sm, "tShowed"), sBooked: salesCell(r, sm, "sBooked"), sShowed: salesCell(r, sm, "sShowed"), closed: salesCell(r, sm, "closed"), quality: salesCell(r, sm, "quality"), recording: salesCell(r, sm, "recording"), comment: salesCell(r, sm, "comment") }; }).filter(function (x) { return x.name || x.closer; });
+      if (srecs.length) { upsertMany("hts_sales", srecs); n += srecs.length; }
+    } else if (/^Leads$/i.test(title)) {
+      var lm = salesHeaderMap(tab.headers, { submittedAt: ["submitted at"], name: ["full name"], phone: ["phone"], email: ["email"], callBooked: ["call booked"], contacted: ["contacted?"], fit: ["fit/unfit"], grade: ["grade"], remarks: ["remarks"], challenge: ["what do they do + since how long + challenge"], recording: ["call recording"] });
+      var lrecs = tab.rows.map(function (r, i) { return { id: "htsl_" + i, submittedAt: salesCell(r, lm, "submittedAt"), name: salesCell(r, lm, "name"), phone: salesCell(r, lm, "phone"), email: salesCell(r, lm, "email"), callBooked: salesCell(r, lm, "callBooked"), contacted: salesCell(r, lm, "contacted"), fit: salesCell(r, lm, "fit"), grade: salesCell(r, lm, "grade"), remarks: salesCell(r, lm, "remarks"), challenge: salesCell(r, lm, "challenge"), recording: salesCell(r, lm, "recording") }; }).filter(function (x) { return x.name || x.phone; });
+      if (lrecs.length) { upsertMany("hts_leads", lrecs); n += lrecs.length; }
+    } else if (/call booking/i.test(title)) {
+      var bm = salesHeaderMap(tab.headers, { opportunity: ["opportunity name"], contact: ["contact name"], phone: ["phone"], email: ["email"], pipeline: ["pipeline"], stage: ["stage"], leadValue: ["lead value"], source: ["source"], assigned: ["assigned"], createdOn: ["created on"], updatedOn: ["updated on"], status: ["status"], notes: ["notes"], tags: ["tags"] });
+      var brecs = tab.rows.map(function (r, i) { return { id: "htsb_" + i, opportunity: salesCell(r, bm, "opportunity"), contact: salesCell(r, bm, "contact"), phone: salesCell(r, bm, "phone"), email: salesCell(r, bm, "email"), pipeline: salesCell(r, bm, "pipeline"), stage: salesCell(r, bm, "stage"), leadValue: salesCell(r, bm, "leadValue"), source: salesCell(r, bm, "source"), assigned: salesCell(r, bm, "assigned"), createdOn: salesCell(r, bm, "createdOn"), updatedOn: salesCell(r, bm, "updatedOn"), status: salesCell(r, bm, "status"), notes: salesCell(r, bm, "notes"), tags: salesCell(r, bm, "tags") }; }).filter(function (x) { return x.opportunity || x.contact; });
+      if (brecs.length) { upsertMany("hts_bookings", brecs); n += brecs.length; }
+    } else if (/cashfree/i.test(title)) {
+      var cm = salesHeaderMap(tab.headers, { time: ["transaction time"], orderId: ["order id"], amount: ["order amount"], phone: ["customer phone"], mode: ["payment mode"], status: ["transaction status"], failure: ["failure reason"], refunded: ["refunded"], txnAmount: ["transaction amount"], captured: ["captured"] });
+      var crecs = tab.rows.map(function (r, i) { return { id: "htsc_" + title.replace(/\W+/g, "_") + "_" + i, time: salesCell(r, cm, "time"), orderId: salesCell(r, cm, "orderId"), amount: salesCell(r, cm, "amount"), phone: salesCell(r, cm, "phone"), mode: salesCell(r, cm, "mode"), status: salesCell(r, cm, "status"), failure: salesCell(r, cm, "failure"), refunded: salesCell(r, cm, "refunded"), txnAmount: salesCell(r, cm, "txnAmount"), captured: salesCell(r, cm, "captured") }; }).filter(function (x) { return x.orderId || x.amount; });
+      if (crecs.length) { upsertMany("hts_cashfree", crecs); n += crecs.length; }
+    } else if (/optin/i.test(title)) {
+      var om = salesHeaderMap(tab.headers, { name: ["full name"], phone: ["phone"], email: ["email"], utmSource: ["utm_source"], utmMedium: ["utm_medium"], utmCampaign: ["utm_campaign"], utmContent: ["utm_content"], utmTerm: ["utm_term"], paymentStatus: ["payment status"], submittedAt: ["submission date"] });
+      var orecs = tab.rows.map(function (r, i) { return { id: "htso_" + i, name: salesCell(r, om, "name"), phone: salesCell(r, om, "phone"), email: salesCell(r, om, "email"), utmSource: salesCell(r, om, "utmSource"), utmMedium: salesCell(r, om, "utmMedium"), utmCampaign: salesCell(r, om, "utmCampaign"), utmContent: salesCell(r, om, "utmContent"), utmTerm: salesCell(r, om, "utmTerm"), paymentStatus: salesCell(r, om, "paymentStatus"), submittedAt: salesCell(r, om, "submittedAt") }; }).filter(function (x) { return x.name || x.phone; });
+      if (orecs.length) { upsertMany("hts_optins", orecs); n += orecs.length; }
+    }
+  });
+  notes.push("Opened " + book.getName());
+  return { rows: n, sheetId: id, notes: notes };
 }

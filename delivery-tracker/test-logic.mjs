@@ -142,4 +142,50 @@ const rem = L.computeReminders({
 }, today, Object.assign({}, S, { ownerEmail: "suraj@example.com" }));
 assert.ok(rem.some((r) => r.type === "payment_reminder"));
 
+// User IDs, attribution, Assign Reminder, Team SLA
+const users = L.mergeSettings(null).users;
+assert.equal(users[0].id, "USR-001");
+assert.equal(users[0].name, "Suraj More");
+assert.equal(L.findUser(users, "Suraj").id, "USR-001");
+assert.equal(L.findUser(users, "Pawan").id, "USR-002");
+assert.equal(L.nextUserId(users), "USR-009");
+assert.equal(L.pendingStage("2026-12-25", today, false).key, "due_today");
+assert.equal(L.pendingStage("2026-12-24", today, false).stage, 2);
+assert.equal(L.pendingStage("2026-12-22", today, false).stage, 3);
+assert.equal(L.pendingStage("2026-12-20", today, false).key, "critical");
+assert.equal(L.pendingStage("2026-12-28", today, false).key, "on_track");
+
+const assigned = L.assignAction({ id: "a_new" }, { text: "Call Meera", clientId: "c1", dueDate: "2026-12-25", assignedToId: "USR-002", assignedById: "USR-001", assignedAt: "2026-12-24T09:00:00.000Z", ownerName: "Pawan", today, kind: "reminder" });
+assert.equal(assigned.assignedToId, "USR-002");
+assert.equal(assigned.assignedById, "USR-001");
+assert.equal(assigned.pendingStage, "due_today");
+const finished = L.completeAction(assigned, "USR-004", "2026-12-25T14:15:00.000Z", today);
+assert.equal(finished.done, true);
+assert.equal(finished.completedById, "USR-004");
+assert.match(L.actionAudit(finished, users), /USR-002 Pawan/);
+assert.match(L.actionAudit(finished, users), /USR-004 Jovita/);
+
+const sla = L.teamMetrics([
+  assigned,
+  finished,
+  L.assignAction({ id: "a_late" }, { text: "Late", dueDate: "2026-12-20", assignedToId: "USR-002", assignedById: "USR-001", assignedAt: "2026-12-18T09:00:00.000Z", today }),
+], today, "USR-002");
+assert.equal(sla.assigned, 3);
+assert.equal(sla.completed, 1);
+assert.equal(sla.open, 2);
+assert.ok(sla.stages.critical >= 1);
+assert.ok(sla.avgTurnaroundHours > 0);
+
+const pack = L.sampleSalesTracker();
+const dec = L.funnelFromDaily(pack.hts_daily);
+assert.equal(Math.round(dec.adSpend), 89607);
+assert.equal(dec.leads, 69);
+assert.equal(dec.closes, 10);
+assert.equal(Math.round(dec.revenue), 1948986);
+assert.ok(dec.roas > 20);
+assert.ok(L.closerBreakdown(pack.hts_sales).length >= 3);
+assert.equal(L.leadStats(pack.hts_leads).leads, 69);
+assert.ok(L.cashfreeStats(pack.hts_cashfree).success >= 1);
+assert.equal(L.sheetSerialToDate(46357), "2026-12-01");
+
 console.log("logic tests passed");
