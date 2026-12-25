@@ -314,6 +314,7 @@ function doPost(e) {
       // Keys the team's browsers pick up after logging in (Meta token, form sync, Claude API key). Kept in Script properties, never in the Sheet.
       props().setProperty("TEAM_KEYS", JSON.stringify(b.keys || {})); return json({ ok: true });
     }
+    if (/^fb[A-Z]/.test(String(b.action))) return json(fbAction(b)); // Foundation Builder storage (see below)
     if (b.action === "metaFunds") return json({ ok: true, n: patchClients(b.updates) });
     if (b.action === "upsert") return json({ ok: true, n: upsertMany(b.table, [b.record]) });
     if (b.action === "bulk") return json({ ok: true, n: upsertMany(b.table, b.records || []) });
@@ -930,4 +931,64 @@ function syncAllSources() {
   try { if (props().getProperty("CASHFREE_CLIENT_ID")) { out.cashfree = syncCashfree(false); markSync("cashfree"); } } catch (e) { out.errors.push("Cashfree: " + e.message); }
   markSync("all");
   return out;
+}
+
+
+// ---------- Foundation Builder storage ----------
+// Each client's foundation (all steps, decisions, client document) is one JSON document, saved in 45,000-character
+// pieces because a Sheet cell holds at most 50,000. fb_index has one row per foundation for fast listing.
+// Neither sheet is in TABLES, so the tracker's normal load never reads them.
+var FB_CHUNK = 45000;
+function fbSheet(name, cols) {
+  var book = ss(), sh = book.getSheetByName(name);
+  if (!sh) {
+    sh = book.insertSheet(name);
+    sh.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight("bold").setBackground("#14172f").setFontColor("#ffffff");
+    sh.setFrozenRows(1); sh.getRange("A:Z").setNumberFormat("@");
+  }
+  return sh;
+}
+function fbIndexSheet() { return fbSheet("fb_index", ["id", "name", "updatedAt", "updatedBy", "meta"]); }
+function fbChunkSheet() { return fbSheet("fb_chunks", ["id", "part", "data"]); }
+function fbIndexRows() {
+  var sh = fbIndexSheet(), last = sh.getLastRow();
+  if (last < 2) return [];
+  return sh.getRange(2, 1, last - 1, 5).getValues().map(function (r, i) { return { row: i + 2, id: String(r[0]), name: String(r[1]), updatedAt: String(r[2]), updatedBy: String(r[3]), meta: String(r[4]) }; }).filter(function (r) { return r.id; });
+}
+function fbRead(id) {
+  var sh = fbChunkSheet(), last = sh.getLastRow();
+  if (last < 2) return null;
+  var parts = sh.getRange(2, 1, last - 1, 3).getValues().filter(function (r) { return String(r[0]) === id; }).sort(function (a, b) { return Number(a[1]) - Number(b[1]); });
+  if (!parts.length) return null;
+  return JSON.parse(parts.map(function (r) { return String(r[2]); }).join(""));
+}
+function fbDeleteRows(sh, id) {
+  var last = sh.getLastRow(); if (last < 2) return;
+  var ids = sh.getRange(2, 1, last - 1, 1).getValues();
+  for (var i = ids.length - 1; i >= 0; i--) if (String(ids[i][0]) === id) sh.deleteRow(i + 2);
+}
+function fbAction(b) {
+  if (b.action === "fbList") return { ok: true, items: fbIndexRows().map(function (r) { var m = {}; try { m = JSON.parse(r.meta || "{}"); } catch (e) {} return { id: r.id, name: r.name, updatedAt: r.updatedAt, updatedBy: r.updatedBy, meta: m }; }) };
+  if (b.action === "fbGet") return { ok: true, project: fbRead(String(b.id)) };
+  if (b.action === "fbPut") {
+    var p = b.project; if (!p || !p.id || !p.name) throw new Error("Missing foundation");
+    var id = String(p.id), idx = fbIndexRows().filter(function (r) { return r.id === id; })[0];
+    // Someone else saved a newer copy since this browser last loaded it: send theirs back instead of overwriting.
+    if (idx && b.baseUpdatedAt !== undefined && idx.updatedAt && String(b.baseUpdatedAt) !== idx.updatedAt && !b.force) return { ok: true, conflict: true, project: fbRead(id) };
+    var text = JSON.stringify(p), rows = [];
+    for (var i = 0, n = 0; i < text.length; i += FB_CHUNK, n++) rows.push([id, n, text.slice(i, i + FB_CHUNK)]);
+    var ch = fbChunkSheet(); fbDeleteRows(ch, id);
+    ch.getRange(ch.getLastRow() + 1, 1, rows.length, 3).setValues(rows);
+    var meta = JSON.stringify(b.meta || {}).slice(0, 40000);
+    var line = [id, String(p.name), String(p.updatedAt || ""), String(b.by || ""), meta];
+    var ix = fbIndexSheet();
+    if (idx) ix.getRange(idx.row, 1, 1, 5).setValues([line]); else ix.appendRow(line);
+    return { ok: true, updatedAt: p.updatedAt };
+  }
+  if (b.action === "fbDelete") {
+    var did = String(b.id), ir = fbIndexRows().filter(function (r) { return r.id === did; })[0];
+    fbDeleteRows(fbChunkSheet(), did); if (ir) fbIndexSheet().deleteRow(ir.row);
+    return { ok: true };
+  }
+  throw new Error("Unknown action " + b.action);
 }
