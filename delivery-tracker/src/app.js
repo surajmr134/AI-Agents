@@ -168,7 +168,11 @@ async function remove(table, id) {
 }
 async function saveSettings() {
   await save("settings", { id: "main", json: JSON.stringify(S) });
-  if (S.users && S.users.length) await saveRecs("users", S.users.map((u) => Object.assign({}, u, { id: u.id, active: u.active === false || u.active === "false" ? "false" : "true" })));
+  if (S.users && S.users.length) {
+    await saveRecs("users", S.users.map((u) => Object.assign({}, u, { id: u.id, active: u.active === false || u.active === "false" ? "false" : "true" })));
+    const keep = new Set(S.users.map((u) => u.id));
+    for (const u of (DB.users || []).slice()) if (!keep.has(u.id)) await remove("users", u.id);
+  }
 }
 
 // ====================== router ======================
@@ -196,7 +200,7 @@ function render() {
   if (!needsLogin() && needsTeamLink() && r.name !== "settings") { navVisible(false); $app.innerHTML = pageNoLink(); return; }
   if (needsLogin()) { navVisible(false); $app.innerHTML = pageLogin(); setTimeout(() => { const i = document.getElementById("team_pw"); if (i) i.focus(); }); return; }
   navVisible(true);
-  try { $app.innerHTML = (ROUTES[r.name] || pageDashboard)(r.arg); }
+  try { $app.innerHTML = (ROUTES[r.name] || pageDashboard)(r.arg); if (r.name === "settings") lockUserIds(); }
   catch (e) { console.error(e); $app.innerHTML = `<div class="error">Something went wrong on this page: ${h(e.message)}</div>`; }
   if (render.keepScroll) scrollTo(0, y); else scrollTo(0, 0);
   render.keepScroll = false;
@@ -961,7 +965,7 @@ function editCall(cid, id) {
     }
     const lines = v.actionsText.split("\n").map((l) => l.trim()).filter(Boolean);
     const keep = [];
-    const recs = lines.map((l, i) => { const [text, owner, due] = l.split("|").map((s) => (s || "").trim()); const old = acts[i]; const u = findUser(S.users, owner); const rec = Object.assign({}, old || { id: uid("a"), done: false }, { clientId: v.clientId, callId: call.id, text, owner: owner || "", dueDate: isDate(due) ? due : "", assignedToId: (old && old.assignedToId) || (u ? u.id : ""), assignedById: (old && old.assignedById) || actingUser().id, assignedAt: (old && old.assignedAt) || stampNow(), kind: "action" }); keep.push(rec.id); return rec; });
+    const recs = lines.map((l, i) => { const [text, owner, due] = l.split("|").map((s) => (s || "").trim()); const old = acts[i]; const u = findUser(S.users, owner); const rec = Object.assign({}, old || { id: uid("a"), done: false }, { clientId: v.clientId, callId: call.id, text, owner: owner || "", dueDate: isDate(due) ? due : "", assignedToId: u ? u.id : "", assignedById: (old && old.assignedById) || actingUser().id, assignedAt: (old && old.assignedAt) || stampNow(), kind: "action" }); keep.push(rec.id); return rec; });
     for (const a of acts) if (!keep.includes(a.id)) await remove("actions", a.id);
     if (recs.length) await saveRecs("actions", recs);
     toast("Review call saved");
@@ -1068,7 +1072,7 @@ function fmtSlots(p) {
 function paymentRows(pays, showClient) {
   return `<div class="tbl-wrap"><table class="t"><thead><tr>${showClient ? "<th>Client</th>" : ""}<th>Program</th><th class="n">Ticket size</th><th class="n">Paid</th><th class="n">Remaining amount</th><th>Due on</th><th>Status</th><th></th></tr></thead><tbody>${pays.length ? pays.map((p) => {
     const s = paymentState(p, TODAY), left = paymentOutstanding(p), prog = paymentProgram(p), lad = paymentLadder(p, TODAY), c = clientById(p.clientId);
-    const remind = left > 0 && lad && lad.key !== "later" ? reminderButtons({ copyKind: payReminderKind(lad), phone: c && c.phone, ctx: { client: c ? c.name : "", amount: left, description: p.description || p.kind, dueDate: fmtDate(p.dueDate), days: Math.max(0, lad.days) } }) : "";
+    const remind = left > 0 && lad && lad.key !== "later" ? reminderButtons({ clientId: p.clientId, owner: (lad.crossed3 ? "Pawan" : (c && c.manager) || "Suraj"), title: (c ? c.name : "Client") + " payment " + fmtMoney(left), copyKind: payReminderKind(lad), phone: c && c.phone, ctx: { client: c ? c.name : "", amount: left, description: p.description || p.kind, dueDate: normDate(p.dueDate), days: Math.max(0, lad.days) } }) : "";
     return `<tr>${showClient ? `<td><a href="#/client/${h(p.clientId)}" onclick="UI.clientTab='payments'"><b>${h(clientName(p.clientId))}</b></a></td>` : ""}<td>${h(prog)}${p.description && !String(p.description).startsWith(prog) ? `<div class="small muted">${h(p.description)}</div>` : ""}</td><td class="n">${fmtMoney(num(p.amount))}</td><td class="n">${fmtMoney(num(p.paidAmount))}${fmtSlots(p) ? `<div class="small muted">${fmtSlots(p)}</div>` : ""}</td><td class="n">${left > 0 ? `<b>${fmtMoney(left)}</b>` : fmtMoney(0)}</td><td>${left > 0 ? fmtDate(p.dueDate) : '<span class="muted">–</span>'}${lad && lad.key !== "later" ? `<div class="small muted">${lad.days > 0 ? lad.days + "d overdue" : lad.days === 0 ? "due today" : "due in " + (-lad.days) + "d"}</div>` : ""}</td>
     <td><span class="badge ${s === "Paid" ? "green" : /Overdue|overdue/.test(s) ? "red" : "amber"}">${s}</span>${lad && lad.key !== "later" ? `<div style="margin-top:4px">${ladderBadge(p)}</div>` : ""}</td><td style="white-space:nowrap">${s !== "Paid" ? `<button class="sm" onclick="markPaid('${h(p.id)}')">Add payment</button> ` : ""}<button class="sm" onclick="editPayment('${h(p.clientId)}','${h(p.id)}')">Edit</button>${remind ? `<div style="margin-top:6px">${remind}</div>` : ""}</td></tr>`;
   }).join("") : `<tr><td colspan="${showClient ? 8 : 7}" class="empty">No payments yet.</td></tr>`}</tbody></table></div>`;
@@ -1545,7 +1549,7 @@ function ownerLine(ids) { return ids.map((id) => userLabel(S.users, id)).join(" 
 function funnelBlock(f) {
   const steps = [
     ["Ad spend", f.adSpend, "money"], ["Impressions", f.impressions, "int"], ["Clicks", f.clicks, "int"], ["Leads", f.leads, "int"],
-    ["Opt-ins", (DB.hts_optins || []).length, "int"], ["Auto T calls", f.autoCalls, "int"], ["Total calls booked", f.callsBooked, "int"],
+    ["Opt-ins", f.optins || 0, "int"], ["Auto T calls", f.autoCalls, "int"], ["Total calls booked", f.callsBooked, "int"],
     ["TS taken", f.tsTaken, "int"], ["SS booked", f.ssBooked, "int"], ["SS taken", f.ssTaken, "int"], ["Offered", f.offered, "int"],
     ["Closes", f.closes, "int"], ["Revenue booked", f.revenue, "money"], ["New cash", f.newCash, "money"], ["Recurring cash", f.recurring, "money"],
   ];
@@ -1558,15 +1562,22 @@ function funnelBlock(f) {
     <div class="funnel">${steps.map(([lab, v, fmt]) => `<div class="step"><span>${lab}</span><div class="bar"><i style="width:${barW(v, fmt)}%"></i></div><b>${fmt === "money" ? fmtMoney(v, true) : fmtVal(v, "int")}</b></div>`).join("")}</div>
     <div class="tiles" style="margin-top:14px">${tile("ROAS", f.roas === null ? "–" : f.roas.toFixed(2) + "x")}${tile("Cash ROAS", f.cashRoas === null ? "–" : f.cashRoas.toFixed(2) + "x")}${tile("CPL", f.cpl === null ? "–" : fmtMoney(f.cpl))}${tile("CPA", f.cpa === null ? "–" : fmtMoney(f.cpa))}</div></div>`;
 }
+function htsWhen(v) { return sheetSerialToDate(v) || agencyDay(v) || normDate(String(v || "").slice(0, 10)); }
+function htsInSel(v, sel, g) { const d = htsWhen(v); return !!(d && inPeriod(d, sel, g)); }
+function liveSalesRows(table) { return (DB[table] || []).filter((r) => String(r.id || "").indexOf("sample_") !== 0); }
 function pageHTS() {
   const view = UI.htsView || "exec";
   const g = UI.htsGran || "month", sel = htsPeriodKey();
   const rows = dailyInPeriod(htsDaily(), sel, g);
   const f = funnelFromDaily(rows);
-  const sales = (DB.hts_sales || []).filter((r) => inPeriod(sheetSerialToDate(r.date) || r.date, sel, g) || g === "month" && String(r.date).slice(0, 7) === sel);
-  const leads = DB.hts_leads || [];
+  const sales = (DB.hts_sales || []).filter((r) => htsInSel(r.date, sel, g));
+  const leads = (DB.hts_leads || []).filter((r) => htsInSel(r.submittedAt, sel, g));
+  const optins = (DB.hts_optins || []).filter((r) => htsInSel(r.submittedAt, sel, g));
+  const bookings = (DB.hts_bookings || []).filter((r) => htsInSel(r.createdOn, sel, g));
+  const cashfree = (DB.hts_cashfree || []).filter((r) => htsInSel(r.time, sel, g));
+  f.optins = optins.length;
   const ls = leadStats(leads);
-  const cf = cashfreeStats(DB.hts_cashfree || []);
+  const cf = cashfreeStats(cashfree);
   const sla = teamMetrics(hydratedActions(), TODAY, "");
   const live = liveClients();
   const stalled = live.filter((c) => launchInfo(DB, c, TODAY, S).stalled);
@@ -1584,16 +1595,16 @@ function pageHTS() {
   } else if (view === "marketing") {
     body = `${htsPeriodControls()}<p class="sub">Owner: ${h(ownerLine(["USR-003"]))}</p>
     <div class="tiles">${tile("Ad spend", fmtMoney(f.adSpend, true))}${tile("Impressions", fmtVal(f.impressions, "int"))}${tile("Reach", fmtVal(f.reach, "int"))}${tile("Clicks", fmtVal(f.clicks, "int"))}${tile("CPC", f.cpc === null ? "–" : fmtMoney(f.cpc))}${tile("Leads", f.leads)}${tile("CPL", f.cpl === null ? "–" : fmtMoney(f.cpl))}${tile("LP conversion", f.lpConv === null ? "–" : (f.lpConv * 100).toFixed(1) + "%")}${tile("Auto T calls", f.autoCalls)}${tile("Cost / auto call", f.costPerAuto === null ? "–" : fmtMoney(f.costPerAuto))}</div>
-    <div class="cols2" style="margin-top:16px"><div class="card"><h3>Top campaigns</h3>${topUtms(DB.hts_optins, "utmCampaign", 6).map((x) => `<div class="hbar"><span>${h(x.name)}</span><div class="track"><div class="fill" style="width:${Math.min(100, x.n * 18)}%"></div></div><b>${x.n}</b></div>`).join("") || '<p class="muted">No opt-in rows yet.</p>'}</div>
-    <div class="card"><h3>Top creatives</h3>${topUtms(DB.hts_optins, "utmContent", 6).map((x) => `<div class="hbar"><span>${h(x.name)}</span><div class="track"><div class="fill" style="width:${Math.min(100, x.n * 18)}%"></div></div><b>${x.n}</b></div>`).join("") || '<p class="muted">No creatives yet.</p>'}</div></div>
+    <div class="cols2" style="margin-top:16px"><div class="card"><h3>Top campaigns</h3>${topUtms(optins, "utmCampaign", 6).map((x) => `<div class="hbar"><span>${h(x.name)}</span><div class="track"><div class="fill" style="width:${Math.min(100, x.n * 18)}%"></div></div><b>${x.n}</b></div>`).join("") || '<p class="muted">No opt-in rows yet.</p>'}</div>
+    <div class="card"><h3>Top creatives</h3>${topUtms(optins, "utmContent", 6).map((x) => `<div class="hbar"><span>${h(x.name)}</span><div class="track"><div class="fill" style="width:${Math.min(100, x.n * 18)}%"></div></div><b>${x.n}</b></div>`).join("") || '<p class="muted">No creatives yet.</p>'}</div></div>
     ${htsMetaBlock(c)}`;
   } else if (view === "setting") {
     body = `${htsPeriodControls()}<p class="sub">Owner: ${h(ownerLine(["USR-007"]))}</p>
     <div class="tiles">${tile("Calls booked", f.callsBooked)}${tile("Cost / call", f.costPerCall === null ? "–" : fmtMoney(f.costPerCall))}${tile("Contacted", ls.contactedPct === null ? "–" : Math.round(ls.contactedPct * 100) + "%", ls.contacted + " of " + ls.leads)}${tile("Fit / unfit", ls.fit + " / " + ls.unfit)}${tile("TS taken", f.tsTaken)}${tile("Triage no-shows", f.triageNoShows)}${tile("Triage show rate", f.triageShow === null ? "–" : Math.round(f.triageShow * 100) + "%")}${tile("SS booked", f.ssBooked)}</div>
     <div class="section"><h2>Pipeline stages</h2></div>
-    <div class="tbl-wrap"><table class="t"><thead><tr><th>Stage</th><th class="n">Opportunities</th></tr></thead><tbody>${bookingStages(DB.hts_bookings).map((x) => `<tr><td>${h(x.name)}</td><td class="n">${x.n}</td></tr>`).join("") || '<tr><td colspan="2" class="empty">No booking rows yet.</td></tr>'}</tbody></table></div>`;
+    <div class="tbl-wrap"><table class="t"><thead><tr><th>Stage</th><th class="n">Opportunities</th></tr></thead><tbody>${bookingStages(bookings).map((x) => `<tr><td>${h(x.name)}</td><td class="n">${x.n}</td></tr>`).join("") || '<tr><td colspan="2" class="empty">No booking rows yet.</td></tr>'}</tbody></table></div>`;
   } else if (view === "sales") {
-    const br = closerBreakdown(sales.length ? sales : DB.hts_sales);
+    const br = closerBreakdown(sales);
     body = `${htsPeriodControls()}<p class="sub">Owners: ${h(ownerLine(["USR-001", "USR-005", "USR-006"]))}</p>
     <div class="tiles">${tile("SS booked", f.ssBooked)}${tile("SS taken", f.ssTaken)}${tile("Sales show rate", f.salesShow === null ? "–" : Math.round(f.salesShow * 100) + "%")}${tile("Offered", f.offered)}${tile("Sales no-shows", f.salesNoShows)}${tile("Cancelled", f.cancelled)}${tile("Closes", f.closes)}${tile("Close rate", f.closeRate === null ? "–" : Math.round(f.closeRate * 100) + "%")}${tile("CPA", f.cpa === null ? "–" : fmtMoney(f.cpa))}${tile("Revenue booked", fmtMoney(f.revenue, true))}</div>
     <div class="section"><h2>Per closer</h2></div>
@@ -1617,7 +1628,9 @@ function pageHTS() {
   <div class="chips">${views.map(([v, l]) => `<button class="${view === v ? "on" : ""}" onclick="UI.htsView='${v}';rerender()">${l}</button>`).join("")}</div>
   ${body}`;
 }
+function hasLiveSales() { return ["hts_daily", "hts_sales", "hts_leads", "hts_bookings", "hts_cashfree", "hts_optins"].some((t) => liveSalesRows(t).length); }
 async function loadSalesSample() {
+  if (hasLiveSales()) return toast("Live HTS Sales Tracker rows are already loaded. Sample sales data was not written.", true);
   const pack = sampleSalesTracker();
   for (const t of Object.keys(pack)) await saveRecs(t, pack[t]);
   toast("HTS Sales Tracker sample loaded"); rerender();
@@ -1942,7 +1955,7 @@ function rowsEditor(id, cols, rows) {
   return `<div class="tbl-wrap"><table class="t edit-rows" id="${id}"><thead><tr>${cols.map((c) => `<th>${h(c.label)}</th>`).join("")}<th></th></tr></thead><tbody>${rows.map((r) => `<tr>${cols.map((c) => `<td>${c.options ? `<select data-k="${c.k}">${c.options.map(([v, l]) => `<option value="${v}" ${String(r[c.k]) === v ? "selected" : ""}>${l}</option>`).join("")}</select>` : `<input type="${c.type || "text"}" data-k="${c.k}" value="${h(r[c.k])}" style="${c.w ? "width:" + c.w : ""}">`}</td>`).join("")}<td><button class="sm" onclick="this.closest('tr').remove()" title="Remove">✕</button></td></tr>`).join("")}</tbody></table></div>
   <button class="sm" style="margin-top:8px" onclick="addEditorRow('${id}')">+ Add row</button>`;
 }
-function addEditorRow(id) { const tb = document.querySelector("#" + id + " tbody"); const last = tb.lastElementChild; if (!last) return; const c = last.cloneNode(true); c.querySelectorAll("input").forEach((i) => (i.value = "")); tb.appendChild(c); }
+function addEditorRow(id) { const tb = document.querySelector("#" + id + " tbody"); const last = tb.lastElementChild; if (!last) return; const c = last.cloneNode(true); c.querySelectorAll("input").forEach((i) => (i.value = "")); if (id === "ed_users") { const inp = c.querySelector('[data-k="id"]'); if (inp) { inp.readOnly = false; delete inp.dataset.orig; } } tb.appendChild(c); }
 function readEditor(id, cols) { return [...document.querySelectorAll("#" + id + " tbody tr")].map((tr) => { const o = {}; cols.forEach((c) => { const el = tr.querySelector(`[data-k="${c.k}"]`); o[c.k] = c.type === "number" ? num(el.value) : el.value.trim(); }); return o; }).filter((o) => o[cols[0].k]); }
 const PLAN_COLS = [{ k: "name", label: "Plan" }, { k: "price", label: "Price (₹)", type: "number" }, { k: "termDays", label: "Term (days)", type: "number", w: "100px" }, { k: "startsAt", label: "Term starts", options: [["start", "On the start date"], ["first_lead", "At the first lead"]] }];
 const STAGE_COLS = [{ k: "name", label: "Step" }, { k: "days", label: "Days to finish", type: "number", w: "110px" }, { k: "owner", label: "Whose step", options: [["us", "Ours"], ["client", "Client's"]] }];
@@ -1954,6 +1967,12 @@ function setStab(k) {
   UI.filters.stab = k;
   document.querySelectorAll(".stab").forEach((x) => (x.hidden = x.dataset.tab !== k));
   document.querySelectorAll(".stabs button").forEach((b) => b.classList.toggle("active", b.dataset.stab === k));
+}
+function lockUserIds() {
+  document.querySelectorAll("#ed_users tbody tr").forEach((tr) => {
+    const inp = tr.querySelector('[data-k="id"]');
+    if (inp && /^USR-\d+$/i.test(inp.value)) { inp.readOnly = true; inp.dataset.orig = inp.value.toUpperCase(); }
+  });
 }
 function pageSettings() {
   const tk = UI.filters.tpl || "stuck_client";
@@ -2112,10 +2131,11 @@ async function saveSettingsForm() {
   ["agencyName", "ownerEmail", "trackerUrl", "salesSheetId"].forEach((k) => { const el = document.getElementById("s_" + k); if (el) S[k] = el.value.trim(); });
   ["renewalDays", "stuckGraceDays", "budgetDaysWarn", "repeatDays", "newClientDays", "launchDays", "whatsappSetupFee", "whatsappMonthlyFee", "cashfreeMinAmount", "cashfreeClientMinAmount"].forEach((k) => (S[k] = num(document.getElementById("s_" + k).value)));
   S.plans = readEditor("ed_plans", PLAN_COLS); S.stages = readEditor("ed_stages", STAGE_COLS); S.team = readEditor("ed_team", TEAM_COLS); S.sessionTypes = readEditor("ed_sessions", SESSION_COLS).map((t) => Object.assign(t, { key: t.key || normName(t.label).replace(/\s+/g, "_").slice(0, 12) }));
-  const edited = [...document.querySelectorAll("#ed_users tbody tr")].map((tr) => { const o = {}; USER_COLS.forEach((c) => { const el = tr.querySelector(`[data-k="${c.k}"]`); o[c.k] = el ? el.value.trim() : ""; }); return o; }).filter((o) => o.name);
+  const edited = [...document.querySelectorAll("#ed_users tbody tr")].map((tr) => { const o = {}; USER_COLS.forEach((c) => { const el = tr.querySelector(`[data-k="${c.k}"]`); o[c.k] = el ? el.value.trim() : ""; }); const idEl = tr.querySelector('[data-k="id"]'); o.orig = (idEl && idEl.dataset.orig) || ""; return o; }).filter((o) => o.name);
   const kept = [];
   edited.forEach((u) => {
-    const id = /^USR-\d+$/i.test(u.id) ? u.id.toUpperCase() : nextUserId(kept.concat(S.users || []));
+    const locked = /^USR-\d+$/i.test(u.orig) ? u.orig.toUpperCase() : "";
+    const id = locked || (/^USR-\d+$/i.test(u.id) && !(S.users || []).some((x) => x.id === u.id.toUpperCase()) ? u.id.toUpperCase() : nextUserId(kept.concat(S.users || [])));
     kept.push({ id, name: u.name, shortName: firstName(u.name), role: u.role, function: u.function, email: u.email, phone: u.phone, active: u.active !== "false", createdAt: ((S.users || []).find((x) => x.id === id) || {}).createdAt || TODAY });
   });
   S.users = kept.length ? kept : ensureUsers(S.users, S.team);
@@ -2290,8 +2310,10 @@ async function loadDemo() {
   }
   recs.actions.push(completeAction({ id: uid("a"), clientId: recs.clients[0].id, callId: "", text: "Send December cash reconciliation", owner: "Riddhi", dueDate: addDays(TODAY, -1), assignedToId: "USR-008", assignedById: "USR-001", assignedAt: addDays(TODAY, -3) + "T11:00:00.000Z", kind: "reminder", note: "" }, "USR-008", TODAY + "T14:15:00.000Z", TODAY));
   recs.users = (S.users || DEFAULT_USERS).map((u) => Object.assign({}, u, { active: "true" }));
-  const sales = sampleSalesTracker();
-  Object.keys(sales).forEach((t) => { recs[t] = sales[t]; });
+  if (!hasLiveSales()) {
+    const sales = sampleSalesTracker();
+    Object.keys(sales).forEach((t) => { recs[t] = sales[t]; });
+  }
   for (const t of Object.keys(recs)) await saveRecs(t, recs[t]);
   normalise(); location.hash = "#/hts"; render(); toast("Sample data loaded");
 }

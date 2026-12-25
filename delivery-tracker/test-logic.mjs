@@ -188,4 +188,18 @@ assert.equal(L.leadStats(pack.hts_leads).leads, 69);
 assert.ok(L.cashfreeStats(pack.hts_cashfree).success >= 1);
 assert.equal(L.sheetSerialToDate(46357), "2026-12-01");
 
+// Bugbot follow-ups: legacy completions, IST day, negative lead flags, refunds, removed users
+const legacyDone = { id: "old", assignedToId: "USR-002", dueDate: "2026-12-20", done: true };
+assert.equal(L.teamMetrics([legacyDone], today, "USR-002").onTimeRate, 1);
+assert.equal(L.agencyDay("2026-12-24T20:00:00.000Z"), "2026-12-25");
+assert.equal(L.positiveFlag("Not contacted"), false);
+assert.equal(L.positiveFlag("Not booked"), false);
+assert.equal(L.leadStats([{ contacted: "Not contacted", fit: "Not fit", callBooked: "Not booked" }]).contacted, 0);
+assert.equal(L.leadStats([{ contacted: "Not contacted", fit: "Not fit", callBooked: "Not booked" }]).fit, 0);
+assert.equal(L.cashfreeStats([{ status: "SUCCESS", refunded: "true", txnAmount: 97, captured: 1 }]).success, 0);
+assert.equal(L.cashfreeStats([{ status: "SUCCESS", refunded: "true", txnAmount: 97, captured: 1 }]).refunded, 1);
+const keptUsers = L.ensureUsers([{ id: "USR-001", name: "Suraj More", shortName: "Suraj", active: true }], [{ name: "Pawan" }]);
+assert.equal(keptUsers.some((u) => u.name === "Pawan"), false);
+assert.ok(String(pack.hts_daily[0].id).startsWith("sample_"));
+
 console.log("logic tests passed");

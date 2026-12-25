@@ -924,9 +924,8 @@ function cloneUser(u) {
   return { id: u.id, name: u.name || "", shortName: u.shortName || firstName(u.name), role: u.role || "", function: u.function || "", email: u.email || "", phone: u.phone || "", active: u.active === undefined || u.active === "" ? true : truthy(u.active) || u.active === true, createdAt: u.createdAt || "" };
 }
 function ensureUsers(users, team) {
-  var out = (users && users.length ? users : DEFAULT_USERS).map(cloneUser);
-  var seen = {};
-  out.forEach(function (u) { if (u.id) seen[u.id] = 1; });
+  var seeded = !(users && users.length);
+  var out = (seeded ? DEFAULT_USERS : users).map(cloneUser);
   (team || []).forEach(function (t) {
     if (!t || !t.name) return;
     var hit = out.filter(function (u) { return namesMatch(u.name, t.name) || namesMatch(u.shortName, t.name); })[0];
@@ -935,6 +934,8 @@ function ensureUsers(users, team) {
       if (t.phone && !hit.phone) hit.phone = t.phone;
       return;
     }
+    // Only invent a User ID for a leftover team name on first seed. A removed user stays removed.
+    if (!seeded) return;
     var id = nextUserId(out);
     out.push(cloneUser({ id: id, name: t.name, shortName: firstName(t.name), role: "", function: "", email: t.email || "", phone: t.phone || "", active: true, createdAt: "" }));
   });
@@ -985,6 +986,15 @@ function hoursBetween(a, b) {
   var ta = Date.parse(a), tb = Date.parse(b);
   if (!isFinite(ta) || !isFinite(tb)) return null;
   return (tb - ta) / 36e5;
+}
+// Calendar day in India (UTC+05:30). Date-only strings stay as-is.
+function agencyDay(iso) {
+  if (!iso) return "";
+  var s = String(iso);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  var t = Date.parse(s);
+  if (!isFinite(t)) return normDate(s);
+  return new Date(t + 5.5 * 3600e3).toISOString().slice(0, 10);
 }
 function hydrateAction(a, today, users) {
   var o = {}; for (var k in a) o[k] = a[k];
@@ -1043,7 +1053,9 @@ function teamMetrics(actions, today, userId) {
   var overdue = open.filter(function (a) { return a.dueDate && normDate(a.dueDate) < today; });
   var onTime = completed.filter(function (a) {
     if (!a.dueDate) return true;
-    var doneDay = a.completedAt ? normDate(a.completedAt) : "";
+    // Completions saved before timestamps existed have no completedAt: do not treat them as late.
+    if (!a.completedAt) return true;
+    var doneDay = agencyDay(a.completedAt);
     return doneDay && doneDay <= normDate(a.dueDate);
   });
   var stages = { due_today: 0, overdue_1_2: 0, overdue_3_4: 0, critical: 0, on_track: 0 };
@@ -1070,6 +1082,12 @@ function sheetSerialToDate(v) {
   return normDate(s.slice(0, 10));
 }
 function yesish(v) { return /^(y|yes|true|1|showed|closed|fit)$/i.test(String(v || "").trim()) || truthy(v); }
+function positiveFlag(v) {
+  var s = String(v || "").trim().toLowerCase();
+  if (!s) return false;
+  if (/^(n|no|false|0)$/.test(s) || /\bnot\b/.test(s) || /unfit|un-?contacted|un-?booked/.test(s)) return false;
+  return yesish(v) || /^(fit|contacted|booked|paid|success)$/.test(s);
+}
 function funnelFromDaily(rows) {
   var a = { adSpend: 0, impressions: 0, reach: 0, clicks: 0, leads: 0, autoCalls: 0, callsBooked: 0, tsTaken: 0, ssBooked: 0, ssTaken: 0, offered: 0, triageNoShows: 0, salesNoShows: 0, cancelled: 0, closes: 0, revenue: 0, newCash: 0, recurring: 0, days: 0 };
   (rows || []).forEach(function (r) {
@@ -1112,9 +1130,9 @@ function closerBreakdown(sales) {
 function leadStats(leads) {
   var n = (leads || []).length, contacted = 0, fit = 0, unfit = 0, booked = 0;
   (leads || []).forEach(function (r) {
-    if (yesish(r.contacted) || /contacted|yes/i.test(r.contacted)) contacted++;
-    if (/unfit/i.test(r.fit)) unfit++; else if (/fit/i.test(r.fit) || yesish(r.fit)) fit++;
-    if (yesish(r.callBooked) || /booked|yes/i.test(r.callBooked)) booked++;
+    if (positiveFlag(r.contacted)) contacted++;
+    if (/unfit|not fit/i.test(r.fit)) unfit++; else if (positiveFlag(r.fit) || /^fit$/i.test(String(r.fit || "").trim())) fit++;
+    if (positiveFlag(r.callBooked)) booked++;
   });
   return { leads: n, contacted: contacted, contactedPct: n ? contacted / n : null, fit: fit, unfit: unfit, booked: booked };
 }
@@ -1124,8 +1142,9 @@ function cashfreeStats(rows) {
     o.total++;
     var st = String(r.status || "").toUpperCase();
     var amt = num(r.txnAmount || r.amount);
-    if (/REFUND/.test(st) || yesish(r.refunded)) { o.refunded++; }
-    if (st === "SUCCESS" || yesish(r.captured)) { o.success++; o.successAmt += amt; }
+    var refunded = /REFUND/.test(st) || yesish(r.refunded) || /^true$/i.test(String(r.refunded || ""));
+    if (refunded) { o.refunded++; }
+    else if (st === "SUCCESS" || yesish(r.captured)) { o.success++; o.successAmt += amt; }
     else { o.failed++; o.failAmt += amt; }
     var m = r.mode || "Other"; o.modes[m] = (o.modes[m] || 0) + 1;
   });
@@ -1172,7 +1191,7 @@ function sampleSalesTracker() {
   var daily = dailyRaw.map(function (r, i) {
     var spend = r[1], leads = r[2], clicks = r[5];
     return {
-      id: "htsd_" + r[0], date: r[0], adSpend: spend, leads: leads, cpl: leads ? spend / leads : "", impressions: r[3], reach: r[4], clicks: clicks,
+      id: "sample_htsd_" + r[0], date: r[0], adSpend: spend, leads: leads, cpl: leads ? spend / leads : "", impressions: r[3], reach: r[4], clicks: clicks,
       cpc: clicks ? spend / clicks : "", lpConv: clicks ? leads / clicks : "", autoCalls: r[6], costPerAuto: r[6] ? spend / r[6] : "",
       callsBooked: r[7], costPerCall: r[7] ? spend / r[7] : "", tsTaken: r[8], ssBooked: r[9], ssTaken: r[10], offered: r[10],
       triageNoShows: r[11], salesNoShows: r[12], cancelled: r[13], closes: r[14], cpa: r[14] ? spend / r[14] : "",
@@ -1188,7 +1207,7 @@ function sampleSalesTracker() {
     for (var i = 0; i < n; i++) {
       var closed = i < num(d.closes);
       sales.push({
-        id: "htss_" + (++si), date: d.date, outcome: closed ? "Closed" : "Follow up", name: "Prospect " + si, contact: "", email: "",
+        id: "sample_htss_" + (++si), date: d.date, outcome: closed ? "Closed" : "Follow up", name: "Prospect " + si, contact: "", email: "",
         source: "Strategy call", closer: closers[si % 3], grading: closed ? "A" : "B", salesNotes: closed ? "Offer accepted" : "Needs a second conversation",
         loopingNotes: "", looping: "", tShowed: "Yes", sBooked: "Yes", sShowed: num(d.ssTaken) ? "Yes" : "No", closed: closed ? "Yes" : "No",
         quality: closed ? "High" : "Medium", recording: "", comment: "",
@@ -1199,33 +1218,33 @@ function sampleSalesTracker() {
   for (var li = 1; li <= 69; li++) {
     var day = daily[(li - 1) % daily.length].date;
     leads.push({
-      id: "htsl_" + li, submittedAt: day + " 11:00", name: "Lead " + li, phone: "", email: "",
+      id: "sample_htsl_" + li, submittedAt: day + " 11:00", name: "Lead " + li, phone: "", email: "",
       callBooked: li <= 37 ? "Yes" : "No", contacted: li <= 58 ? "Yes" : "No", fit: li % 7 === 0 ? "Unfit" : "Fit",
       grade: li % 7 === 0 ? "C" : li % 3 === 0 ? "A" : "B", remarks: "", challenge: "Wants a predictable client pipeline", recording: "",
     });
   }
   var bookings = [
-    { id: "htsb_1", opportunity: "Strategy call", contact: "Prospect A", phone: "", email: "", pipeline: "HTS | Strategy Call", stage: "Opt-in form filled", leadValue: 0, source: "Form", assigned: "Anjali", createdOn: "2026-12-23", updatedOn: "2026-12-23", status: "open", notes: "", tags: "opt-in" },
-    { id: "htsb_2", opportunity: "Strategy call", contact: "Prospect B", phone: "", email: "", pipeline: "HTS | Strategy Call", stage: "Appointment Scheduled", leadValue: 0, source: "Form", assigned: "Suraj More", createdOn: "2026-12-22", updatedOn: "2026-12-23", status: "open", notes: "", tags: "hts_appt_booked" },
-    { id: "htsb_3", opportunity: "Strategy call", contact: "Prospect C", phone: "", email: "", pipeline: "HTS | Strategy Call", stage: "Triage done", leadValue: 0, source: "Form", assigned: "Anjali", createdOn: "2026-12-20", updatedOn: "2026-12-21", status: "open", notes: "", tags: "" },
-    { id: "htsb_4", opportunity: "VIP close", contact: "Prospect D", phone: "", email: "", pipeline: "HTS | Strategy Call", stage: "Closed won", leadValue: 149999, source: "Form", assigned: "Shivani", createdOn: "2026-12-18", updatedOn: "2026-12-19", status: "won", notes: "", tags: "" },
+    { id: "sample_htsb_1", opportunity: "Strategy call", contact: "Prospect A", phone: "", email: "", pipeline: "HTS | Strategy Call", stage: "Opt-in form filled", leadValue: 0, source: "Form", assigned: "Anjali", createdOn: "2026-12-23", updatedOn: "2026-12-23", status: "open", notes: "", tags: "opt-in" },
+    { id: "sample_htsb_2", opportunity: "Strategy call", contact: "Prospect B", phone: "", email: "", pipeline: "HTS | Strategy Call", stage: "Appointment Scheduled", leadValue: 0, source: "Form", assigned: "Suraj More", createdOn: "2026-12-22", updatedOn: "2026-12-23", status: "open", notes: "", tags: "hts_appt_booked" },
+    { id: "sample_htsb_3", opportunity: "Strategy call", contact: "Prospect C", phone: "", email: "", pipeline: "HTS | Strategy Call", stage: "Triage done", leadValue: 0, source: "Form", assigned: "Anjali", createdOn: "2026-12-20", updatedOn: "2026-12-21", status: "open", notes: "", tags: "" },
+    { id: "sample_htsb_4", opportunity: "VIP close", contact: "Prospect D", phone: "", email: "", pipeline: "HTS | Strategy Call", stage: "Closed won", leadValue: 149999, source: "Form", assigned: "Shivani", createdOn: "2026-12-18", updatedOn: "2026-12-19", status: "won", notes: "", tags: "" },
   ];
   var cashfree = [
-    { id: "htsc_1", time: "2026-12-23 10:12", orderId: "CF-opt-1", amount: 97, phone: "", mode: "UPI", status: "SUCCESS", failure: "", refunded: "false", txnAmount: 97, captured: 1 },
-    { id: "htsc_2", time: "2026-12-23 09:40", orderId: "CF-opt-2", amount: 97, phone: "", mode: "UPI", status: "SUCCESS", failure: "", refunded: "false", txnAmount: 97, captured: 1 },
-    { id: "htsc_3", time: "2026-12-22 18:05", orderId: "CF-fee-1", amount: 35400, phone: "", mode: "UPI", status: "SUCCESS", failure: "", refunded: "false", txnAmount: 35400, captured: 1 },
-    { id: "htsc_4", time: "2026-12-22 16:20", orderId: "CF-fee-2", amount: 5000, phone: "", mode: "CREDIT_CARD", status: "SUCCESS", failure: "", refunded: "false", txnAmount: 5000, captured: 1 },
-    { id: "htsc_5", time: "2026-12-21 12:00", orderId: "CF-fail-1", amount: 97, phone: "", mode: "UPI", status: "FAILED", failure: "Insufficient funds", refunded: "false", txnAmount: 0, captured: 0 },
-    { id: "htsc_6", time: "2026-12-20 14:10", orderId: "CF-ref-1", amount: 97, phone: "", mode: "UPI", status: "SUCCESS", failure: "", refunded: "true", txnAmount: 97, captured: 1 },
+    { id: "sample_htsc_1", time: "2026-12-23 10:12", orderId: "CF-opt-1", amount: 97, phone: "", mode: "UPI", status: "SUCCESS", failure: "", refunded: "false", txnAmount: 97, captured: 1 },
+    { id: "sample_htsc_2", time: "2026-12-23 09:40", orderId: "CF-opt-2", amount: 97, phone: "", mode: "UPI", status: "SUCCESS", failure: "", refunded: "false", txnAmount: 97, captured: 1 },
+    { id: "sample_htsc_3", time: "2026-12-22 18:05", orderId: "CF-fee-1", amount: 35400, phone: "", mode: "UPI", status: "SUCCESS", failure: "", refunded: "false", txnAmount: 35400, captured: 1 },
+    { id: "sample_htsc_4", time: "2026-12-22 16:20", orderId: "CF-fee-2", amount: 5000, phone: "", mode: "CREDIT_CARD", status: "SUCCESS", failure: "", refunded: "false", txnAmount: 5000, captured: 1 },
+    { id: "sample_htsc_5", time: "2026-12-21 12:00", orderId: "CF-fail-1", amount: 97, phone: "", mode: "UPI", status: "FAILED", failure: "Insufficient funds", refunded: "false", txnAmount: 0, captured: 0 },
+    { id: "sample_htsc_6", time: "2026-12-20 14:10", orderId: "CF-ref-1", amount: 97, phone: "", mode: "UPI", status: "SUCCESS", failure: "", refunded: "true", txnAmount: 97, captured: 1 },
   ];
   var optins = [
-    { id: "htso_1", name: "Opt-in 1", phone: "", email: "", utmSource: "ig", utmMedium: "paid_social", utmCampaign: "HTS | Sales | ₹199 Strategy Call | COLD | IN", utmContent: "HTS | Team Backed Growth | Video 04", utmTerm: "India | Broad | 25-55", paymentStatus: "", submittedAt: "2026-12-21" },
-    { id: "htso_2", name: "Opt-in 2", phone: "", email: "", utmSource: "fb", utmMedium: "paid_social", utmCampaign: "HTS | Sales | ₹199 Strategy Call | COLD | IN", utmContent: "HTS | Done For You Team | Static", utmTerm: "India | Broad | 25-55", paymentStatus: "", submittedAt: "2026-12-21" },
-    { id: "htso_3", name: "Opt-in 3", phone: "", email: "", utmSource: "ig", utmMedium: "paid_social", utmCampaign: "HTS | Sales | ₹199 Strategy Call | COLD | IN", utmContent: "HTS | Team Backed Growth | Video 04", utmTerm: "India | Broad | 25-55", paymentStatus: "paid", submittedAt: "2026-12-20" },
-    { id: "htso_4", name: "Opt-in 4", phone: "", email: "", utmSource: "fb", utmMedium: "paid_social", utmCampaign: "HTS | Sales | ₹199 Strategy Call | COLD | IN", utmContent: "ad_V3", utmTerm: "India | Broad | 25-55", paymentStatus: "", submittedAt: "2026-12-20" },
-    { id: "htso_5", name: "Opt-in 5", phone: "", email: "", utmSource: "ig", utmMedium: "paid_social", utmCampaign: "HTS | Sales | ₹199 Strategy Call | COLD | IN", utmContent: "HTS | Team Backed Growth | Video 04", utmTerm: "India | Broad | 25-55", paymentStatus: "paid", submittedAt: "2026-12-19" },
+    { id: "sample_htso_1", name: "Opt-in 1", phone: "", email: "", utmSource: "ig", utmMedium: "paid_social", utmCampaign: "HTS | Sales | ₹199 Strategy Call | COLD | IN", utmContent: "HTS | Team Backed Growth | Video 04", utmTerm: "India | Broad | 25-55", paymentStatus: "", submittedAt: "2026-12-21" },
+    { id: "sample_htso_2", name: "Opt-in 2", phone: "", email: "", utmSource: "fb", utmMedium: "paid_social", utmCampaign: "HTS | Sales | ₹199 Strategy Call | COLD | IN", utmContent: "HTS | Done For You Team | Static", utmTerm: "India | Broad | 25-55", paymentStatus: "", submittedAt: "2026-12-21" },
+    { id: "sample_htso_3", name: "Opt-in 3", phone: "", email: "", utmSource: "ig", utmMedium: "paid_social", utmCampaign: "HTS | Sales | ₹199 Strategy Call | COLD | IN", utmContent: "HTS | Team Backed Growth | Video 04", utmTerm: "India | Broad | 25-55", paymentStatus: "paid", submittedAt: "2026-12-20" },
+    { id: "sample_htso_4", name: "Opt-in 4", phone: "", email: "", utmSource: "fb", utmMedium: "paid_social", utmCampaign: "HTS | Sales | ₹199 Strategy Call | COLD | IN", utmContent: "ad_V3", utmTerm: "India | Broad | 25-55", paymentStatus: "", submittedAt: "2026-12-20" },
+    { id: "sample_htso_5", name: "Opt-in 5", phone: "", email: "", utmSource: "ig", utmMedium: "paid_social", utmCampaign: "HTS | Sales | ₹199 Strategy Call | COLD | IN", utmContent: "HTS | Team Backed Growth | Video 04", utmTerm: "India | Broad | 25-55", paymentStatus: "paid", submittedAt: "2026-12-19" },
   ];
   return { hts_daily: daily, hts_sales: sales, hts_leads: leads, hts_bookings: bookings, hts_cashfree: cashfree, hts_optins: optins };
 }
 
-if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch };
+if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, agencyDay: agencyDay, positiveFlag: positiveFlag };
