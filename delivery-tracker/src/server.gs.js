@@ -78,6 +78,7 @@ function setup() {
   if (!props().getProperty("GHL_LOCATION_ID")) props().setProperty("GHL_LOCATION_ID", GHL_DEFAULT_LOCATION_ID);
   if (!props().getProperty("GHL_PIPELINE_ID")) props().setProperty("GHL_PIPELINE_ID", GHL_DEFAULT_PIPELINE_ID);
   if (!props().getProperty("HTS_META_ACCOUNT")) props().setProperty("HTS_META_ACCOUNT", HTS_META_ACCOUNT);
+  ensureAnalyserCodes();
   try { ScriptApp.newTrigger("onOpen").forSpreadsheet(book).onOpen().create(); } catch (e) { Logger.log("No Sheet menu (" + e.message + ")"); }
   Logger.log("Setup done. Passcode: " + props().getProperty("PASSCODE"));
   alertUi("Setup done.\n\nPasscode for the tracker: " + props().getProperty("PASSCODE") + "\n\nNext: Deploy > New deployment > Web app (Execute as Me, Anyone).");
@@ -169,14 +170,118 @@ function patchClients(updates) {
   return n;
 }
 
+function analyserToday() {
+  var S = settingsFrom({ settings: readTable("settings") });
+  return todayStr(S);
+}
+function ensureAnalyserCodes() {
+  var rows = readTable("clients");
+  var used = usedAnalyserCodes(rows);
+  var dirty = [];
+  rows.forEach(function (c) {
+    if (c.plan === "Internal") return;
+    var next = ensureClientAnalyser(c, used);
+    if (next.changed) dirty.push(next.client);
+  });
+  if (dirty.length) upsertMany("clients", dirty);
+  return dirty.length;
+}
+function analyserPayload(src) {
+  src = src || {};
+  var out = {};
+  for (var k in src) out[k] = src[k];
+  if (src.parameter) for (var p in src.parameter) if (out[p] === undefined) out[p] = src.parameter[p];
+  return out;
+}
+function analyserRateKeys(q) {
+  q = q || {};
+  var keys = [];
+  var id = String(q.client_id || q.clientId || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 80);
+  var email = String(q.email || q.client_email || "").trim().toLowerCase().replace(/[^a-z0-9@._-]/g, "").slice(0, 80);
+  if (id) keys.push("anl_id_" + id);
+  if (email) keys.push("anl_em_" + email);
+  if (!keys.length) keys.push("anl_unknown");
+  return keys;
+}
+function analyserGlobalBusy() {
+  var cache = CacheService.getScriptCache();
+  var n = Number(cache.get("anl_global") || 0) + 1;
+  cache.put("anl_global", String(n), 60);
+  return n > 40;
+}
+function analyserLocked(q) {
+  var cache = CacheService.getScriptCache();
+  return analyserRateKeys(q).some(function (k) { return Number(cache.get(k) || 0) >= 8; });
+}
+function analyserPrecheck(q) {
+  q = analyserPayload(q);
+  if (analyserGlobalBusy()) return analyserDenied();
+  return null;
+}
+function analyserFail(q) {
+  var cache = CacheService.getScriptCache();
+  analyserRateKeys(q).forEach(function (k) { cache.put(k, String(Number(cache.get(k) || 0) + 1), 900); });
+}
+function analyserClearFails(q) {
+  var cache = CacheService.getScriptCache();
+  analyserRateKeys(q).forEach(function (k) { cache.remove(k); });
+}
+function checkClientAccessApi(q) {
+  q = analyserPayload(q);
+  var db = { clients: readTable("clients") };
+  var S = settingsFrom({ settings: readTable("settings") });
+  var result = checkClientAccess(db, q, analyserToday(), S);
+  // A correct code always gets through, so a stranger cannot lock a client out by guessing.
+  if (result.allowed || (result.reason && result.reason !== "Access denied")) { analyserClearFails(q); return result; }
+  if (analyserLocked(q)) return analyserDenied();
+  analyserFail(q);
+  return result;
+}
+function appendAnalyserLog(row) {
+  var sh = sheetFor("call_analyser_logs");
+  var h = headers(sh);
+  var missing = SCHEMA.call_analyser_logs.filter(function (c) { return h.indexOf(c) < 0; });
+  if (missing.length) { sh.getRange(1, h.length + 1, 1, missing.length).setValues([missing]).setFontWeight("bold").setBackground("#14172f").setFontColor("#ffffff"); h = h.concat(missing); }
+  var range = sh.getRange(sh.getLastRow() + 1, 1, 1, h.length);
+  range.setNumberFormat("@");
+  range.setValues([toRow(h, row).map(sheetSafe)]);
+}
+function findAnalyserLog(id) {
+  return readTable("call_analyser_logs").filter(function (r) { return String(r.id) === String(id); })[0] || null;
+}
+function logCallAnalyserApi(q) {
+  q = analyserPayload(q);
+  var access = checkClientAccessApi(q);
+  if (!access.allowed) return { ok: false, allowed: false, reason: access.reason || "Access denied" };
+  var client = findClientForAnalyser({ clients: readTable("clients") }, { client_id: access.client_id, email: access.email });
+  var row = analyserLogFromPayload(q, client);
+  if (!row.created_at) row.created_at = Utilities.formatDate(new Date(), (settingsFrom({ settings: readTable("settings") }).timezone) || Session.getScriptTimeZone(), "yyyy-MM-dd'T'HH:mm:ss");
+  if (!row.client_id) return { ok: false, allowed: false, reason: "Access denied" };
+  var existing = findAnalyserLog(row.id);
+  if (existing) {
+    if (String(existing.client_id || existing.clientId) !== String(row.client_id)) return { ok: false, allowed: false, reason: "Access denied" };
+    return { ok: true, allowed: true, id: existing.id, client_id: row.client_id, duplicate: true };
+  }
+  appendAnalyserLog(row);
+  return { ok: true, allowed: true, id: row.id, client_id: row.client_id };
+}
+function withAnalyserLock(fn) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try { return fn(); }
+  finally { try { lock.releaseLock(); } catch (e) {} }
+}
+
 function doGet(e) {
   try {
+    var action = e && e.parameter && e.parameter.action;
+    if (action === "checkClientAccess" || action === "logCallAnalyser") return json({ ok: false, allowed: false, reason: "Use POST so the access code is not written into the URL." });
     var role = checkKey(e.parameter.key);
     var teamKeys = {}; try { teamKeys = role === "full" ? JSON.parse(props().getProperty("TEAM_KEYS") || "{}") : {}; } catch (e2) { teamKeys = {}; }
     return json({
       ok: true, data: readAll(), metaToken: !!props().getProperty("META_TOKEN"), cashfree: !!props().getProperty("CASHFREE_CLIENT_ID"),
       zoom: !!props().getProperty("ZOOM_CLIENT_ID"), ghl: !!props().getProperty("GHL_API_TOKEN"), teamKeys: teamKeys,
-      scriptVersion: 3, lastSync: lastSyncStatus(),
+      scriptVersion: 4, lastSync: lastSyncStatus(),
       ghlLocationId: props().getProperty("GHL_LOCATION_ID") || GHL_DEFAULT_LOCATION_ID,
       ghlPipelineId: props().getProperty("GHL_PIPELINE_ID") || GHL_DEFAULT_PIPELINE_ID,
       htsMetaAccount: "act_" + htsMetaAccountId(props().getProperty("HTS_META_ACCOUNT") || HTS_META_ACCOUNT),
@@ -188,6 +293,14 @@ function doPost(e) {
   var lock = LockService.getScriptLock();
   try {
     var b = JSON.parse(e.postData.contents);
+    if (b.action === "checkClientAccess" || b.action === "logCallAnalyser") {
+      var blocked = analyserPrecheck(b);
+      if (blocked) return json(blocked);
+      if (b.action === "checkClientAccess") return json(checkClientAccessApi(b));
+      lock.waitLock(20000);
+      return json(logCallAnalyserApi(b));
+    }
+    // lock is released in finally
     var role = checkKey(b.key);
     if (role === "sync" && !(b.action === "metaFunds" || (b.action === "bulk" && b.table === "meta"))) throw new Error("The sync key can only write Meta data");
     lock.waitLock(20000);
@@ -211,7 +324,7 @@ function doPost(e) {
       var removed = {};
       TABLES.forEach(function (t) {
         if (t === "settings") return;
-        removed[t] = deleteRowsWhere(t, t === "clients" ? function (r) { return !!keepIds[String(r.id)]; } : function (r) { return !r.clientId || !!keepIds[String(r.clientId)]; });
+        removed[t] = deleteRowsWhere(t, t === "clients" ? function (r) { return !!keepIds[String(r.id)]; } : function (r) { var cid = r.clientId || r.client_id; return !cid || !!keepIds[String(cid)]; });
       });
       return json({ ok: true, removed: removed });
     }
@@ -285,7 +398,7 @@ function syncMeta(days) {
   var since = addDays(today, -back), until = addDays(today, -1);
   var rows = [], errors = [], funds = [];
   (db.clients || []).forEach(function (c) {
-    if (!c.adAccountId || c.status === "churned") return;
+    if (!c.adAccountId || leftProgram(c)) return;
     var acct = String(c.adAccountId).replace(/^act_/, "");
     try { // funds left = account spending limit minus amount spent (Meta returns these in paise)
       var a = JSON.parse(UrlFetchApp.fetch("https://graph.facebook.com/" + (S.metaApiVersion || "v26.0") + "/act_" + acct + "?fields=spend_cap,amount_spent&access_token=" + encodeURIComponent(token), { muteHttpExceptions: true }).getContentText());

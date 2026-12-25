@@ -2,7 +2,7 @@
 // Plain JavaScript only (no DOM, no browser APIs), so it runs in both places.
 
 var SCHEMA = {
-  clients: ["id", "name", "business", "email", "phone", "aliases", "plan", "manager", "startDate", "firstLeadDate", "endDate", "contractValue", "adAccountId", "metaFundsLeft", "metaFundsAt", "status", "notes", "createdAt", "formResponseId", "whatsappSince", "whatsappUntil"],
+  clients: ["id", "name", "business", "email", "phone", "aliases", "plan", "manager", "startDate", "firstLeadDate", "endDate", "contractValue", "adAccountId", "metaFundsLeft", "metaFundsAt", "status", "notes", "createdAt", "formResponseId", "whatsappSince", "whatsappUntil", "analyser_code", "analyser_access"],
   milestones: ["id", "clientId", "order", "stage", "owner", "assignee", "dueDate", "doneDate", "doneAt", "delayBy", "delayReason", "notes"],
   calls: ["id", "clientId", "date", "status", "attendees", "discussed", "notes"],
   actions: ["id", "clientId", "callId", "text", "owner", "dueDate", "done", "assignedToId", "assignedById", "assignedAt", "completedById", "completedAt", "pendingStage", "kind", "note"],
@@ -21,6 +21,7 @@ var SCHEMA = {
   hts_bookings: ["id", "opportunity", "contact", "phone", "email", "pipeline", "stage", "leadValue", "source", "assigned", "createdOn", "updatedOn", "status", "notes", "tags", "last_note"],
   hts_cashfree: ["id", "time", "orderId", "amount", "phone", "mode", "status", "failure", "refunded", "txnAmount", "captured"],
   hts_optins: ["id", "name", "phone", "email", "utmSource", "utmMedium", "utmCampaign", "utmContent", "utmTerm", "paymentStatus", "submittedAt"],
+  call_analyser_logs: ["id", "client_id", "client_name", "client_email", "activity_type", "call_type", "duration_minutes", "score", "feedback_applied", "feedback_total", "prospect_type", "blind_spots", "created_at"],
 };
 
 var DEFAULT_SETTINGS = {
@@ -231,10 +232,17 @@ function settingsFrom(db) {
 
 // ---------- clients ----------
 function byClient(db, table, cid) { return (db[table] || []).filter(function (r) { return r.clientId === cid; }); }
+function leftProgram(c) {
+  var s = String(c && c.status || "").trim().toLowerCase();
+  return s === "churned" || s === "cancelled" || s === "canceled" || s === "dropped" || s === "inactive";
+}
 function lifecycle(c, today, S) {
   if (c.plan === "Internal") return "Our business"; // HT Syndicate's own entry (our ad account), never a live client
-  if (c.status === "churned") return "Churned";
-  if (c.status === "paused") return "Paused";
+  if (leftProgram(c)) {
+    var left = String(c.status || "").trim().toLowerCase();
+    return left === "cancelled" || left === "canceled" ? "Cancelled" : "Churned";
+  }
+  if (String(c.status || "").trim().toLowerCase() === "paused") return "Paused";
   if (c.startDate && daysBetween(today, c.startDate) > 0) return "Starting soon";
   if (c.endDate) {
     var left = daysBetween(today, c.endDate);
@@ -250,7 +258,7 @@ function dedupeMeta(rows) {
   rows.forEach(function (r) { if (String(r.id).indexOf("mcpw_") !== 0) daily[r.clientId + "|" + weekStart(normDate(r.date))] = true; });
   return rows.filter(function (r) { return String(r.id).indexOf("mcpw_") !== 0 || !daily[r.clientId + "|" + normDate(r.date)]; });
 }
-function isLive(c, today, S) { var l = lifecycle(c, today, S); return l !== "Churned" && l !== "Term ended" && l !== "Our business"; }
+function isLive(c, today, S) { var l = lifecycle(c, today, S); return l !== "Churned" && l !== "Cancelled" && l !== "Term ended" && l !== "Our business"; }
 
 // ---------- milestones ----------
 function clientMilestones(db, cid) {
@@ -327,7 +335,7 @@ function teamMatcher(S, hosts) {
 }
 // Who was expected at a group session: clients live on that date (started, not ended, not churned/paused).
 function expectedAt(c, date) {
-  if (c.status === "churned" || c.status === "paused") return false;
+  if (leftProgram(c) || String(c.status || "").trim().toLowerCase() === "paused") return false;
   if (c.startDate && normDate(c.startDate) > date) return false;
   if (c.endDate && normDate(c.endDate) < date) return false;
   return true;
@@ -376,7 +384,7 @@ function whatsappCharges(db, S, today) {
   var out = [], setup = num(S.whatsappSetupFee), monthly = num(S.whatsappMonthlyFee);
   (db.clients || []).forEach(function (c) {
     var since = normDate(c.whatsappSince); if (!since || since > today) return;
-    var until = normDate(c.whatsappUntil) || (c.status === "churned" || c.status === "paused" ? today : "");
+    var until = normDate(c.whatsappUntil) || (leftProgram(c) || String(c.status || "").trim().toLowerCase() === "paused" ? today : "");
     var add = function (id, desc, amount, due) { if (!have[id] && amount > 0) out.push({ id: id, clientId: c.id, kind: "whatsapp", description: desc, amount: amount, dueDate: due, paidAmount: "", paidDate: "", method: "", notes: "Added automatically" }); };
     add("p_wa_" + c.id + "_setup", "WhatsApp automation setup", setup, since);
     for (var k = 1; k < 120; k++) {
@@ -528,6 +536,7 @@ function formIntake(db, responses, S, skip, makeId) {
   var defPlan = ((S && S.plans) || []).filter(function (p) { return /vip/i.test(p.name); })[0] || ((S && S.plans) || [])[0] || { name: "", price: 0 };
   var byEmail = {}, byName = {}, byForm = {};
   (db.clients || []).forEach(function (c) { if (c.email) byEmail[String(c.email).toLowerCase()] = c; byName[normName(c.name)] = c; if (c.formResponseId) byForm[c.formResponseId] = c; });
+  var usedCodes = usedAnalyserCodes((db.clients || []).concat(out.clients));
   (responses || []).forEach(function (r) {
     if (!r || !r.id || byForm[r.id] || (skip && skip[r.id])) return;
     var name = formAnswer(r, /full name|your name|^name$/i);
@@ -538,7 +547,7 @@ function formIntake(db, responses, S, skip, makeId) {
     var c = (email && byEmail[email]) || (name && byName[normName(name)]);
     var isNew = !c;
     if (isNew) {
-      c = { id: makeId("c", r.id), name: name || email, business: formAnswer(r, /brand|business name/i), email: email, phone: formAnswer(r, /whatsapp|phone|mobile/i), aliases: "", plan: defPlan.name, manager: "", startDate: date, firstLeadDate: "", endDate: "", contractValue: num(defPlan.price) || "", adAccountId: "", status: "active", notes: "Added automatically from the onboarding form.", createdAt: date, formResponseId: r.id };
+      c = { id: makeId("c", r.id), name: name || email, business: formAnswer(r, /brand|business name/i), email: email, phone: formAnswer(r, /whatsapp|phone|mobile/i), aliases: "", plan: defPlan.name, manager: "", startDate: date, firstLeadDate: "", endDate: "", contractValue: num(defPlan.price) || "", adAccountId: "", status: "active", notes: "Added automatically from the onboarding form.", createdAt: date, formResponseId: r.id, analyser_code: newAnalyserCode(usedCodes), analyser_access: "auto" };
       out.clients.push(c); byEmail[email] = c; byName[normName(c.name)] = c;
       if (num(defPlan.price) > 0) out.payments.push({ id: makeId("p", r.id), clientId: c.id, kind: "new", description: defPlan.name + " fee", amount: num(defPlan.price), dueDate: "", paidAmount: "", paidDate: "", method: "", notes: "Added automatically from the onboarding form (" + date + "); set the due date for the remaining amount", slots: "" });
     } else if (!c.formResponseId) {
@@ -622,7 +631,7 @@ function computeReminders(db, today, S) {
     });
   }
   (db.clients || []).forEach(function (c) {
-    if (c.status === "churned" || c.status === "paused") return;
+    if (leftProgram(c) || String(c.status || "").trim().toLowerCase() === "paused") return;
     var mgr = teamEmail(S, c.manager);
     var internal = [mgr, S.ownerEmail].filter(Boolean).join(",");
     // 1. stuck at a milestone
@@ -817,7 +826,7 @@ function payReminderKind(lad) {
 function commandItems(db, today, S) {
   var items = [];
   (db.clients || []).forEach(function (c) {
-    if (c.status === "churned" || c.plan === "Internal") return;
+    if (leftProgram(c) || c.plan === "Internal") return;
     var li = launchInfo(db, c, today, S);
     var st = stuckInfo(db, c, today, S);
     if (c.status !== "paused" && li.stalled) {
@@ -860,7 +869,7 @@ function commandItems(db, today, S) {
   (db.actions || []).forEach(function (a) {
     if (truthy(a.done) || !a.dueDate || normDate(a.dueDate) >= today) return;
     var c = (db.clients || []).filter(function (x) { return x.id === a.clientId; })[0];
-    if (!c || c.status === "churned" || c.status === "paused") return;
+    if (!c || leftProgram(c) || String(c.status || "").trim().toLowerCase() === "paused") return;
     var own = a.owner || c.manager || "Suraj";
     items.push({
       id: "act:" + a.id, kind: "action", sev: 2, clientId: c.id, owner: own,
@@ -887,7 +896,7 @@ function ownerPlate(db, today, S, name) {
   var openActs = (db.actions || []).filter(function (a) {
     if (truthy(a.done) || (name && !sameOwner(a.owner, name))) return false;
     var c = (db.clients || []).filter(function (x) { return x.id === a.clientId; })[0];
-    return c && c.status !== "churned" && c.status !== "paused";
+    return c && !leftProgram(c) && String(c.status || "").trim().toLowerCase() !== "paused";
   });
   var overdueActs = openActs.filter(function (a) { return a.dueDate && normDate(a.dueDate) < today; });
   return { name: name || "All", items: items, stalled: stalled, openActs: openActs, overdueActs: overdueActs, overdue: items.filter(function (it) { return it.sev >= 2; }).length };
@@ -1374,4 +1383,248 @@ function sampleSalesTracker() {
   return { hts_daily: daily, hts_sales: sales, hts_leads: leads, hts_bookings: bookings, hts_cashfree: cashfree, hts_optins: optins };
 }
 
-if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, dailyRowBlank: dailyRowBlank, mapGhlOpportunities: mapGhlOpportunities, ghlNotesField: ghlNotesField, preferGhlRows: preferGhlRows, htsMetaAccountId: htsMetaAccountId, GHL_DEFAULT_LOCATION_ID: GHL_DEFAULT_LOCATION_ID, GHL_DEFAULT_PIPELINE_ID: GHL_DEFAULT_PIPELINE_ID, HTS_META_ACCOUNT: HTS_META_ACCOUNT };
+// ---------- Call Analyser: client access + practice telemetry ----------
+var CALL_ANALYSER_URL = "https://call-analyser.apps.grok.bot";
+var ANALYSER_BLOCKED = { cancelled: 1, canceled: 1, churned: 1, paused: 1, dropped: 1, inactive: 1 };
+function usedAnalyserCodes(clients) {
+  var used = {};
+  (clients || []).forEach(function (c) { if (c && c.analyser_code) used[String(c.analyser_code).toUpperCase()] = 1; });
+  return used;
+}
+function analyserRandomIndex(max) {
+  max = Math.max(1, max | 0);
+  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+    var buf = new Uint32Array(1); crypto.getRandomValues(buf); return buf[0] % max;
+  }
+  if (typeof Utilities !== "undefined" && Utilities.getUuid) {
+    return parseInt(String(Utilities.getUuid()).replace(/-/g, "").slice(0, 8), 16) % max;
+  }
+  return Math.floor(Math.random() * max);
+}
+function newAnalyserCode(used) {
+  used = used || {};
+  var chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  for (var n = 0; n < 80; n++) {
+    var s = "HTS-";
+    for (var i = 0; i < 8; i++) s += chars.charAt(analyserRandomIndex(chars.length));
+    if (!used[s]) { used[s] = 1; return s; }
+  }
+  var fallback = "HTS-" + String(Date.now()).slice(-8);
+  used[fallback] = 1;
+  return fallback;
+}
+function sheetSafe(v) {
+  // Keep the original text. Formula injection is blocked by writing the log sheet as plain text.
+  return String(v === undefined || v === null ? "" : v);
+}
+function analyserCodeStrong(code) {
+  return /^HTS-[A-Z0-9]{8,}$/i.test(String(code || "").trim());
+}
+function analyserLogIdFor(client, p) {
+  var key = String((p && (p.session_id || p.idempotency_key || p.event_id)) || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40);
+  if (client && client.id && key) return "cal_" + String(client.id).replace(/[^A-Za-z0-9_-]/g, "") + "_" + key;
+  return newAnalyserLogId();
+}
+function analyserDenied() { return { allowed: false, reason: "Access denied" }; }
+function clampAnalyserNumber(v, min, max) {
+  if (v === "" || v === undefined || v === null) return "";
+  var n = parseFloat(v);
+  if (!isFinite(n)) return "";
+  if (n < min) n = min;
+  if (n > max) n = max;
+  return Math.round(n * 100) / 100;
+}
+function newAnalyserLogId() {
+  if (typeof Utilities !== "undefined" && Utilities.getUuid) return "cal_" + String(Utilities.getUuid()).replace(/-/g, "").slice(0, 16);
+  return "cal_" + Date.now().toString(36) + analyserRandomIndex(1e9).toString(36);
+}
+function ensureClientAnalyser(c, used) {
+  var o = {}; for (var k in c) o[k] = c[k];
+  used = used || {};
+  var changed = false;
+  if (!analyserCodeStrong(o.analyser_code)) { o.analyser_code = newAnalyserCode(used); changed = true; }
+  else used[String(o.analyser_code).toUpperCase()] = 1;
+  if (!o.analyser_access) { o.analyser_access = "auto"; changed = true; }
+  return { client: o, changed: changed };
+}
+function analyserAccessState(c, today, S) {
+  if (!c) return { allowed: false, reason: "No matching client", status: "", badge: "Auto-Revoked" };
+  if (c.plan === "Internal") return { allowed: false, reason: "Internal entry is not a client", status: "Internal", badge: "Auto-Revoked" };
+  var raw = String(c.status || "active").trim() || "active";
+  var key = raw.toLowerCase();
+  var lc = lifecycle(c, today || "", S || DEFAULT_SETTINGS);
+  if (String(c.analyser_access || "auto").toLowerCase() === "revoked") {
+    return { allowed: false, reason: "Access manually revoked", status: raw, badge: "Auto-Revoked" };
+  }
+  if (ANALYSER_BLOCKED[key] || lc === "Churned" || lc === "Paused" || lc === "Term ended") {
+    var shown = ANALYSER_BLOCKED[key] ? raw : lc;
+    return { allowed: false, reason: "Client status is " + shown, status: shown, badge: "Auto-Revoked" };
+  }
+  return { allowed: true, reason: "", status: raw, badge: "Active" };
+}
+function findClientForAnalyser(db, q) {
+  q = q || {};
+  var clients = db.clients || [];
+  var id = String(q.client_id || q.clientId || "").trim();
+  var email = String(q.email || q.client_email || "").trim().toLowerCase();
+  if (id) {
+    var byId = clients.filter(function (c) { return String(c.id) === id; })[0];
+    if (!byId) return null;
+    if (email && String(byId.email || "").trim().toLowerCase() !== email) return null;
+    return byId;
+  }
+  if (email) return clients.filter(function (c) { return String(c.email || "").trim().toLowerCase() === email; })[0] || null;
+  return null;
+}
+function analyserCodesMatch(a, b) {
+  var x = String(a || "").trim().toUpperCase(), y = String(b || "").trim().toUpperCase();
+  return !!(x && y && x === y);
+}
+// Call Analyser login: unique client email + HTS code. Failed logins never reveal whether the email exists.
+function checkClientAccess(db, q, today, S) {
+  q = q || {};
+  var code = String(q.code || q.analyser_code || "").trim();
+  var client = findClientForAnalyser(db, q);
+  if (!client || !code || !analyserCodesMatch(client.analyser_code, code)) return analyserDenied();
+  var st = analyserAccessState(client, today, S);
+  if (!st.allowed) return { allowed: false, reason: st.reason, status: st.status, client_id: client.id, client_name: client.name, email: client.email || "" };
+  return { allowed: true, client_id: client.id, client_name: client.name, email: client.email || "", status: st.status };
+}
+function analyserActivityType(v) {
+  var t = String(v || "mock_call").toLowerCase().replace(/[\s-]+/g, "_");
+  if (t === "audit" || t === "callaudit" || t === "call_audit") return "call_audit";
+  if (t === "mock" || t === "spar" || t === "mockcall" || t === "mock_call") return "mock_call";
+  if (t === "feedback" || t === "feedbackapplied" || t === "feedback_applied") return "feedback_applied";
+  return t;
+}
+function analyserLogFromPayload(p, client) {
+  p = p || {};
+  var callType = String(p.call_type || p.callType || "").toLowerCase();
+  if (callType !== "setting" && callType !== "closing") callType = "";
+  var spots = p.blind_spots !== undefined ? p.blind_spots : p.blindSpots;
+  if (Array.isArray(spots)) spots = spots.join("; ");
+  var activity = analyserActivityType(p.activity_type || p.activityType);
+  if (activity !== "mock_call" && activity !== "call_audit" && activity !== "feedback_applied") activity = "mock_call";
+  var created = String(p.created_at || p.createdAt || "");
+  if (!/^\d{4}-\d{2}-\d{2}/.test(created)) created = "";
+  return {
+    id: analyserLogIdFor(client, p),
+    client_id: (client && client.id) || "",
+    client_name: sheetSafe((client && client.name) || ""),
+    client_email: sheetSafe((client && client.email) || ""),
+    activity_type: activity,
+    call_type: callType,
+    duration_minutes: clampAnalyserNumber(p.duration_minutes !== undefined && p.duration_minutes !== "" ? p.duration_minutes : p.durationMinutes, 0, 600),
+    score: clampAnalyserNumber(p.score !== undefined && p.score !== "" ? p.score : p.overallScore, 0, 100),
+    feedback_applied: clampAnalyserNumber(p.feedback_applied !== undefined && p.feedback_applied !== "" ? p.feedback_applied : p.feedbackApplied, 0, 100),
+    feedback_total: clampAnalyserNumber(p.feedback_total !== undefined && p.feedback_total !== "" ? p.feedback_total : p.feedbackTotal, 0, 100),
+    prospect_type: sheetSafe(String(p.prospect_type || p.prospectType || p.prospectLabel || "").slice(0, 80)),
+    blind_spots: sheetSafe(String(spots || "").slice(0, 500)),
+    created_at: created,
+  };
+}
+function analyserLogs(db, cid) {
+  return (db.call_analyser_logs || []).filter(function (r) {
+    if (!cid) return true;
+    return String(r.client_id || r.clientId || "") === String(cid);
+  }).sort(function (a, b) { return String(a.created_at || "").localeCompare(String(b.created_at || "")); });
+}
+function isAnalyserRep(r) {
+  var t = analyserActivityType(r && r.activity_type);
+  return t === "mock_call" || t === "call_audit";
+}
+function scoredAnalyserLogs(logs) {
+  return (logs || []).filter(function (r) { return isAnalyserRep(r) && r.score !== "" && r.score !== null && r.score !== undefined && isFinite(parseFloat(r.score)); });
+}
+function clientPracticeStats(db, c, today, S) {
+  var logs = analyserLogs(db, c && c.id);
+  var reps = logs.filter(isAnalyserRep);
+  var minutes = 0, applied = 0, total = 0;
+  logs.forEach(function (r) { minutes += num(r.duration_minutes); applied += num(r.feedback_applied); total += num(r.feedback_total); });
+  var scored = scoredAnalyserLogs(reps);
+  var first = scored.length ? num(scored[0].score) : null;
+  var latest = scored.length ? num(scored[scored.length - 1].score) : null;
+  var access = analyserAccessState(c, today, S);
+  return {
+    hours: minutes / 60, minutes: minutes, reps: reps.length,
+    mockCalls: reps.filter(function (r) { return analyserActivityType(r.activity_type) === "mock_call"; }).length,
+    audits: reps.filter(function (r) { return analyserActivityType(r.activity_type) === "call_audit"; }).length,
+    latestScore: latest, firstScore: first,
+    improvement: scored.length >= 2 && latest !== null && first !== null ? latest - first : null,
+    feedbackApplied: applied, feedbackTotal: total, feedbackPct: total ? applied / total : null,
+    avgScore: scored.length ? scored.reduce(function (s, r) { return s + num(r.score); }, 0) / scored.length : null,
+    access: access, logs: logs, scored: scored,
+  };
+}
+function groupPracticeStats(db, today, S) {
+  var clients = (db.clients || []).filter(function (c) { return c.plan !== "Internal"; });
+  var rows = clients.map(function (c) { return Object.assign({ client: c }, clientPracticeStats(db, c, today, S)); });
+  var hours = 0, reps = 0, applied = 0, total = 0, scoreSum = 0, scoreN = 0, deltas = [];
+  rows.forEach(function (r) {
+    hours += r.hours; reps += r.reps; applied += r.feedbackApplied; total += r.feedbackTotal;
+    r.scored.forEach(function (x) { scoreSum += num(x.score); scoreN++; });
+    if (r.improvement !== null) deltas.push(r.improvement);
+  });
+  var byDay = {};
+  scoredAnalyserLogs(analyserLogs(db)).forEach(function (r) {
+    var d = String(r.created_at || "").slice(0, 10);
+    if (!d) return;
+    if (!byDay[d]) byDay[d] = { sum: 0, n: 0 };
+    byDay[d].sum += num(r.score); byDay[d].n++;
+  });
+  var trend = Object.keys(byDay).sort().map(function (d) { return { date: d, score: byDay[d].sum / byDay[d].n, n: byDay[d].n }; });
+  rows.sort(function (a, b) { return b.hours - a.hours || b.reps - a.reps || String(a.client.name).localeCompare(String(b.client.name)); });
+  return {
+    hours: hours, reps: reps,
+    avgScore: scoreN ? scoreSum / scoreN : null,
+    avgImprovement: deltas.length ? deltas.reduce(function (s, x) { return s + x; }, 0) / deltas.length : null,
+    feedbackPct: total ? applied / total : null,
+    trend: trend, clients: rows,
+    activeAccess: rows.filter(function (r) { return r.access.allowed; }).length,
+    revokedAccess: rows.filter(function (r) { return !r.access.allowed; }).length,
+  };
+}
+function sampleCallAnalyserLogs(clients, today) {
+  var out = [], used = usedAnalyserCodes(clients);
+  (clients || []).forEach(function (c, idx) {
+    if (!c || c.plan === "Internal") return;
+    var ensured = ensureClientAnalyser(c, used);
+    c.analyser_code = ensured.client.analyser_code;
+    c.analyser_access = ensured.client.analyser_access;
+    var startScore = 52 + (idx % 5) * 3;
+    var n = 6 + (idx % 4);
+    for (var i = 0; i < n; i++) {
+      var day = addDays(today, -(n - i) * 4 - (idx % 3));
+      var mock = i % 3 !== 2;
+      var score = Math.min(94, startScore + i * 4 + (idx % 3));
+      var fbTotal = 4 + (i % 3);
+      var fbApplied = Math.min(fbTotal, 1 + i);
+      out.push({
+        id: "cal_sample_" + c.id + "_" + i,
+        client_id: c.id, client_name: c.name, client_email: c.email || "",
+        activity_type: mock ? "mock_call" : "call_audit",
+        call_type: i % 2 ? "closing" : "setting",
+        duration_minutes: mock ? 18 + (i % 5) * 4 : 12 + (i % 4) * 3,
+        score: score,
+        feedback_applied: fbApplied, feedback_total: fbTotal,
+        prospect_type: ["Type A", "Type B", "Type C", "Type 4"][i % 4],
+        blind_spots: i < 2 ? "Talked past the buying question; weak next step" : i < 4 ? "Did not lock certainty before the offer" : "Close asked too early",
+        created_at: day + "T1" + (i % 8) + ":20:00",
+      });
+      if (i === n - 1) {
+        out.push({
+          id: "cal_sample_fb_" + c.id,
+          client_id: c.id, client_name: c.name, client_email: c.email || "",
+          activity_type: "feedback_applied", call_type: "closing",
+          duration_minutes: 8, score: "",
+          feedback_applied: fbTotal, feedback_total: fbTotal,
+          prospect_type: "", blind_spots: "Applied last debrief: asked for the decision before presenting price.",
+          created_at: addDays(day, 1) + "T09:10:00",
+        });
+      }
+    }
+  });
+  return out;
+}
+
+if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, dailyRowBlank: dailyRowBlank, mapGhlOpportunities: mapGhlOpportunities, ghlNotesField: ghlNotesField, preferGhlRows: preferGhlRows, htsMetaAccountId: htsMetaAccountId, GHL_DEFAULT_LOCATION_ID: GHL_DEFAULT_LOCATION_ID, GHL_DEFAULT_PIPELINE_ID: GHL_DEFAULT_PIPELINE_ID, HTS_META_ACCOUNT: HTS_META_ACCOUNT, CALL_ANALYSER_URL: CALL_ANALYSER_URL, leftProgram: leftProgram, usedAnalyserCodes: usedAnalyserCodes, newAnalyserCode: newAnalyserCode, ensureClientAnalyser: ensureClientAnalyser, analyserAccessState: analyserAccessState, checkClientAccess: checkClientAccess, analyserLogFromPayload: analyserLogFromPayload, analyserLogs: analyserLogs, clientPracticeStats: clientPracticeStats, groupPracticeStats: groupPracticeStats, sampleCallAnalyserLogs: sampleCallAnalyserLogs, sheetSafe: sheetSafe };

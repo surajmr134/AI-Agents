@@ -11,7 +11,7 @@ Until the Sheet is connected, the page keeps data in your browser only. Use **Lo
 
 | Page | What it shows |
 |---|---|
-| HTSyndicate | Company executive dashboard (top of the menu): daily / weekly / monthly funnel from ad spend to cash in ₹, function views with the owner User ID, and Pawan's HTS Sales Tracker |
+| HTSyndicate | Company executive dashboard (top of the menu): daily / weekly / monthly funnel from ad spend to cash in ₹, function views with the owner User ID, Pawan's HTS Sales Tracker, and Call Analyser practice KPIs (hours, reps, C3 scores, feedback applied) at group and client level |
 | Dashboard | Live / new / renewal-due / ended clients, stuck clients, stalled pre-launch (past Day 14), low Meta budgets, overdue payments, our billing and cash, all clients' results and Meta numbers, where clients are in delivery, delays by us vs clients, review-call show rate, a "needs attention" list |
 | Needs action | What is overdue today: stalled pre-launch clients and the bottleneck they are stuck on (Foundation, Ad/VSL Shoot, Tech/Funnel, Ads Live), overdue steps, overdue action items, and payments on the Day -3 / 0 / +2 / +3 / +5 / +7 ladder. Assign a tracked reminder to a User ID, or open WhatsApp, mark items done, log a follow-up |
 | Clients | Every client with plan, status, current stage, plan end, Meta budget left, last review call, paid vs contract. Each client has its own tabs: overview, milestones, review calls, attendance, results, Meta ads, Meta budget, payments, reminders. **Renew / upgrade** extends the term and adds the payment |
@@ -76,6 +76,17 @@ After pasting a new `Code.gs`, run **setup** once more: it keeps your data and p
 ### HTS Sales Tracker (Pawan)
 
 The HTSyndicate page reads Pawan's **HTS Sales Tracker** (`1hOrC--NZopzKrAg8Pld4M1FJYQ-FdJnt1Op_JL-JF0c`) through the Delivery Tracker's Apps Script. Share that workbook with the Google account that owns the script, paste the new `Code.gs`, run **setup**, and deploy a new version. Then use **Sync All Now** on HTSyndicate, or wait for the hourly job. The script copies `Data - *`, `Sales - *`, `Leads`, `HTS - Call Booking`, `Cashfree - *` and `*Optin Form` into `hts_*` tabs. Blank daily rows (all spend / leads / calls / closes / revenue / cash empty) are skipped so end-of-month placeholders do not flatten the totals. The original 12 delivery tabs stay as they are. Until the Sheet is connected, **Load sample data** fills December funnel numbers so every view works.
+
+### Sales Call Analyser (client practice)
+
+Each client gets a unique access code (`HTS-` plus 8 characters) on the **Sales Practice** tab. They sign in to [call-analyser.apps.grok.bot](https://call-analyser.apps.grok.bot) with **their own email + that code**. That is not the Delivery Tracker team password, and not a Grok account. Failed logins return a generic `Access denied`. Send a `session_id` with each practice log so a retry does not count the same call twice.
+
+The Call Analyser checks access on this Sheet's web app **without** the team passcode. Use **POST** only, so the access code is not written into the URL:
+
+- `POST` `action=checkClientAccess` with `email` + `code` (or `client_id` + `code`). Returns `{ allowed: true, client_id, client_name, email, status }` only while the client is active. Paused, cancelled, churned, dropped, inactive, term-ended, or manually revoked clients get `{ allowed: false, reason: "Client status is …", status }` so access drops automatically.
+- `POST` `action=logCallAnalyser` with the same login plus `activity_type` (`mock_call` | `call_audit` | `feedback_applied`), `call_type`, `duration_minutes`, `score`, `feedback_applied`, `feedback_total`, `prospect_type`, `blind_spots`, and optional `session_id`. Rows land in `call_analyser_logs` and show on HTSyndicate → Call Analyser and on each client's Sales Practice card.
+
+After pasting a new `Code.gs`, run **setup** once more so the `call_analyser_logs` tab and the `analyser_code` / `analyser_access` columns are added.
 
 Hourly `syncAllSources` also pulls:
 - **GoHighLevel** opportunities + notes for location `jx2ii2eT5tFVIa9Hi8Lt`, pipeline `VSU3QJFyvf0qTEPZNZYw` (`location_id`, `pipeline_id`, `getNotes=true`). Set `GHL_API_TOKEN` in Apps Script Script properties or HTSyndicate → Settings. Never commit the token.

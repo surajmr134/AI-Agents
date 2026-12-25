@@ -125,8 +125,27 @@ document.addEventListener("visibilitychange", () => { if (document.visibilitySta
 function normalise() {
   TABLE_NAMES.forEach((t) => { DB[t] = (DB[t] || []).map((r) => { const o = {}; for (const k in r) o[k] = typeof r[k] === "string" || typeof r[k] === "number" || typeof r[k] === "boolean" ? r[k] : r[k] === null ? "" : String(r[k]); o.id = String(o.id); return o; }); });
   DB.meta = dedupeMeta(DB.meta);
+  DB.call_analyser_logs = DB.call_analyser_logs || [];
   S = settingsFrom(DB);
   S.users = usersFrom(DB, S);
+  (DB.clients || []).forEach((c) => {
+    if (!c.status) return;
+    c.status = String(c.status).trim().toLowerCase();
+    if (c.status === "canceled") c.status = "cancelled";
+  });
+}
+let SHEET_FRESH = false;
+async function persistAnalyserCodes() {
+  // Never write generated codes from a stale cache or an old Apps Script: those writes can clobber live client rows.
+  if (isSheet() && (!SHEET_FRESH || SCRIPT_OUTDATED || SCRIPT_VERSION < 4)) return;
+  const used = usedAnalyserCodes(DB.clients);
+  const dirty = [];
+  (DB.clients || []).forEach((c) => {
+    if (isInternal(c)) return;
+    const next = ensureClientAnalyser(c, used);
+    if (next.changed) { Object.assign(c, next.client); dirty.push(c); }
+  });
+  if (dirty.length) await saveRecs("clients", dirty);
 }
 async function api(body) { await synced(); return apiNow(body); }
 async function apiNow(body) {
@@ -136,14 +155,16 @@ async function apiNow(body) {
   return j;
 }
 async function loadAll() {
+  SHEET_FRESH = false;
   if (isSheet()) {
     try {
       await synced();
       const r = await fetch(CONN.url + "?key=" + encodeURIComponent(CONN.key));
       const j = await r.json();
       if (!j.ok) throw new Error(j.error);
-      DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom; CASHFREE = !!j.cashfree; GHL = !!j.ghl; SCRIPT_VERSION = num(j.scriptVersion); LAST_SYNC = j.lastSync || {}; SCRIPT_OUTDATED = isSheet() && !j.scriptVersion; SOURCE_META = { ghlLocationId: j.ghlLocationId, ghlPipelineId: j.ghlPipelineId, htsMetaAccount: j.htsMetaAccount }; applyTeamKeys(j.teamKeys);
+      DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom; CASHFREE = !!j.cashfree; GHL = !!j.ghl; SCRIPT_VERSION = num(j.scriptVersion); LAST_SYNC = j.lastSync || {}; SCRIPT_OUTDATED = isSheet() && num(j.scriptVersion) < 4; SOURCE_META = { ghlLocationId: j.ghlLocationId, ghlPipelineId: j.ghlPipelineId, htsMetaAccount: j.htsMetaAccount }; applyTeamKeys(j.teamKeys);
       persistLocal();
+      SHEET_FRESH = true;
     } catch (e) {
       if (/wrong passcode/i.test(e.message)) { CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); delLocal("dt_cache"); DB = emptyDb(); setTimeout(() => toast("The team password has changed. Enter the new one.", true), 300); return; }
       DB = Object.assign(emptyDb(), (await readLocal("dt_cache")) || {});
@@ -151,6 +172,7 @@ async function loadAll() {
     }
   } else DB = Object.assign(emptyDb(), (await readLocal("dt_db")) || {});
   normalise();
+  if (!needsLogin()) await persistAnalyserCodes();
 }
 async function saveRecs(table, recs) {
   const pos = new Map(); DB[table].forEach((r, i) => pos.set(r.id, i)); // one pass instead of searching the whole table for every row
@@ -355,6 +377,26 @@ function barChart(title, points, f, opts) {
   return `<div class="chart${opts.labels ? " compact" : ""} ${opts.cls || ""}"><div class="ttl">${h(title)}</div>${opts.sub ? `<div class="csub">${opts.sub}</div>` : ""}<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${h(title)}">${grid}<line x1="${L}" x2="${W - 6}" y1="${H - B}" y2="${H - B}" stroke="#cfd3e0"/>${bars}</svg></div>`;
 }
 function niceMax(v) { if (v <= 0) return 0; const p = Math.pow(10, Math.floor(Math.log10(v))); const n = v / p; return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p; }
+function lineChart(title, points, opts) {
+  opts = opts || {};
+  const W = opts.W || 900, H = opts.H || 240, L = 48, B = 30, T = 18;
+  const vals = points.map((p) => p.value).filter((v) => isFinite(v));
+  const max = Math.max(opts.max || 100, ...vals, 1);
+  const min = Math.min(opts.min !== undefined ? opts.min : 0, ...vals, 0);
+  const span = Math.max(1, max - min);
+  const x = (i) => L + (points.length <= 1 ? (W - L - 12) / 2 : i * ((W - L - 12) / (points.length - 1)));
+  const y = (v) => T + (H - T - B) * (1 - ((isFinite(v) ? v : min) - min) / span);
+  let grid = "";
+  for (let i = 0; i <= 4; i++) { const v = min + (span / 4) * i; grid += `<line class="grid" x1="${L}" x2="${W - 6}" y1="${y(v)}" y2="${y(v)}"/><text class="axis" x="${L - 8}" y="${y(v) + 4}" text-anchor="end">${h(Math.round(v))}</text>`; }
+  const d = points.map((p, i) => `${i ? "L" : "M"}${x(i)},${y(p.value)}`).join(" ");
+  const step = points.length <= 12 ? 1 : Math.ceil(points.length / 10);
+  const dots = points.map((p, i) => `<g data-tip="${h((p.label || "") + "\n" + title + ": " + (isFinite(p.value) ? p.value.toFixed(1) : "–"))}"><circle class="pt" cx="${x(i)}" cy="${y(p.value)}" r="4"/>${i % step === 0 || i === points.length - 1 ? `<text class="axis" x="${x(i)}" y="${H - 10}" text-anchor="middle">${h(p.short || p.label || "")}</text>` : ""}</g>`).join("");
+  return `<div class="chart ${opts.cls || ""}"><div class="ttl">${h(title)}</div>${opts.sub ? `<div class="csub">${opts.sub}</div>` : ""}<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${h(title)}">${grid}<line x1="${L}" x2="${W - 6}" y1="${H - B}" y2="${H - B}" stroke="#cfd3e0"/>${points.length ? `<path class="line" d="${d}"/>` : ""}${dots}</svg></div>`;
+}
+function sparkline(points) {
+  if (!points.length) return '<span class="muted">–</span>';
+  return lineChart("", points, { W: 220, H: 64, cls: "spark" }).replace('<div class="ttl"></div>', "");
+}
 function shortLabel(k, g) { if (g === "week") { const p = k.split("-"); return +p[2] + "/" + +p[1]; } if (g === "month") return periodLabel(k, g).replace(/ (\d\d)(\d\d)$/, " '$2"); return k; }
 
 // Trend block: chart + period table (newest first) + optional per-client comparison
@@ -401,7 +443,7 @@ function trendBlock(rows, metrics, metricKey, setter, opts) {
 }
 
 // ====================== shared bits ======================
-const LC_BADGE = { "Our business": "navy", New: "gold", Active: "green", "Renewal due": "amber", "Term ended": "red", Churned: "", Paused: "", "Starting soon": "gold" };
+const LC_BADGE = { "Our business": "navy", New: "gold", Active: "green", "Renewal due": "amber", "Term ended": "red", Churned: "", Cancelled: "red", Paused: "", "Starting soon": "gold" };
 function lcBadge(c) { const l = lifecycle(c, TODAY, S); return `<span class="badge ${LC_BADGE[l] || ""}">${h(l)}</span>`; }
 const CALL_STATUS = { held: ["Held", "green"], missed_us: ["Missed: our side", "red"], noshow_client: ["Client no-show", "amber"], rescheduled: ["Rescheduled", ""], scheduled: ["Scheduled", "gold"] };
 function callBadge(s) { const x = CALL_STATUS[s] || [s, ""]; return `<span class="badge ${x[1]}">${h(x[0])}</span>`; }
@@ -498,7 +540,7 @@ function commandRow(it) {
 function attentionItems() {
   const items = [];
   DB.clients.forEach((c) => {
-    if (c.status === "churned") return;
+    if (leftProgram(c)) return;
     const st = stuckInfo(DB, c, TODAY, S);
     if (st) items.push({ sev: 3, c, text: `Stuck at <b>${h(st.milestone.stage)}</b> for ${st.days} days (${st.milestone.owner === "client" ? "waiting on client" : "on us: " + h(st.milestone.assignee || "team")})` });
     const l = lifecycle(c, TODAY, S);
@@ -518,7 +560,7 @@ function attentionItems() {
 function pageDashboard() {
   const live = liveClients();
   const lc = (n) => DB.clients.filter((c) => lifecycle(c, TODAY, S) === n).length;
-  const stuck = DB.clients.filter((c) => c.status !== "churned" && stuckInfo(DB, c, TODAY, S));
+  const stuck = DB.clients.filter((c) => !leftProgram(c) && stuckInfo(DB, c, TODAY, S));
   const lowBudget = live.filter((c) => { const b = budgetInfo(DB, c.id, TODAY); return b && (b.remaining <= 0 || (b.daysLeft !== null && b.daysLeft <= num(S.budgetDaysWarn))); });
   const overdue = clientPays().filter((p) => paymentOutstanding(p) > 0 && p.dueDate && normDate(p.dueDate) < TODAY);
   const cmd = commandItems(DB, TODAY, S);
@@ -693,7 +735,7 @@ function pageClients() {
   if (f.lc) list = list.filter((c) => lifecycle(c, TODAY, S) === f.lc);
   if (f.mgr) list = list.filter((c) => c.manager === f.mgr);
   list.sort((a, b) => (isInternal(b) - isInternal(a)) || a.name.localeCompare(b.name)); // HT Syndicate's own entry first
-  const lcs = ["New", "Active", "Renewal due", "Term ended", "Starting soon", "Paused", "Churned"];
+  const lcs = ["New", "Active", "Renewal due", "Term ended", "Starting soon", "Paused", "Cancelled", "Churned"];
   return `${needsSetupNotice()}<div class="head"><div><h1>Clients</h1><p class="sub">${DB.clients.length} clients. Click a row for that client's full view.</p></div><button class="primary" onclick="editClient()">+ Add client</button></div>
   <div class="filters"><input type="search" placeholder="Search" value="${h(f.q || "")}" oninput="UI.filters.q=this.value;clearTimeout(window._qt);window._qt=setTimeout(()=>{rerender();const i=document.querySelector('.filters input');i.focus();i.setSelectionRange(i.value.length,i.value.length)},250)">
     <select onchange="UI.filters.plan=this.value;rerender()"><option value="">All plans</option>${planOptions().map(([v]) => `<option ${f.plan === v ? "selected" : ""}>${h(v)}</option>`).join("")}</select>
@@ -726,7 +768,7 @@ function editClient(id) {
   const fields = [
     { k: "name", label: "Client name", req: 1 },
     { k: "business", label: "Business / brand" },
-    { k: "email", label: "Email", type: "email", help: "Reminders go here" },
+    { k: "email", label: "Email", type: "email", help: "Reminders and Call Analyser login go here" },
     { k: "phone", label: "WhatsApp number" },
     { k: "plan", label: "Plan", type: "select", options: planOptions(), req: 1 },
     { k: "manager", label: "Account manager", type: "select", options: teamOptions() },
@@ -738,7 +780,7 @@ function editClient(id) {
     { k: "whatsappSince", label: "WhatsApp automation since", type: "date", help: `Setup ${fmtMoney(num(S.whatsappSetupFee))} is charged that day, then ${fmtMoney(num(S.whatsappMonthlyFee))} every month` },
     { k: "whatsappUntil", label: "WhatsApp automation stopped on", type: "date", help: "Monthly charges stop after this date" },
     { k: "aliases", label: "Other names / emails they join calls with", help: "Comma separated. Used to match call attendance." },
-    { k: "status", label: "Account status", type: "select", options: [["active", "Active"], ["paused", "Paused"], ["churned", "Churned (left)"]], def: "active" },
+    { k: "status", label: "Account status", type: "select", options: [["active", "Active"], ["paused", "Paused"], ["churned", "Churned (left)"], ["cancelled", "Cancelled"]], def: "active", help: "Paused, cancelled or churned automatically revokes Call Analyser access." },
   ];
   if (isNew) fields.push({ k: "invoice", label: "Add the contract value as a payment due on the start date", type: "checkbox", def: true, full: 1 });
   fields.push({ k: "notes", label: "Notes", type: "textarea", rows: 3 });
@@ -748,6 +790,8 @@ function editClient(id) {
     delete rec.invoice;
     if (!rec.endDate) rec.endDate = autoEnd(rec, S);
     if (rec.contractValue === "" && isNew) rec.contractValue = num(plan.price) || "";
+    if (!rec.analyser_code) rec.analyser_code = newAnalyserCode(usedAnalyserCodes(DB.clients));
+    if (!rec.analyser_access) rec.analyser_access = "auto";
     await save("clients", rec);
     addWhatsappCharges();
     if (isNew) {
@@ -761,18 +805,19 @@ function editClient(id) {
 function buildMilestones(c) { return buildMilestonesFor(c, S, (p) => uid(p)); }
 async function deleteClient(id) {
   for (const t of ["milestones", "calls", "actions", "payments", "performance", "meta", "budgets"]) for (const r of byClient(DB, t, id)) await remove(t, r.id);
+  for (const r of analyserLogs(DB, id)) await remove("call_analyser_logs", r.id);
   await remove("clients", id);
   location.hash = "#/clients";
 }
 
 // ====================== Client page (micro) ======================
-const CLIENT_TABS = [["overview", "Overview"], ["milestones", "Milestones"], ["calls", "Review calls"], ["attendance", "Attendance"], ["results", "Results"], ["meta", "Meta ads"], ["budget", "Meta budget"], ["payments", "Payments"], ["reminders", "Reminders"]];
+const CLIENT_TABS = [["overview", "Overview"], ["practice", "Sales Practice"], ["milestones", "Milestones"], ["calls", "Review calls"], ["attendance", "Attendance"], ["results", "Results"], ["meta", "Meta ads"], ["budget", "Meta budget"], ["payments", "Payments"], ["reminders", "Reminders"]];
 function pageClient(id) {
   const c = clientById(id);
   if (!c) return `<div class="error">Client not found.</div><p><a href="#/clients">← All clients</a></p>`;
   if (isInternal(c)) return `<p><a class="small" href="#/clients">← All clients</a></p>${pageHTS()}`;
   const tab = UI.clientTab;
-  const body = { overview: clientOverview, milestones: clientMilestonesTab, calls: clientCalls, attendance: clientAttendance, results: clientResults, meta: clientMeta, budget: clientBudget, payments: clientPayments, reminders: clientReminders }[tab] || clientOverview;
+  const body = { overview: clientOverview, practice: clientPracticeTab, milestones: clientMilestonesTab, calls: clientCalls, attendance: clientAttendance, results: clientResults, meta: clientMeta, budget: clientBudget, payments: clientPayments, reminders: clientReminders }[tab] || clientOverview;
   const others = DB.clients.filter((x) => x.id !== c.id).sort((a, b) => String(a.name).localeCompare(String(b.name)));
   return `<div class="row" style="justify-content:space-between;align-items:center;margin:0 0 8px"><a class="small" href="#/clients">← All clients</a>
     <input type="search" id="jumpClient" list="jumpClientList" placeholder="Search another client…" autocomplete="off" style="width:280px;max-width:100%" oninput="jumpToClient(this.value)" onkeydown="if(event.key==='Enter')jumpToClient(this.value,true)">
@@ -810,10 +855,75 @@ function clientOverview(c) {
     ${tile("Open action items", acts.length, "", "", "UI.clientTab='calls';rerender()")}
     ${tile("Delays", `${d.us.days}d us · ${d.client.days}d client`, `${d.us.count + d.client.count} late steps`, d.us.days ? "warnt" : "")}
   </div>
+  ${clientPracticeCard(c, true)}
   <div class="section"><h2>Results</h2></div>${periodControls()}
   ${metricTiles(perf, PERF_METRICS, ["adSpend", "leads", "cpl", "sales", "revenue", "cash", "roas"])}
   <h3 style="margin:20px 0 8px">Meta ads</h3>${metricTiles(byClient(DB, "meta", c.id), META_METRICS, ["spend", "leads", "cpl", "ctr", "cpm", "roas"])}
   ${c.notes ? `<div class="section"><h2>Notes</h2></div><div class="pre">${h(c.notes)}</div>` : ""}`;
+}
+function fmtHours(v) { return (Math.round(num(v) * 10) / 10).toFixed(1); }
+function fmtScore(v) { return v === null || v === undefined || !isFinite(v) ? "–" : (Math.round(v * 10) / 10).toFixed(1); }
+function fmtDelta(v) { if (v === null || v === undefined || !isFinite(v)) return "–"; const n = Math.round(v * 10) / 10; return (n > 0 ? "+" : "") + n.toFixed(1) + " pts"; }
+function fmtPct(v) { return v === null || v === undefined || !isFinite(v) ? "–" : Math.round(v * 100) + "%"; }
+function accessBadge(st) { return `<span class="badge ${st && st.allowed ? "green" : "red"}">${st && st.allowed ? "Active" : "Auto-Revoked"}</span>`; }
+function analyserLoginHint(c) {
+  return c.email
+    ? `Client login for <a href="${CALL_ANALYSER_URL}" target="_blank" rel="noopener">Call Analyser</a>: their own email <b>${h(c.email)}</b> plus this unique code. Not the team password, and not a Grok account.`
+    : `Add this client's email before sharing Call Analyser access. Login is their email plus this unique code.`;
+}
+async function copyAnalyserCode(id) {
+  const c = clientById(id); if (!c || !c.analyser_code) return toast("No access code yet", true);
+  try { await navigator.clipboard.writeText(c.analyser_code); toast("Copied " + c.analyser_code); }
+  catch (e) { toast(c.analyser_code); }
+}
+async function regenAnalyserCode(id) {
+  const c = clientById(id); if (!c) return;
+  if (!confirm("Regenerate this client's Call Analyser code? The old code stops working immediately.")) return;
+  const rec = Object.assign({}, c, { analyser_code: newAnalyserCode(usedAnalyserCodes(DB.clients)), analyser_access: c.analyser_access || "auto" });
+  await save("clients", rec); toast("New access code: " + rec.analyser_code); rerender();
+}
+async function setAnalyserAccess(id, mode) {
+  const c = clientById(id); if (!c) return;
+  await save("clients", Object.assign({}, c, { analyser_access: mode }));
+  toast(mode === "revoked" ? "Call Analyser access revoked" : "Call Analyser access set to automatic"); rerender();
+}
+function practiceLogTable(logs, showClient) {
+  const rows = (logs || []).slice().sort((a, b) => String(b.created_at || "").localeCompare(String(a.created_at || ""))).slice(0, 20);
+  return `<div class="tbl-wrap"><table class="t"><thead><tr><th>When</th>${showClient ? "<th>Client</th>" : ""}<th>Activity</th><th>Call</th><th class="n">Minutes</th><th class="n">C3 score</th><th class="n">Feedback applied</th><th>Blind spots</th></tr></thead><tbody>${rows.map((r) => `<tr>${showClient ? "" : ""}<td>${h(String(r.created_at || "").replace("T", " ").slice(0, 16))}</td>${showClient ? `<td><a href="#/client/${h(r.client_id || r.clientId)}" onclick="UI.clientTab='practice'"><b>${h(r.client_name || clientName(r.client_id || r.clientId))}</b></a></td>` : ""}<td>${h(String(r.activity_type || "").replace(/_/g, " "))}</td><td>${h(r.call_type || "–")}</td><td class="n">${r.duration_minutes === "" || r.duration_minutes === undefined ? "–" : h(r.duration_minutes)}</td><td class="n">${r.score === "" || r.score === undefined ? "–" : h(r.score)}</td><td class="n">${num(r.feedback_total) ? `${num(r.feedback_applied)} / ${num(r.feedback_total)}` : "–"}</td><td class="small">${h(r.blind_spots || "–")}</td></tr>`).join("") || `<tr><td colspan="${showClient ? 8 : 7}" class="empty">No Call Analyser sessions logged yet.</td></tr>`}</tbody></table></div>`;
+}
+function clientPracticeCard(c, compact) {
+  const st = clientPracticeStats(DB, c, TODAY, S);
+  const pts = st.scored.map((r) => ({ label: String(r.created_at || "").slice(0, 10), short: String(r.created_at || "").slice(5, 10), value: num(r.score) }));
+  return `<div class="card practice-card" id="practice-${h(c.id)}">
+    <div class="row" style="justify-content:space-between;align-items:flex-start">
+      <div><h3 style="margin:0">Sales Practice & Call Analyser</h3><p class="muted small" style="margin:6px 0 0">${analyserLoginHint(c)}</p></div>
+      ${accessBadge(st.access)}
+    </div>
+    <div class="practice-code">
+      <div><div class="k">Unique access code</div><div class="code">${h(c.analyser_code || "—")}</div></div>
+      <div class="row">
+        <button class="sm" onclick="copyAnalyserCode('${h(c.id)}')">Copy</button>
+        <button class="sm" onclick="regenAnalyserCode('${h(c.id)}')">Regenerate</button>
+        ${String(c.analyser_access || "auto") === "revoked" ? `<button class="sm" onclick="setAnalyserAccess('${h(c.id)}','auto')">Restore auto access</button>` : `<button class="sm" onclick="setAnalyserAccess('${h(c.id)}','revoked')">Revoke now</button>`}
+        <a class="btn sm" href="${CALL_ANALYSER_URL}" target="_blank" rel="noopener">Open Call Analyser</a>
+      </div>
+    </div>
+    <p class="muted small">${st.access.allowed ? "Access is live while this client stays Active / Onboarding / In Progress." : String(c.analyser_access || "auto") === "revoked" ? h(st.access.reason) + ". Use Restore auto access to turn it back on." : h(st.access.reason) + ". Access flips back on automatically if the client is reactivated."}</p>
+    <div class="tiles">${tile("Hours put in", fmtHours(st.hours))}${tile("Total reps", st.reps, st.mockCalls + " mock · " + st.audits + " audited")}${tile("Feedback applied", fmtPct(st.feedbackPct), st.feedbackTotal ? st.feedbackApplied + " of " + st.feedbackTotal : "")}${tile("Current C3 score", fmtScore(st.latestScore), "Improvement " + fmtDelta(st.improvement))}</div>
+    <div style="margin-top:14px">${pts.length ? lineChart("C3 score over calls", pts, { W: compact ? 720 : 860, H: 220, sub: "Each mock call and audited call, oldest to newest" }) : '<p class="muted">No scored calls yet.</p>'}</div>
+    ${compact ? `<p class="small" style="margin-top:10px"><a href="javascript:UI.clientTab='practice';rerender()">Open full practice log →</a></p>` : `<div class="section"><h2>Recent call / mock logs</h2></div>${practiceLogTable(st.logs, false)}`}
+  </div>`;
+}
+function clientPracticeTab(c) { return clientPracticeCard(c, false); }
+function groupPracticeBlock() {
+  const g = groupPracticeStats(DB, TODAY, S);
+  const trend = g.trend.map((p) => ({ label: p.date, short: p.date.slice(5), value: p.score }));
+  return `<div class="section"><h2>Call Analyser / Client Practice</h2><span class="muted small">Hours, reps, C3 scores and applied feedback from every client's unique login. Access revokes itself when a client is paused, cancelled or churned.</span></div>
+  <div class="tiles cc-tiles">${tile("Total hours practiced", fmtHours(g.hours))}${tile("Total reps", g.reps, "Mock calls + audited calls")}${tile("Group average C3 score", fmtScore(g.avgScore))}${tile("Average score improvement", fmtDelta(g.avgImprovement))}${tile("Overall feedback applied", fmtPct(g.feedbackPct))}${tile("Access live / revoked", g.activeAccess + " / " + g.revokedAccess)}</div>
+  <div style="margin-top:16px">${trend.length ? lineChart("Group improvement · average C3 score", trend, { W: 920, H: 250, cls: "hts-practice", sub: "Average certainty score across the group, by day" }) : '<div class="notice">No Call Analyser scores yet. Load sample data, or wait for clients to practise.</div>'}</div>
+  <div class="section"><h2>Client practice leaderboard</h2></div>
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th><th class="n">Hours put in</th><th class="n">Reps</th><th class="n">Latest score</th><th class="n">Improvement</th><th class="n">Feedback applied</th><th>Access</th></tr></thead><tbody>${g.clients.map((r) => `<tr class="click" onclick="UI.clientTab='practice';location.hash='#/client/${h(r.client.id)}'"><td><b>${h(r.client.name)}</b><div class="muted small">${h(r.client.email || "")}${r.client.analyser_code ? " · " + h(r.client.analyser_code) : ""}</div></td><td class="n">${fmtHours(r.hours)}</td><td class="n">${r.reps}</td><td class="n">${fmtScore(r.latestScore)}</td><td class="n">${fmtDelta(r.improvement)}</td><td class="n">${fmtPct(r.feedbackPct)}</td><td>${accessBadge(r.access)}</td></tr>`).join("") || '<tr><td colspan="7" class="empty">No clients yet.</td></tr>'}</tbody></table></div>
+  <div class="section"><h2>Latest practice logs</h2></div>${practiceLogTable(DB.call_analyser_logs, true)}`;
 }
 
 function clientMilestonesTab(c) {
@@ -1193,7 +1303,7 @@ async function metaPull(opts) {
   try {
     META_ACCOUNTS = (await graph("/me/adaccounts", { fields: "id,name,account_status,currency,amount_spent,spend_cap,business{name}", limit: 200 })).map((a) => ({ id: a.id, name: a.name, status: a.account_status, spent: num(a.amount_spent), cap: num(a.spend_cap), biz: a.business ? a.business.name : "" }));
     localStorage.setItem("dt_meta_accounts", JSON.stringify(META_ACCOUNTS));
-    const linked = DB.clients.filter((c) => c.adAccountId && c.status !== "churned");
+    const linked = DB.clients.filter((c) => c.adAccountId && !leftProgram(c));
     const rows = [], clientUpd = [], errors = [];
     const until = addDays(TODAY, -1);
     await Promise.all(linked.map(async (c, i) => {
@@ -1237,7 +1347,7 @@ async function linkAccount(cid, acct) {
   const c = clientById(cid); if (!c) return;
   const v = acct ? normAcct(String(acct).replace(/[^0-9a-z_]/gi, "")) : "";
   if (acct && !/^act_\d+$/.test(v)) { toast("That isn't an ad account ID. It's the number after act_ in Ads Manager.", true); return rerender(); }
-  const other = v && DB.clients.find((x) => x.id !== cid && x.status !== "churned" && normAcct(x.adAccountId) === v);
+  const other = v && DB.clients.find((x) => x.id !== cid && !leftProgram(x) && normAcct(x.adAccountId) === v);
   if (other && !confirm(`${other.name} is already linked to this ad account. Link ${c.name} to it as well?`)) return rerender();
   await save("clients", Object.assign({}, c, { adAccountId: v }));
   toast(v ? `${c.name} linked to ${metaAcctName(v)}` : `${c.name} unlinked`);
@@ -1256,7 +1366,7 @@ function importMetaPack() {
     const known = {}; META_ACCOUNTS.forEach((a) => (known[a.id] = a));
     pack.accounts.forEach((a) => { if (!known[a.id]) META_ACCOUNTS.push({ id: a.id, name: a.name, biz: a.biz || "", status: 1, spent: 0, cap: 0 }); });
     localStorage.setItem("dt_meta_accounts", JSON.stringify(META_ACCOUNTS));
-    const cl = DB.clients.filter((c) => c.status !== "churned");
+    const cl = DB.clients.filter((c) => !leftProgram(c));
     const recent = addDays(TODAY, -45);
     const taken = {};
     const fields = pack.accounts.map((a) => {
@@ -1313,7 +1423,7 @@ function acctCell(c, taken) {
 const metaErrors = () => { try { return JSON.parse(localStorage.getItem("dt_meta_errors") || "{}"); } catch (e) { return {}; } };
 const META_ACCT_STATUS = { 2: "Disabled", 3: "Payment due", 7: "Under review", 8: "Pending settlement", 9: "Grace period", 100: "Closing", 101: "Closed" };
 // Ad account IDs already linked to a (non-churned) client: { act_…: [client names] }
-function metaTaken() { const t = {}; DB.clients.forEach((c) => { const a = normAcct(c.adAccountId); if (a && c.status !== "churned") (t[a] = t[a] || []).push(c.name); }); return t; }
+function metaTaken() { const t = {}; DB.clients.forEach((c) => { const a = normAcct(c.adAccountId); if (a && !leftProgram(c)) (t[a] = t[a] || []).push(c.name); }); return t; }
 // Best name match among ad accounts not linked to anyone yet.
 function suggestFreeAccount(c, taken) {
   const n = normAcctName(c.name + " " + (c.business || ""));
@@ -1323,7 +1433,7 @@ function suggestFreeAccount(c, taken) {
 }
 async function linkAllSuggested() {
   const taken = metaTaken(), upd = [];
-  DB.clients.filter((c) => c.status !== "churned" && !c.adAccountId).sort((a, b) => a.name.localeCompare(b.name)).forEach((c) => { const sg = suggestFreeAccount(c, taken); if (sg) { taken[sg.id] = [c.name]; upd.push(Object.assign({}, c, { adAccountId: sg.id })); } });
+  DB.clients.filter((c) => !leftProgram(c) && !c.adAccountId).sort((a, b) => a.name.localeCompare(b.name)).forEach((c) => { const sg = suggestFreeAccount(c, taken); if (sg) { taken[sg.id] = [c.name]; upd.push(Object.assign({}, c, { adAccountId: sg.id })); } });
   if (!upd.length) return toast("No name matches to link");
   if (!confirm(`Link ${upd.length} clients to their suggested ad accounts?\n\n${upd.map((c) => c.name + " → " + metaAcctName(c.adAccountId)).join("\n")}`)) return;
   await saveRecs("clients", upd); toast(`Linked ${upd.length} clients`);
@@ -1345,7 +1455,7 @@ function linkState(c, last, errs) {
   return { k: "live", b: '<span class="badge green">Live</span>' };
 }
 function pageMetaConnect() {
-  const cl = DB.clients.filter((c) => c.status !== "churned").sort((a, b) => a.name.localeCompare(b.name));
+  const cl = DB.clients.filter((c) => !leftProgram(c)).sort((a, b) => a.name.localeCompare(b.name));
   const last = metaLastByClient(), errs = metaErrors(), taken = metaTaken();
   const st = {}; cl.forEach((c) => (st[c.id] = linkState(c, last, errs)));
   const linked = cl.filter((c) => c.adAccountId), care = cl.filter((c) => st[c.id].k === "care"), live = cl.filter((c) => st[c.id].k === "live");
@@ -1426,7 +1536,7 @@ function ccCharts(rows) {
   <div class="cols2 cc-charts" style="margin-top:16px">${CC_GRID.map((key, i) => { const m = mm(key), wide = CC_GRID.length % 2 && i === CC_GRID.length - 1; return barChart(m.label + " per " + unit, pts(key), m.f, { W: wide ? 1000 : 540, H: 230, labels: true, sub: line(key), cls: wide ? "wide" : "" }); }).join("")}</div>`;
 }
 function ccStatus() {
-  const linked = DB.clients.filter((c) => c.adAccountId && c.status !== "churned").length;
+  const linked = DB.clients.filter((c) => c.adAccountId && !leftProgram(c)).length;
   if (!metaToken() && !DB.meta.length) return `<div class="notice warn">Meta isn't connected yet. <a href="#/meta-connect">Set it up in Meta integration</a> to see every client's ad numbers here.</div>`;
   if (metaToken() && !linked) return `<div class="notice warn">No client is linked to an ad account yet. <a href="#/meta-connect">Link them in Meta integration</a>.</div>`;
   return `<div class="notice">${metaToken() ? `Live from Meta · last pulled ${h(pulledAt())} · refreshes every 3 hours while the tracker is open <button class="sm" onclick="metaPull()">Pull now</button>` : "Showing the Meta numbers saved in the tracker."} · <a href="#/meta-connect">Manage integration</a></div>`;
@@ -1441,7 +1551,7 @@ function ccClientIds() {
     if (isInternal(c)) return;
     if (!metaToken()) { if (DB.meta.some((r) => r.clientId === c.id)) ids.add(c.id); return; }
     const acct = normAcct(c.adAccountId);
-    if (!acct || c.status === "churned" || isInternal(c) || metaNoAccess(errs[c.id])) return;
+    if (!acct || leftProgram(c) || isInternal(c) || metaNoAccess(errs[c.id])) return;
     if (META_ACCOUNTS.length && !META_ACCOUNTS.some((a) => a.id === acct)) return;
     ids.add(c.id);
   });
@@ -1452,7 +1562,7 @@ function pageMeta() {
   const shown = ccClientIds();
   const scope = UI.filters.metaScope && shown.has(UI.filters.metaScope) ? UI.filters.metaScope : "";
   const daily = scope ? byClient(DB, "meta", scope) : DB.meta.filter((r) => shown.has(r.clientId));
-  const errs = metaErrors(), noAcc = metaToken() ? DB.clients.filter((c) => c.adAccountId && c.status !== "churned" && metaNoAccess(errs[c.id])) : [];
+  const errs = metaErrors(), noAcc = metaToken() ? DB.clients.filter((c) => c.adAccountId && !leftProgram(c) && metaNoAccess(errs[c.id])) : [];
   const rows = UI.gran === "week" ? metaWeekRows(daily) : daily;
   const last = daily.map((r) => normDate(r.date)).sort().pop();
   const ccMetrics = META_METRICS.filter((m) => CC_KEYS.includes(m.k));
@@ -1625,7 +1735,7 @@ function pageHTS() {
   const live = liveClients();
   const stalled = live.filter((c) => launchInfo(DB, c, TODAY, S).stalled);
   const held = DB.calls.filter((c) => c.status === "held").length;
-  const views = [["exec", "Executive"], ["marketing", "Marketing & Ads"], ["setting", "Setting & Triage"], ["sales", "Sales & Closing"], ["finance", "Finance & Collections"], ["delivery", "Delivery & Coaching"], ["ops", "Ops & Tech"]];
+  const views = [["exec", "Executive"], ["marketing", "Marketing & Ads"], ["setting", "Setting & Triage"], ["sales", "Sales & Closing"], ["finance", "Finance & Collections"], ["delivery", "Delivery & Coaching"], ["practice", "Call Analyser"], ["ops", "Ops & Tech"]];
   const c = htsClient();
   const empty = !(DB.hts_daily || []).length;
   let body = "";
@@ -1665,11 +1775,16 @@ function pageHTS() {
     body = `<p class="sub">Owner: ${h(ownerLine(["USR-002"]))}</p>
     <div class="tiles">${tile("Active clients", live.length)}${tile("Pre-launch >14 days", stalled.length, "", stalled.length ? "alert" : "")}${tile("Review calls held", held)}${tile("Open actions", sla.open)}</div>
     <div class="section"><h2>Bottlenecks</h2></div>
-    <div class="tiles">${BOTTLENECKS.map((b) => tile(b.label, live.filter((c) => { const li = launchInfo(DB, c, TODAY, S); return li.preLaunch && li.bottleneck.key === b.key; }).length)).join("")}</div>`;
+    <div class="tiles">${BOTTLENECKS.map((b) => tile(b.label, live.filter((c) => { const li = launchInfo(DB, c, TODAY, S); return li.preLaunch && li.bottleneck.key === b.key; }).length)).join("")}</div>
+    ${groupPracticeBlock()}`;
+  } else if (view === "practice") {
+    body = `<p class="sub">Owner: ${h(ownerLine(["USR-002"]))} · Client practice on the <a href="${CALL_ANALYSER_URL}" target="_blank" rel="noopener">Sales Call Analyser</a></p>
+    ${groupPracticeBlock()}`;
   } else {
     body = `<p class="sub">Owner: ${h(ownerLine(["USR-004"]))}</p>
     ${metricTilesTeam(sla)}
-    <div class="notice" style="margin-top:16px">Sales Tracker Sheet ID: <b>${h(S.salesSheetId || DEFAULT_SETTINGS.salesSheetId)}</b>. ${isSheet() ? `<button class="sm" onclick="syncSalesNow()">Pull HTS Sales Tracker now</button>` : "Connect the Google Sheet to sync Pawan's HTS Sales Tracker tabs."} Sample December numbers load with sample data so every view works offline.</div>`;
+    <div class="notice" style="margin-top:16px">Sales Tracker Sheet ID: <b>${h(S.salesSheetId || DEFAULT_SETTINGS.salesSheetId)}</b>. ${isSheet() ? `<button class="sm" onclick="syncSalesNow()">Pull HTS Sales Tracker now</button>` : "Connect the Google Sheet to sync Pawan's HTS Sales Tracker tabs."} Sample December numbers load with sample data so every view works offline.</div>
+    <div class="notice" style="margin-top:12px"><b>Call Analyser access.</b> Each client signs in with their own email and unique access code from their Sales Practice card. The Call Analyser checks <code>checkClientAccess</code> on this Sheet's web app (no team password). When a client is paused, cancelled or churned, the next check returns <code>allowed: false</code> and access drops with no extra work. Practice rows land in <code>call_analyser_logs</code> through <code>logCallAnalyser</code>.</div>`;
   }
   return `<div class="head"><div><h1>HTSyndicate</h1><p class="sub">Company executive view across ads, setting, sales, cash, delivery and team SLA. Amounts in ₹.</p></div><div class="row"><button class="primary" onclick="syncAllNow()">Sync All Now</button>${c ? `<button onclick="editClient('${h(c.id)}')">Edit HT Syndicate entry</button>` : ""}${empty ? `<button class="primary" onclick="loadSalesSample()">Load sales sample</button>` : ""}<a class="btn" href="#/settings" onclick="UI.filters.stab='connect'">Settings</a></div></div>
   ${outdatedScriptBanner()}
@@ -1748,7 +1863,7 @@ function pctCell(st) { if (!st.expected) return '<span class="muted">–</span>'
 function pageAttendance() {
   const g = UI.gran, sel = selectedPeriod(); const [from, to] = periodRange(sel, g);
   const types = groupTypes();
-  const live = DB.clients.filter((c) => c.status !== "churned");
+  const live = DB.clients.filter((c) => !leftProgram(c));
   const rows = live.map((c) => { const o = { c }; types.forEach((t) => (o[t.key] = attendanceStats(DB, c, t.key, from, to))); const calls = byClient(DB, "calls", c.id).filter((x) => normDate(x.date) >= from && normDate(x.date) <= to); o.rev = { held: calls.filter((x) => x.status === "held").length, ns: calls.filter((x) => x.status === "noshow_client").length, us: calls.filter((x) => x.status === "missed_us").length }; return o; })
     .filter((o) => types.some((t) => o[t.key].expected) || o.rev.held + o.rev.ns + o.rev.us)
     .sort((a, b) => num(a[types[0] && types[0].key] && a[types[0].key].pct) - num(b[types[0] && types[0].key] && b[types[0].key].pct));
@@ -1852,7 +1967,7 @@ function editSession(id) {
   const x = id ? DB.sessions.find((r) => r.id === id) : null;
   const date = x ? normDate(x.date) : TODAY;
   const present = x ? DB.attendance.filter((a) => a.sessionId === x.id).map((a) => a.clientId) : [];
-  const expected = DB.clients.filter((c) => c.status !== "churned").sort((a, b) => a.name.localeCompare(b.name));
+  const expected = DB.clients.filter((c) => !leftProgram(c)).sort((a, b) => a.name.localeCompare(b.name));
   const fields = [
     { k: "type", label: "Session", type: "select", options: (S.sessionTypes || []).map((t) => [t.key, t.label]), req: 1 },
     { k: "date", label: "Date", type: "date", req: 1 },
@@ -2397,6 +2512,10 @@ async function loadDemo() {
     });
   }
   recs.actions.push(completeAction({ id: uid("a"), clientId: recs.clients[0].id, callId: "", text: "Send December cash reconciliation", owner: "Riddhi", dueDate: addDays(TODAY, -1), assignedToId: "USR-008", assignedById: "USR-001", assignedAt: addDays(TODAY, -3) + "T11:00:00.000Z", kind: "reminder", note: "" }, "USR-008", TODAY + "T14:15:00.000Z", TODAY));
+  recs.clients.forEach((c) => { const next = ensureClientAnalyser(c, usedAnalyserCodes(recs.clients)); Object.assign(c, next.client); });
+  const vikram = recs.clients.find((c) => /Vikram/.test(c.name)); if (vikram) vikram.status = "paused";
+  const neha = recs.clients.find((c) => /Neha/.test(c.name)); if (neha) neha.status = "cancelled";
+  recs.call_analyser_logs = sampleCallAnalyserLogs(recs.clients, TODAY);
   recs.users = (S.users || DEFAULT_USERS).map((u) => Object.assign({}, u, { active: "true" }));
   const sales = sampleSalesTracker();
   Object.keys(sales).forEach((t) => { recs[t] = sales[t]; });
@@ -2414,5 +2533,5 @@ async function addWhatsappCharges() { const wa = whatsappCharges(DB, S, TODAY); 
     const el = document.getElementById("conn"); if (el) { el.textContent = "● Updating…"; el.className = "saving"; }
     await loadAll(); if (needsLogin()) render(); else softRerender(); syncBadge();
   } else { await loadAll(); render(); }
-  if (!needsLogin()) addWhatsappCharges(); metaAutoPull(); setInterval(metaAutoPull, 15 * 60e3); pullForm(true); setInterval(() => pullForm(true), 5 * 60e3);
+  if (!needsLogin()) { persistAnalyserCodes(); addWhatsappCharges(); } metaAutoPull(); setInterval(metaAutoPull, 15 * 60e3); pullForm(true); setInterval(() => pullForm(true), 5 * 60e3);
 })();

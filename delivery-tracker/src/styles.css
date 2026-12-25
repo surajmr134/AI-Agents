@@ -337,6 +337,20 @@ body.side-min .acting { display: none; }
 @media (max-width: 960px) { .src-grid { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 640px) { .src-grid { grid-template-columns: 1fr; } }
 .audit { font-size: 12.5px; color: var(--muted); }
+.practice-card { margin: 0 0 18px; }
+.practice-code { display: flex; justify-content: space-between; gap: 16px; align-items: center; flex-wrap: wrap; margin: 14px 0 8px; padding: 12px 14px; background: var(--navy); color: #fff; border-radius: 12px; box-shadow: inset 0 -2px 0 var(--gold); }
+.practice-code .k { font-size: 11px; letter-spacing: .12em; text-transform: uppercase; color: var(--gold); font-weight: 600; }
+.practice-code .code { font: 700 22px/1.2 ui-monospace, Menlo, Consolas, monospace; letter-spacing: .08em; }
+.chart .line { fill: none; stroke: var(--gold); stroke-width: 2.5; }
+.chart .pt { fill: var(--navy); stroke: var(--gold); stroke-width: 2; }
+.chart.spark { padding: 0; border: 0; box-shadow: none; background: transparent; }
+.chart.spark svg { height: 64px; }
+.chart.hts-practice { background: #14172f; color: #f4efe4; border-color: #2a2f55; }
+.chart.hts-practice .ttl { color: #f4efe4; }
+.chart.hts-practice .csub, .chart.hts-practice .axis { fill: #c9a45c; color: #c9a45c; }
+.chart.hts-practice .grid { stroke: rgba(201,164,92,.22); }
+.chart.hts-practice .line { stroke: #c9a45c; }
+.chart.hts-practice .pt { fill: #14172f; stroke: #c9a45c; }
 .metric-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
 #ed_users input[data-k="id"] { width: 88px; font-weight: 700; color: var(--gold-dark); }
 #ed_users input[data-k="role"], #ed_users input[data-k="function"] { min-width: 150px; }
