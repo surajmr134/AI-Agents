@@ -684,6 +684,7 @@ function syncForm() {
   var formId = props().getProperty("FORM_ID") || DEFAULT_FORM_ID;
   var form;
   try { form = FormApp.openById(formId); } catch (e) { return { error: "Can't open the onboarding form (" + e.message + "). Set FORM_ID in Script properties." }; }
+  try { fbOpenFormLimits(form); } catch (e) { Logger.log("Form limits: " + e.message); }
   var db = readAll();
   var S = settingsFrom(db);
   var tz = S.timezone || "Asia/Kolkata";
@@ -996,7 +997,8 @@ function fbAction(b) {
   if (b.action === "fbPut") {
     var p = b.project; if (!p || !p.id || !p.name) throw new Error("Missing foundation");
     var id = String(p.id), idx = fbIndexRows().filter(function (r) { return r.id === id; })[0];
-    // Someone else saved a newer copy since this browser last loaded it: send theirs back instead of overwriting.
+    // Someone else saved a newer copy (or deleted it) since this browser last loaded it: send theirs back (null if
+    // deleted) instead of overwriting. force: true overwrites, which also restores a deleted foundation.
     if (idx && b.baseUpdatedAt !== undefined && idx.updatedAt && String(b.baseUpdatedAt) !== idx.updatedAt && !b.force) return { ok: true, conflict: true, project: fbRead(id) };
     var text = JSON.stringify(p), rows = [];
     for (var i = 0, n = 0; i < text.length; i += FB_CHUNK, n++) rows.push([id, n, text.slice(i, i + FB_CHUNK)]);
@@ -1009,9 +1011,32 @@ function fbAction(b) {
     return { ok: true, updatedAt: p.updatedAt };
   }
   if (b.action === "fbDelete") {
+    // The index row stays as a marker (meta.deleted) so other browsers remove their copy instead of uploading it again.
     var did = String(b.id), ir = fbIndexRows().filter(function (r) { return r.id === did; })[0];
-    fbDeleteRows(fbChunkSheet(), did); if (ir) fbIndexSheet().deleteRow(ir.row);
+    fbDeleteRows(fbChunkSheet(), did);
+    var gone = [did, ir ? ir.name : String(b.name || ""), new Date().toISOString(), String(b.by || ""), JSON.stringify({ deleted: true })];
+    if (ir) fbIndexSheet().getRange(ir.row, 1, 1, 5).setValues([gone]); else fbIndexSheet().appendRow(gone);
     return { ok: true };
   }
   throw new Error("Unknown action " + b.action);
+}
+
+// Clients write long answers in the onboarding form. Once per form (and again whenever FORM_LIMITS_VERSION changes),
+// remove every length rule on the answer boxes (an email box keeps its "must be an email" rule) and tell clients in the
+// form's description that there is no length limit. Past responses are not touched.
+var FORM_LIMITS_VERSION = "1";
+function fbOpenFormLimits(form) {
+  var key = "FORM_LIMITS_" + form.getId();
+  if (props().getProperty(key) === FORM_LIMITS_VERSION) return { skipped: true };
+  var cleared = 0, items = form.getItems();
+  for (var i = 0; i < items.length; i++) {
+    var it = items[i], type = it.getType();
+    if (type === FormApp.ItemType.PARAGRAPH_TEXT) { it.asParagraphTextItem().clearValidation(); cleared++; }
+    else if (type === FormApp.ItemType.TEXT && !/email/i.test(it.getTitle())) { it.asTextItem().clearValidation(); cleared++; }
+  }
+  var note = "There is no length limit on any answer: write as much as you like.";
+  var d = form.getDescription() || "";
+  if (d.indexOf(note) < 0) form.setDescription((d ? d + "\n\n" : "") + note);
+  props().setProperty(key, FORM_LIMITS_VERSION);
+  return { cleared: cleared };
 }
