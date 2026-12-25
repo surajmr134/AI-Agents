@@ -11,19 +11,20 @@ Until the Sheet is connected, the page keeps data in your browser only. Use **Lo
 
 | Page | What it shows |
 |---|---|
+| HTSyndicate | Company executive dashboard (top of the menu): daily / weekly / monthly funnel from ad spend to cash in ₹, function views with the owner User ID, and Pawan's HTS Sales Tracker |
 | Dashboard | Live / new / renewal-due / ended clients, stuck clients, stalled pre-launch (past Day 14), low Meta budgets, overdue payments, our billing and cash, all clients' results and Meta numbers, where clients are in delivery, delays by us vs clients, review-call show rate, a "needs attention" list |
-| Needs action | What is overdue today: stalled pre-launch clients and the bottleneck they are stuck on (Foundation, Ad/VSL Shoot, Tech/Funnel, Ads Live), overdue steps, overdue action items, and payments on the Day -3 / 0 / +2 / +3 / +5 / +7 ladder. Copy a reminder or open WhatsApp in one click, mark items done, log a follow-up |
-| Team | Each owner's plate: open actions, overdue count, stalled clients. Click a person to see their list and remind them |
+| Needs action | What is overdue today: stalled pre-launch clients and the bottleneck they are stuck on (Foundation, Ad/VSL Shoot, Tech/Funnel, Ads Live), overdue steps, overdue action items, and payments on the Day -3 / 0 / +2 / +3 / +5 / +7 ladder. Assign a tracked reminder to a User ID, or open WhatsApp, mark items done, log a follow-up |
 | Clients | Every client with plan, status, current stage, plan end, Meta budget left, last review call, paid vs contract. Each client has its own tabs: overview, milestones, review calls, attendance, results, Meta ads, Meta budget, payments, reminders. **Renew / upgrade** extends the term and adds the payment |
 | Milestones | The step every live client is on, who it's waiting on (us or the client), days overdue, launch day, bottleneck, and which steps run late most often |
 | Meta integration | Connect Meta (token), see which clients are linked, live, or missing fresh data, and link each client to their ad account. Also the Meta pack file, the Sheet's daily sync and CSV / by-hand entry |
 | Meta Command Centre | Opens on weekly: spend, impressions, reach, frequency, clicks, CTR, leads and CPL for the chosen week with the change vs the week before, a bar chart for each one over the last 12 weeks (value on every bar), a week-by-week table, a client-by-client comparison and every client's budget runway. Purchases, CPC, CPM and ROAS sit in a fold below. Monthly and yearly views work the same way |
 | Results | Client's ad spend, leads, CPL, sales, cost per sale, revenue, cash collected, ROAS, by week / month / year |
-| Review calls | Every weekly 1:1, what was discussed, action items, and whether it was held, missed by us, or a client no-show |
+| Review calls | Every weekly 1:1, a 2-line preview of what was discussed, full notes in a drawer, action items, and whether it was held, missed by us, or a client no-show |
 | Attendance | Live calls (Wed & Fri), daily mock call rooms and 1:1s: attended / missed per client. Each client has a printable **Mirror report** with their attendance, action items done, and steps they delayed |
 | Payments | What clients owe HT Syndicate, billed vs collected by period and plan, outstanding and overdue, with the late-payment ladder badges and filter chips |
-| Reminders | What goes out today, copy-ready WhatsApp / chat reminders, and the log of everything sent |
-| Settings | Connection, plans, delivery steps, team, attendance sessions, reminder email wording, backup/restore |
+| Reminders | What goes out today, Assign Reminder to a User ID, and the log of everything sent |
+| Team | Actionables only: assign to a User ID, pending stages, completion audit, team and per-person SLA metrics |
+| Settings | Connection, plans, delivery steps, Users directory (USR-001…), team, attendance sessions, reminder email wording, HTS Sales Tracker Sheet ID, backup/restore |
 
 Plans: HTSyndicate VIP (90 days counted from the first lead on the client's calendar, ₹1,49,999), Platinum (not set yet), Sales Circle (90 days, ₹89,999 + GST). Edit them in Settings.
 
@@ -71,6 +72,10 @@ A Meta pack is a JSON file of weekly numbers per ad account (spend, impressions,
 - **Zoom attendance without logging sessions.** Every past meeting on the Zoom account is read every 3 hours and sorted by Settings → Attendance rules: a fixed meeting ID, a word in the topic, or day + start time with a minimum number of clients present. A meeting with exactly one client is that client's 1:1 and is logged as a held review call. Unmatched names on the Attendance page can be assigned to a client in one click. The Zoom app needs these scopes: `user:read:list_users:admin`, `meeting:read:list_meetings:admin`, `meeting:read:list_past_participants:admin`, `meeting:read:list_past_instances:admin`, `meeting:read:past_meeting:admin`. Optional, if your plan offers it: `report:read:list_meetings:admin` (also catches instant meetings).
 
 After pasting a new `Code.gs`, run **setup** once more: it keeps your data and passcode and adds the new jobs and columns.
+
+### HTS Sales Tracker (Pawan)
+
+The HTSyndicate page reads Pawan's **HTS Sales Tracker** (`1hOrC--NZopzKrAg8Pld4M1FJYQ-FdJnt1Op_JL-JF0c`) through the Delivery Tracker's Apps Script. Share that workbook with the Google account that owns the script, paste the new `Code.gs`, run **setup**, and deploy a new version. Then use **Pull HTS Sales Tracker now** on HTSyndicate → Ops, or wait for the 8 AM job. The script copies `Data - *`, `Sales - *`, `Leads`, `HTS - Call Booking`, `Cashfree - *` and `*Optin Form` into `hts_*` tabs. The original 12 delivery tabs stay as they are. Until the Sheet is connected, **Load sample data** fills December funnel numbers so every view works.
 
 ## Automations
 
