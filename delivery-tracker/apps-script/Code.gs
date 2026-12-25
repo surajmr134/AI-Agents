@@ -1985,7 +1985,7 @@ function readSalesTab(book, title) {
   var lastC = Math.max(1, sh.getLastColumn()), lastR = sh.getLastRow();
   var values = sh.getRange(1, 1, lastR, lastC).getValues();
   var headerRow = 0;
-  if (values.length > 1 && String(values[0][0] || "").length < 20 && String(values[1][0] || "").toLowerCase() === "date") headerRow = 1;
+  if (values.length > 1 && String(values[1][0] || "").trim().toLowerCase() === "date" && String(values[0][0] || "").trim().toLowerCase() !== "date") headerRow = 1;
   var headers = values[headerRow].map(function (h) { return String(h || "").trim(); });
   var rows = values.slice(headerRow + 1).filter(function (r) { return r.some(function (c) { return c !== "" && c !== null; }); });
   return { headers: headers, rows: rows };
