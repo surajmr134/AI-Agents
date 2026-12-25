@@ -1411,17 +1411,44 @@ function usedAnalyserCodes(clients) {
   (clients || []).forEach(function (c) { if (c && c.analyser_code) used[String(c.analyser_code).toUpperCase()] = 1; });
   return used;
 }
+function analyserRandomIndex(max) {
+  max = Math.max(1, max | 0);
+  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+    var buf = new Uint32Array(1); crypto.getRandomValues(buf); return buf[0] % max;
+  }
+  if (typeof Utilities !== "undefined" && Utilities.getUuid) {
+    return parseInt(String(Utilities.getUuid()).replace(/-/g, "").slice(0, 8), 16) % max;
+  }
+  return Math.floor(Math.random() * max);
+}
 function newAnalyserCode(used) {
   used = used || {};
   var chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  for (var n = 0; n < 60; n++) {
+  for (var n = 0; n < 80; n++) {
     var s = "HTS-";
-    for (var i = 0; i < 4; i++) s += chars.charAt(Math.floor(Math.random() * chars.length));
+    for (var i = 0; i < 8; i++) s += chars.charAt(analyserRandomIndex(chars.length));
     if (!used[s]) { used[s] = 1; return s; }
   }
-  var fallback = "HTS-" + String(Date.now()).slice(-4);
+  var fallback = "HTS-" + String(Date.now()).slice(-8);
   used[fallback] = 1;
   return fallback;
+}
+function sheetSafe(v) {
+  var s = String(v === undefined || v === null ? "" : v);
+  return /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+}
+function analyserDenied() { return { allowed: false, reason: "Access denied" }; }
+function clampAnalyserNumber(v, min, max) {
+  if (v === "" || v === undefined || v === null) return "";
+  var n = parseFloat(v);
+  if (!isFinite(n)) return "";
+  if (n < min) n = min;
+  if (n > max) n = max;
+  return Math.round(n * 100) / 100;
+}
+function newAnalyserLogId() {
+  if (typeof Utilities !== "undefined" && Utilities.getUuid) return "cal_" + String(Utilities.getUuid()).replace(/-/g, "").slice(0, 16);
+  return "cal_" + Date.now().toString(36) + analyserRandomIndex(1e9).toString(36);
 }
 function ensureClientAnalyser(c, used) {
   var o = {}; for (var k in c) o[k] = c[k];
@@ -1463,14 +1490,12 @@ function analyserCodesMatch(a, b) {
   var x = String(a || "").trim().toUpperCase(), y = String(b || "").trim().toUpperCase();
   return !!(x && y && x === y);
 }
-// Call Analyser login: unique client email + HTS-XXXX code. Live client status revokes access with no extra step.
+// Call Analyser login: unique client email + HTS code. Failed logins never reveal whether the email exists.
 function checkClientAccess(db, q, today, S) {
   q = q || {};
   var code = String(q.code || q.analyser_code || "").trim();
   var client = findClientForAnalyser(db, q);
-  if (!client) return { allowed: false, reason: "No matching client", status: "" };
-  if (!code) return { allowed: false, reason: "Access code required", status: client.status || "", client_id: client.id };
-  if (!analyserCodesMatch(client.analyser_code, code)) return { allowed: false, reason: "Wrong access code", status: client.status || "", client_id: client.id };
+  if (!client || !code || !analyserCodesMatch(client.analyser_code, code)) return analyserDenied();
   var st = analyserAccessState(client, today, S);
   if (!st.allowed) return { allowed: false, reason: st.reason, status: st.status, client_id: client.id, client_name: client.name, email: client.email || "" };
   return { allowed: true, client_id: client.id, client_name: client.name, email: client.email || "", status: st.status };
@@ -1488,20 +1513,24 @@ function analyserLogFromPayload(p, client) {
   if (callType !== "setting" && callType !== "closing") callType = "";
   var spots = p.blind_spots !== undefined ? p.blind_spots : p.blindSpots;
   if (Array.isArray(spots)) spots = spots.join("; ");
+  var activity = analyserActivityType(p.activity_type || p.activityType);
+  if (activity !== "mock_call" && activity !== "call_audit" && activity !== "feedback_applied") activity = "mock_call";
+  var created = String(p.created_at || p.createdAt || "");
+  if (!/^\d{4}-\d{2}-\d{2}/.test(created)) created = "";
   return {
-    id: p.id || ("cal_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7)),
-    client_id: (client && client.id) || p.client_id || p.clientId || "",
-    client_name: (client && client.name) || p.client_name || p.clientName || "",
-    client_email: (client && client.email) || p.client_email || p.email || "",
-    activity_type: analyserActivityType(p.activity_type || p.activityType),
+    id: newAnalyserLogId(),
+    client_id: (client && client.id) || "",
+    client_name: sheetSafe((client && client.name) || ""),
+    client_email: sheetSafe((client && client.email) || ""),
+    activity_type: activity,
     call_type: callType,
-    duration_minutes: p.duration_minutes !== undefined && p.duration_minutes !== "" ? p.duration_minutes : (p.durationMinutes !== undefined ? p.durationMinutes : ""),
-    score: p.score !== undefined && p.score !== "" ? p.score : (p.overallScore !== undefined ? p.overallScore : ""),
-    feedback_applied: p.feedback_applied !== undefined && p.feedback_applied !== "" ? p.feedback_applied : (p.feedbackApplied !== undefined ? p.feedbackApplied : ""),
-    feedback_total: p.feedback_total !== undefined && p.feedback_total !== "" ? p.feedback_total : (p.feedbackTotal !== undefined ? p.feedbackTotal : ""),
-    prospect_type: p.prospect_type || p.prospectType || p.prospectLabel || "",
-    blind_spots: spots || "",
-    created_at: p.created_at || p.createdAt || "",
+    duration_minutes: clampAnalyserNumber(p.duration_minutes !== undefined && p.duration_minutes !== "" ? p.duration_minutes : p.durationMinutes, 0, 600),
+    score: clampAnalyserNumber(p.score !== undefined && p.score !== "" ? p.score : p.overallScore, 0, 100),
+    feedback_applied: clampAnalyserNumber(p.feedback_applied !== undefined && p.feedback_applied !== "" ? p.feedback_applied : p.feedbackApplied, 0, 100),
+    feedback_total: clampAnalyserNumber(p.feedback_total !== undefined && p.feedback_total !== "" ? p.feedback_total : p.feedbackTotal, 0, 100),
+    prospect_type: sheetSafe(String(p.prospect_type || p.prospectType || p.prospectLabel || "").slice(0, 80)),
+    blind_spots: sheetSafe(String(spots || "").slice(0, 500)),
+    created_at: created,
   };
 }
 function analyserLogs(db, cid) {
@@ -1780,29 +1809,57 @@ function analyserPayload(src) {
   if (src.parameter) for (var p in src.parameter) if (out[p] === undefined) out[p] = src.parameter[p];
   return out;
 }
+function analyserRateKey(q) {
+  return "anl_" + String((q && (q.email || q.client_email || q.client_id || q.clientId)) || "unknown").toLowerCase().replace(/[^a-z0-9@._-]/g, "").slice(0, 80);
+}
+function analyserLocked(q) {
+  return Number(CacheService.getScriptCache().get(analyserRateKey(q)) || 0) >= 8;
+}
+function analyserFail(q) {
+  var cache = CacheService.getScriptCache(), k = analyserRateKey(q);
+  cache.put(k, String(Number(cache.get(k) || 0) + 1), 900);
+}
+function analyserClearFails(q) { CacheService.getScriptCache().remove(analyserRateKey(q)); }
 function checkClientAccessApi(q) {
-  ensureAnalyserCodes();
+  q = analyserPayload(q);
+  if (analyserLocked(q)) return analyserDenied();
   var db = { clients: readTable("clients") };
   var S = settingsFrom({ settings: readTable("settings") });
-  return checkClientAccess(db, analyserPayload(q), analyserToday(), S);
+  var result = checkClientAccess(db, q, analyserToday(), S);
+  if (!result.allowed && result.reason === "Access denied") analyserFail(q);
+  else if (result.allowed) analyserClearFails(q);
+  return result;
+}
+function appendAnalyserLog(row) {
+  var sh = sheetFor("call_analyser_logs");
+  var h = headers(sh);
+  var missing = SCHEMA.call_analyser_logs.filter(function (c) { return h.indexOf(c) < 0; });
+  if (missing.length) { sh.getRange(1, h.length + 1, 1, missing.length).setValues([missing]).setFontWeight("bold").setBackground("#14172f").setFontColor("#ffffff"); h = h.concat(missing); }
+  sh.getRange(sh.getLastRow() + 1, 1, 1, h.length).setValues([toRow(h, row).map(sheetSafe)]);
 }
 function logCallAnalyserApi(q) {
   q = analyserPayload(q);
   var access = checkClientAccessApi(q);
-  if (!access.allowed) return { ok: false, allowed: false, reason: access.reason, status: access.status || "" };
+  if (!access.allowed) return { ok: false, allowed: false, reason: access.reason || "Access denied" };
   var client = findClientForAnalyser({ clients: readTable("clients") }, { client_id: access.client_id, email: access.email });
   var row = analyserLogFromPayload(q, client);
   if (!row.created_at) row.created_at = Utilities.formatDate(new Date(), (settingsFrom({ settings: readTable("settings") }).timezone) || Session.getScriptTimeZone(), "yyyy-MM-dd'T'HH:mm:ss");
-  if (!row.client_id) throw new Error("client_id missing");
-  upsertMany("call_analyser_logs", [row]);
+  if (!row.client_id) return { ok: false, allowed: false, reason: "Access denied" };
+  appendAnalyserLog(row);
   return { ok: true, allowed: true, id: row.id, client_id: row.client_id };
+}
+function withAnalyserLock(fn) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try { return fn(); }
+  finally { try { lock.releaseLock(); } catch (e) {} }
 }
 
 function doGet(e) {
   try {
     var action = e && e.parameter && e.parameter.action;
-    if (action === "checkClientAccess") return json(checkClientAccessApi(e.parameter));
-    if (action === "logCallAnalyser") return json(logCallAnalyserApi(e.parameter));
+    if (action === "checkClientAccess") return json(withAnalyserLock(function () { return checkClientAccessApi(e.parameter); }));
+    if (action === "logCallAnalyser") return json(withAnalyserLock(function () { return logCallAnalyserApi(e.parameter); }));
     var role = checkKey(e.parameter.key);
     var teamKeys = {}; try { teamKeys = role === "full" ? JSON.parse(props().getProperty("TEAM_KEYS") || "{}") : {}; } catch (e2) { teamKeys = {}; }
     return json({
@@ -1822,6 +1879,7 @@ function doPost(e) {
     var b = JSON.parse(e.postData.contents);
     if (b.action === "checkClientAccess") { lock.waitLock(20000); return json(checkClientAccessApi(b)); }
     if (b.action === "logCallAnalyser") { lock.waitLock(20000); return json(logCallAnalyserApi(b)); }
+    // lock is released in finally
     var role = checkKey(b.key);
     if (role === "sync" && !(b.action === "metaFunds" || (b.action === "bulk" && b.table === "meta"))) throw new Error("The sync key can only write Meta data");
     lock.waitLock(20000);

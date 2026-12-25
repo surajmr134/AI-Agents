@@ -79,7 +79,7 @@ The HTSyndicate page reads Pawan's **HTS Sales Tracker** (`1hOrC--NZopzKrAg8Pld4
 
 ### Sales Call Analyser (client practice)
 
-Each client gets a unique access code (`HTS-XXXX`) on the **Sales Practice** tab. They sign in to [call-analyser.apps.grok.bot](https://call-analyser.apps.grok.bot) with **their own email + that code**. That is not the Delivery Tracker team password, and not a Grok account.
+Each client gets a unique access code (`HTS-` plus 8 characters) on the **Sales Practice** tab. They sign in to [call-analyser.apps.grok.bot](https://call-analyser.apps.grok.bot) with **their own email + that code**. That is not the Delivery Tracker team password, and not a Grok account. Failed logins return a generic `Access denied` and lock that email for 15 minutes after 8 misses.
 
 The Call Analyser checks access on this Sheet's web app **without** the team passcode:
 

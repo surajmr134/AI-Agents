@@ -1799,17 +1799,44 @@ function usedAnalyserCodes(clients) {
   (clients || []).forEach(function (c) { if (c && c.analyser_code) used[String(c.analyser_code).toUpperCase()] = 1; });
   return used;
 }
+function analyserRandomIndex(max) {
+  max = Math.max(1, max | 0);
+  if (typeof crypto !== "undefined" && crypto.getRandomValues) {
+    var buf = new Uint32Array(1); crypto.getRandomValues(buf); return buf[0] % max;
+  }
+  if (typeof Utilities !== "undefined" && Utilities.getUuid) {
+    return parseInt(String(Utilities.getUuid()).replace(/-/g, "").slice(0, 8), 16) % max;
+  }
+  return Math.floor(Math.random() * max);
+}
 function newAnalyserCode(used) {
   used = used || {};
   var chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  for (var n = 0; n < 60; n++) {
+  for (var n = 0; n < 80; n++) {
     var s = "HTS-";
-    for (var i = 0; i < 4; i++) s += chars.charAt(Math.floor(Math.random() * chars.length));
+    for (var i = 0; i < 8; i++) s += chars.charAt(analyserRandomIndex(chars.length));
     if (!used[s]) { used[s] = 1; return s; }
   }
-  var fallback = "HTS-" + String(Date.now()).slice(-4);
+  var fallback = "HTS-" + String(Date.now()).slice(-8);
   used[fallback] = 1;
   return fallback;
+}
+function sheetSafe(v) {
+  var s = String(v === undefined || v === null ? "" : v);
+  return /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+}
+function analyserDenied() { return { allowed: false, reason: "Access denied" }; }
+function clampAnalyserNumber(v, min, max) {
+  if (v === "" || v === undefined || v === null) return "";
+  var n = parseFloat(v);
+  if (!isFinite(n)) return "";
+  if (n < min) n = min;
+  if (n > max) n = max;
+  return Math.round(n * 100) / 100;
+}
+function newAnalyserLogId() {
+  if (typeof Utilities !== "undefined" && Utilities.getUuid) return "cal_" + String(Utilities.getUuid()).replace(/-/g, "").slice(0, 16);
+  return "cal_" + Date.now().toString(36) + analyserRandomIndex(1e9).toString(36);
 }
 function ensureClientAnalyser(c, used) {
   var o = {}; for (var k in c) o[k] = c[k];
@@ -1851,14 +1878,12 @@ function analyserCodesMatch(a, b) {
   var x = String(a || "").trim().toUpperCase(), y = String(b || "").trim().toUpperCase();
   return !!(x && y && x === y);
 }
-// Call Analyser login: unique client email + HTS-XXXX code. Live client status revokes access with no extra step.
+// Call Analyser login: unique client email + HTS code. Failed logins never reveal whether the email exists.
 function checkClientAccess(db, q, today, S) {
   q = q || {};
   var code = String(q.code || q.analyser_code || "").trim();
   var client = findClientForAnalyser(db, q);
-  if (!client) return { allowed: false, reason: "No matching client", status: "" };
-  if (!code) return { allowed: false, reason: "Access code required", status: client.status || "", client_id: client.id };
-  if (!analyserCodesMatch(client.analyser_code, code)) return { allowed: false, reason: "Wrong access code", status: client.status || "", client_id: client.id };
+  if (!client || !code || !analyserCodesMatch(client.analyser_code, code)) return analyserDenied();
   var st = analyserAccessState(client, today, S);
   if (!st.allowed) return { allowed: false, reason: st.reason, status: st.status, client_id: client.id, client_name: client.name, email: client.email || "" };
   return { allowed: true, client_id: client.id, client_name: client.name, email: client.email || "", status: st.status };
@@ -1876,20 +1901,24 @@ function analyserLogFromPayload(p, client) {
   if (callType !== "setting" && callType !== "closing") callType = "";
   var spots = p.blind_spots !== undefined ? p.blind_spots : p.blindSpots;
   if (Array.isArray(spots)) spots = spots.join("; ");
+  var activity = analyserActivityType(p.activity_type || p.activityType);
+  if (activity !== "mock_call" && activity !== "call_audit" && activity !== "feedback_applied") activity = "mock_call";
+  var created = String(p.created_at || p.createdAt || "");
+  if (!/^\d{4}-\d{2}-\d{2}/.test(created)) created = "";
   return {
-    id: p.id || ("cal_" + Date.now().toString(36) + Math.random().toString(36).slice(2, 7)),
-    client_id: (client && client.id) || p.client_id || p.clientId || "",
-    client_name: (client && client.name) || p.client_name || p.clientName || "",
-    client_email: (client && client.email) || p.client_email || p.email || "",
-    activity_type: analyserActivityType(p.activity_type || p.activityType),
+    id: newAnalyserLogId(),
+    client_id: (client && client.id) || "",
+    client_name: sheetSafe((client && client.name) || ""),
+    client_email: sheetSafe((client && client.email) || ""),
+    activity_type: activity,
     call_type: callType,
-    duration_minutes: p.duration_minutes !== undefined && p.duration_minutes !== "" ? p.duration_minutes : (p.durationMinutes !== undefined ? p.durationMinutes : ""),
-    score: p.score !== undefined && p.score !== "" ? p.score : (p.overallScore !== undefined ? p.overallScore : ""),
-    feedback_applied: p.feedback_applied !== undefined && p.feedback_applied !== "" ? p.feedback_applied : (p.feedbackApplied !== undefined ? p.feedbackApplied : ""),
-    feedback_total: p.feedback_total !== undefined && p.feedback_total !== "" ? p.feedback_total : (p.feedbackTotal !== undefined ? p.feedbackTotal : ""),
-    prospect_type: p.prospect_type || p.prospectType || p.prospectLabel || "",
-    blind_spots: spots || "",
-    created_at: p.created_at || p.createdAt || "",
+    duration_minutes: clampAnalyserNumber(p.duration_minutes !== undefined && p.duration_minutes !== "" ? p.duration_minutes : p.durationMinutes, 0, 600),
+    score: clampAnalyserNumber(p.score !== undefined && p.score !== "" ? p.score : p.overallScore, 0, 100),
+    feedback_applied: clampAnalyserNumber(p.feedback_applied !== undefined && p.feedback_applied !== "" ? p.feedback_applied : p.feedbackApplied, 0, 100),
+    feedback_total: clampAnalyserNumber(p.feedback_total !== undefined && p.feedback_total !== "" ? p.feedback_total : p.feedbackTotal, 0, 100),
+    prospect_type: sheetSafe(String(p.prospect_type || p.prospectType || p.prospectLabel || "").slice(0, 80)),
+    blind_spots: sheetSafe(String(spots || "").slice(0, 500)),
+    created_at: created,
   };
 }
 function analyserLogs(db, cid) {
@@ -1996,7 +2025,7 @@ function sampleCallAnalyserLogs(clients, today) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, dailyRowBlank: dailyRowBlank, mapGhlOpportunities: mapGhlOpportunities, ghlNotesField: ghlNotesField, preferGhlRows: preferGhlRows, htsMetaAccountId: htsMetaAccountId, GHL_DEFAULT_LOCATION_ID: GHL_DEFAULT_LOCATION_ID, GHL_DEFAULT_PIPELINE_ID: GHL_DEFAULT_PIPELINE_ID, HTS_META_ACCOUNT: HTS_META_ACCOUNT, CALL_ANALYSER_URL: CALL_ANALYSER_URL, leftProgram: leftProgram, usedAnalyserCodes: usedAnalyserCodes, newAnalyserCode: newAnalyserCode, ensureClientAnalyser: ensureClientAnalyser, analyserAccessState: analyserAccessState, checkClientAccess: checkClientAccess, analyserLogFromPayload: analyserLogFromPayload, analyserLogs: analyserLogs, clientPracticeStats: clientPracticeStats, groupPracticeStats: groupPracticeStats, sampleCallAnalyserLogs: sampleCallAnalyserLogs };
+if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, dailyRowBlank: dailyRowBlank, mapGhlOpportunities: mapGhlOpportunities, ghlNotesField: ghlNotesField, preferGhlRows: preferGhlRows, htsMetaAccountId: htsMetaAccountId, GHL_DEFAULT_LOCATION_ID: GHL_DEFAULT_LOCATION_ID, GHL_DEFAULT_PIPELINE_ID: GHL_DEFAULT_PIPELINE_ID, HTS_META_ACCOUNT: HTS_META_ACCOUNT, CALL_ANALYSER_URL: CALL_ANALYSER_URL, leftProgram: leftProgram, usedAnalyserCodes: usedAnalyserCodes, newAnalyserCode: newAnalyserCode, ensureClientAnalyser: ensureClientAnalyser, analyserAccessState: analyserAccessState, checkClientAccess: checkClientAccess, analyserLogFromPayload: analyserLogFromPayload, analyserLogs: analyserLogs, clientPracticeStats: clientPracticeStats, groupPracticeStats: groupPracticeStats, sampleCallAnalyserLogs: sampleCallAnalyserLogs, sheetSafe: sheetSafe };
 
 </script>
 <script>
@@ -3774,7 +3803,7 @@ function pageHTS() {
     body = `<p class="sub">Owner: ${h(ownerLine(["USR-004"]))}</p>
     ${metricTilesTeam(sla)}
     <div class="notice" style="margin-top:16px">Sales Tracker Sheet ID: <b>${h(S.salesSheetId || DEFAULT_SETTINGS.salesSheetId)}</b>. ${isSheet() ? `<button class="sm" onclick="syncSalesNow()">Pull HTS Sales Tracker now</button>` : "Connect the Google Sheet to sync Pawan's HTS Sales Tracker tabs."} Sample December numbers load with sample data so every view works offline.</div>
-    <div class="notice" style="margin-top:12px"><b>Call Analyser access.</b> Each client signs in with their own email and unique <code>HTS-XXXX</code> code from their Sales Practice card. The Call Analyser checks <code>checkClientAccess</code> on this Sheet's web app (no team password). When a client is paused, cancelled or churned, the next check returns <code>allowed: false</code> and access drops with no extra work. Practice rows land in <code>call_analyser_logs</code> through <code>logCallAnalyser</code>.</div>`;
+    <div class="notice" style="margin-top:12px"><b>Call Analyser access.</b> Each client signs in with their own email and unique access code from their Sales Practice card. The Call Analyser checks <code>checkClientAccess</code> on this Sheet's web app (no team password). When a client is paused, cancelled or churned, the next check returns <code>allowed: false</code> and access drops with no extra work. Practice rows land in <code>call_analyser_logs</code> through <code>logCallAnalyser</code>.</div>`;
   }
   return `<div class="head"><div><h1>HTSyndicate</h1><p class="sub">Company executive view across ads, setting, sales, cash, delivery and team SLA. Amounts in ₹.</p></div><div class="row"><button class="primary" onclick="syncAllNow()">Sync All Now</button>${c ? `<button onclick="editClient('${h(c.id)}')">Edit HT Syndicate entry</button>` : ""}${empty ? `<button class="primary" onclick="loadSalesSample()">Load sales sample</button>` : ""}<a class="btn" href="#/settings" onclick="UI.filters.stab='connect'">Settings</a></div></div>
   ${outdatedScriptBanner()}

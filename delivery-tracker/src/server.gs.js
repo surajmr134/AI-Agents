@@ -193,29 +193,57 @@ function analyserPayload(src) {
   if (src.parameter) for (var p in src.parameter) if (out[p] === undefined) out[p] = src.parameter[p];
   return out;
 }
+function analyserRateKey(q) {
+  return "anl_" + String((q && (q.email || q.client_email || q.client_id || q.clientId)) || "unknown").toLowerCase().replace(/[^a-z0-9@._-]/g, "").slice(0, 80);
+}
+function analyserLocked(q) {
+  return Number(CacheService.getScriptCache().get(analyserRateKey(q)) || 0) >= 8;
+}
+function analyserFail(q) {
+  var cache = CacheService.getScriptCache(), k = analyserRateKey(q);
+  cache.put(k, String(Number(cache.get(k) || 0) + 1), 900);
+}
+function analyserClearFails(q) { CacheService.getScriptCache().remove(analyserRateKey(q)); }
 function checkClientAccessApi(q) {
-  ensureAnalyserCodes();
+  q = analyserPayload(q);
+  if (analyserLocked(q)) return analyserDenied();
   var db = { clients: readTable("clients") };
   var S = settingsFrom({ settings: readTable("settings") });
-  return checkClientAccess(db, analyserPayload(q), analyserToday(), S);
+  var result = checkClientAccess(db, q, analyserToday(), S);
+  if (!result.allowed && result.reason === "Access denied") analyserFail(q);
+  else if (result.allowed) analyserClearFails(q);
+  return result;
+}
+function appendAnalyserLog(row) {
+  var sh = sheetFor("call_analyser_logs");
+  var h = headers(sh);
+  var missing = SCHEMA.call_analyser_logs.filter(function (c) { return h.indexOf(c) < 0; });
+  if (missing.length) { sh.getRange(1, h.length + 1, 1, missing.length).setValues([missing]).setFontWeight("bold").setBackground("#14172f").setFontColor("#ffffff"); h = h.concat(missing); }
+  sh.getRange(sh.getLastRow() + 1, 1, 1, h.length).setValues([toRow(h, row).map(sheetSafe)]);
 }
 function logCallAnalyserApi(q) {
   q = analyserPayload(q);
   var access = checkClientAccessApi(q);
-  if (!access.allowed) return { ok: false, allowed: false, reason: access.reason, status: access.status || "" };
+  if (!access.allowed) return { ok: false, allowed: false, reason: access.reason || "Access denied" };
   var client = findClientForAnalyser({ clients: readTable("clients") }, { client_id: access.client_id, email: access.email });
   var row = analyserLogFromPayload(q, client);
   if (!row.created_at) row.created_at = Utilities.formatDate(new Date(), (settingsFrom({ settings: readTable("settings") }).timezone) || Session.getScriptTimeZone(), "yyyy-MM-dd'T'HH:mm:ss");
-  if (!row.client_id) throw new Error("client_id missing");
-  upsertMany("call_analyser_logs", [row]);
+  if (!row.client_id) return { ok: false, allowed: false, reason: "Access denied" };
+  appendAnalyserLog(row);
   return { ok: true, allowed: true, id: row.id, client_id: row.client_id };
+}
+function withAnalyserLock(fn) {
+  var lock = LockService.getScriptLock();
+  lock.waitLock(20000);
+  try { return fn(); }
+  finally { try { lock.releaseLock(); } catch (e) {} }
 }
 
 function doGet(e) {
   try {
     var action = e && e.parameter && e.parameter.action;
-    if (action === "checkClientAccess") return json(checkClientAccessApi(e.parameter));
-    if (action === "logCallAnalyser") return json(logCallAnalyserApi(e.parameter));
+    if (action === "checkClientAccess") return json(withAnalyserLock(function () { return checkClientAccessApi(e.parameter); }));
+    if (action === "logCallAnalyser") return json(withAnalyserLock(function () { return logCallAnalyserApi(e.parameter); }));
     var role = checkKey(e.parameter.key);
     var teamKeys = {}; try { teamKeys = role === "full" ? JSON.parse(props().getProperty("TEAM_KEYS") || "{}") : {}; } catch (e2) { teamKeys = {}; }
     return json({
@@ -235,6 +263,7 @@ function doPost(e) {
     var b = JSON.parse(e.postData.contents);
     if (b.action === "checkClientAccess") { lock.waitLock(20000); return json(checkClientAccessApi(b)); }
     if (b.action === "logCallAnalyser") { lock.waitLock(20000); return json(logCallAnalyserApi(b)); }
+    // lock is released in finally
     var role = checkKey(b.key);
     if (role === "sync" && !(b.action === "metaFunds" || (b.action === "bulk" && b.table === "meta"))) throw new Error("The sync key can only write Meta data");
     lock.waitLock(20000);
