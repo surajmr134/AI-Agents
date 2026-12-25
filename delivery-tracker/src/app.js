@@ -17,7 +17,7 @@ let CONN = JSON.parse(localStorage.getItem("dt_conn") || "{}"); // {url, key}
 function needsLogin() { return !!(CONN.url && !CONN.key); }
 // Someone who opened the plain address (not the team link) on a fresh browser: show how to get in instead of an empty demo.
 function needsTeamLink() { return !CONN.url && !hasLocalDb() && !(DB.clients && DB.clients.length) && !localStorage.getItem("dt_local_ok"); }
-let META_TOKEN = false, ZOOM = false, CASHFREE = false, GHL = false, SCRIPT_VERSION = 0, LAST_SYNC = {}, SCRIPT_OUTDATED = false, SOURCE_META = {};
+let META_TOKEN = false, ZOOM = false, CASHFREE = false, GHL = false, SCRIPT_VERSION = 0, LAST_SYNC = {}, SCRIPT_OUTDATED = false, SOURCE_META = {}, ZOOM_STATUS = {}, TRIGGERS = null;
 const UI = { gran: "month", period: null, metaMetric: "spend", perfMetric: "revenue", payMetric: "cash", clientTab: "overview", filters: {}, htsGran: "month", htsView: "exec", htsPeriod: null };
 
 function emptyDb() { const d = {}; TABLE_NAMES.forEach((t) => (d[t] = [])); return d; }
@@ -128,6 +128,8 @@ function normalise() {
   DB.call_analyser_logs = DB.call_analyser_logs || [];
   S = settingsFrom(DB);
   S.users = usersFrom(DB, S);
+  // Shivani Sahu (team, closer) is not Shivani Lingwal (client): a bare "Shivani" user matched the client's name everywhere.
+  S.users.forEach((u) => { if (u.id === "USR-005" && /^shivani$/i.test(String(u.name || "").trim())) { u.name = "Shivani Sahu"; if (!u.shortName || /^shivani$/i.test(u.shortName)) u.shortName = "Shivani Sahu"; normalise.fixUsers = true; } });
   (DB.clients || []).forEach((c) => {
     if (!c.status) return;
     c.status = String(c.status).trim().toLowerCase();
@@ -162,7 +164,7 @@ async function loadAll() {
       const r = await fetch(CONN.url + "?key=" + encodeURIComponent(CONN.key));
       const j = await r.json();
       if (!j.ok) throw new Error(j.error);
-      DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom; CASHFREE = !!j.cashfree; GHL = !!j.ghl; SCRIPT_VERSION = num(j.scriptVersion); LAST_SYNC = j.lastSync || {}; SCRIPT_OUTDATED = isSheet() && num(j.scriptVersion) < 4; SOURCE_META = { ghlLocationId: j.ghlLocationId, ghlPipelineId: j.ghlPipelineId, htsMetaAccount: j.htsMetaAccount }; applyTeamKeys(j.teamKeys);
+      DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom; CASHFREE = !!j.cashfree; GHL = !!j.ghl; SCRIPT_VERSION = num(j.scriptVersion); LAST_SYNC = j.lastSync || {}; ZOOM_STATUS = j.zoomStatus || {}; TRIGGERS = Array.isArray(j.triggers) ? j.triggers : null; SCRIPT_OUTDATED = isSheet() && num(j.scriptVersion) < 4; SOURCE_META = { ghlLocationId: j.ghlLocationId, ghlPipelineId: j.ghlPipelineId, htsMetaAccount: j.htsMetaAccount }; applyTeamKeys(j.teamKeys);
       persistLocal();
       SHEET_FRESH = true;
     } catch (e) {
@@ -218,10 +220,13 @@ function render() {
   if (!needsLogin() && needsTeamLink() && r.name !== "settings") { navVisible(false); $app.innerHTML = pageNoLink(); return; }
   if (needsLogin()) { navVisible(false); $app.innerHTML = pageLogin(); setTimeout(() => { const i = document.getElementById("team_pw"); if (i) i.focus(); }); return; }
   navVisible(true);
+  applyNavGroups();
+  DREG = {};
   try { $app.innerHTML = (ROUTES[r.name] || pageDashboard)(r.arg); }
   catch (e) { console.error(e); $app.innerHTML = `<div class="error">Something went wrong on this page: ${h(e.message)}</div>`; }
   if (render.keepScroll) scrollTo(0, y); else scrollTo(0, 0);
   render.keepScroll = false;
+  if (DD.open) { if (DREG[DD.g]) drawDetail(); else closeDetail(); }
 }
 function rerender() { render.keepScroll = true; render(); }
 // For updates that arrive by themselves (Sheet refresh, form, Meta): redraw only when nobody is typing or in a form.
@@ -230,7 +235,7 @@ function softRerender() {
   if (busy) { softRerender.pending = true; return; }
   softRerender.pending = false; rerender();
 }
-window.addEventListener("hashchange", render);
+window.addEventListener("hashchange", () => { if (DD.open) closeDetail(); render(); });
 
 // ====================== modal forms ======================
 // fields: {k, label, type: text|email|number|date|select|textarea|checkbox, options:[[v,l]], full, help, req}
@@ -275,7 +280,12 @@ function openForm(title, fields, values, onSave, opts) {
   };
 }
 const clientOptions = () => DB.clients.slice().sort((a, b) => a.name.localeCompare(b.name)).map((c) => [c.id, c.name]);
-const teamOptions = () => [["", "(not set)"]].concat((S.team || []).map((t) => [t.name, t.name]));
+const teamOptions = () => {
+  const names = [];
+  (S.users || []).filter((u) => u.active !== false && u.active !== "false").forEach((u) => names.push(u.name));
+  (S.team || []).forEach((t) => { if (t.name && !names.some((n) => namesMatch(n, t.name))) names.push(t.name); });
+  return [["", "(not set)"]].concat(names.map((n) => [n, n]));
+};
 const userOptions = () => (S.users || []).filter((u) => u.active !== false && u.active !== "false" && u.active !== 0 && u.active !== "0").map((u) => [u.id, u.id + " · " + u.name]);
 function actingId() { try { return localStorage.getItem("dt_acting") || "USR-001"; } catch (e) { return "USR-001"; } }
 function actingUser() { return findUser(S.users, actingId()) || (S.users || [])[0] || { id: "USR-001", name: "Suraj More" }; }
@@ -348,11 +358,12 @@ function periodControls(extra) {
 function yoyKey(k, g) { if (g === "month") return shiftPeriod(k, "month", -12); if (g === "week") return weekStart(addDays(k, -364)); return shiftPeriod(k, "year", -1); }
 
 function tile(k, v, d, cls, onclick) { return `<div class="tile ${cls || ""} ${onclick ? "link" : ""}" ${onclick ? `onclick="${onclick}"` : ""}><div class="k">${k}</div><div class="v">${v}</div>${d ? `<div class="d">${d}</div>` : ""}</div>`; }
-function metricTiles(rows, metrics, keys) {
+function metricTiles(rows, metrics, keys, title) {
   const g = UI.gran, sel = selectedPeriod();
   const grouped = groupBy(rows, g);
   const now = aggregate(grouped[sel] || [], metrics), prev = aggregate(grouped[shiftPeriod(sel, g, -1)] || [], metrics), yoy = aggregate(grouped[yoyKey(sel, g)] || [], metrics);
-  return `<div class="tiles">${metrics.filter((m) => !keys || keys.includes(m.k)).map((m) => tile(m.label, fmtVal(now[m.k], m.f, true), `${change(now[m.k], prev[m.k], m.low)} vs prev${g !== "year" && (grouped[yoyKey(sel, g)] || []).length ? ` · ${change(now[m.k], yoy[m.k], m.low)} YoY` : ""}`)).join("")}</div>`;
+  const gid = "mt" + Object.keys(DREG).length; dgroup(gid, title || "");
+  return `<div class="tiles">${metrics.filter((m) => !keys || keys.includes(m.k)).map((m) => dtile(gid, m.k, m.label, fmtVal(now[m.k], m.f, true), `${change(now[m.k], prev[m.k], m.low)} vs prev${g !== "year" && (grouped[yoyKey(sel, g)] || []).length ? ` · ${change(now[m.k], yoy[m.k], m.low)} YoY` : ""}`, "", () => metricBreakdown(rows, metrics, m.k))).join("")}</div>`;
 }
 
 // SVG bar chart (single series). points: [{label, value, cur}]
@@ -476,7 +487,7 @@ function reminderButtons(item) {
     dueDate: (item.ctx && item.ctx.dueDate) || TODAY, owner: item.owner || "", actionId: item.actionId || "",
     copyKind: item.copyKind || "", note: item.detail || "",
   }));
-  return `<div class="actbtns"><button class="sm primary" onclick="openAssignReminder(decodeURIComponent('${payload}'))">Assign Reminder</button>${wa ? `<a class="btn sm iconbtn" href="${h(wa)}" target="_blank" rel="noopener" title="Open WhatsApp" aria-label="Open WhatsApp"><svg viewBox="0 0 24 24"><path d="M5 19.5 6.2 16A7.5 7.5 0 1 1 8 18.3Z"/><path d="M9.2 9.8c.4 2.2 2.6 4.4 4.8 4.8l1.2-1.2 2 .8-.4 1.8c-3.6.6-8-3.6-8.6-8l1.8-.4.8 2Z"/></svg></a>` : ""}<button class="sm" data-copy="${h(text)}" onclick="copyReminder(this.getAttribute('data-copy'))" title="Copy reminder text">Copy</button></div>`;
+  return `<div class="actbtns"><button class="sm icon-only" title="Assign as a tracked reminder" aria-label="Assign reminder" onclick="event.stopPropagation();openAssignReminder(decodeURIComponent('${payload}'))">${ic("bell")}</button>${wa ? `<a class="btn sm wa icon-only" href="${h(wa)}" target="_blank" rel="noopener" title="Send on WhatsApp" aria-label="Send on WhatsApp" onclick="event.stopPropagation()">${ic("wa")}</a>` : ""}<button class="sm icon-only" data-copy="${h(text)}" onclick="event.stopPropagation();copyReminder(this.getAttribute('data-copy'))" title="Copy reminder text" aria-label="Copy reminder text">${ic("copy")}</button></div>`;
 }
 function openAssignReminder(raw) {
   let item = {};
@@ -517,7 +528,7 @@ function logFollowUp(clientId, hint) {
   openForm("Log follow-up · " + c.name, [
     { k: "who", label: "Who followed up", type: "select", options: teamOptions() },
     { k: "note", label: "What happened", type: "textarea", rows: 3, req: 1, ph: hint || "Called the client, they will send the UTR today" },
-  ], { who: c.manager || "Suraj" }, async (v) => {
+  ], { who: (actingUser() || {}).name || c.manager || "" }, async (v) => {
     const line = `${TODAY} · ${v.who || "Team"}: ${v.note}`;
     await save("clients", Object.assign({}, c, { notes: (c.notes ? c.notes + "\n" : "") + line }));
     toast("Follow-up logged");
@@ -586,18 +597,38 @@ function pageDashboard() {
   return `${needsSetupNotice()}
   <div class="head"><div><h1>Agency overview</h1><p class="sub">All clients together. Click any client for their own view.</p></div><button class="primary" onclick="editClient()">+ Add client</button></div>
   <div class="dash-h">At a glance</div>
-  <div class="tiles">
-    ${tile("Live clients", live.length, `${DB.clients.length} in total`, "", "location.hash='#/clients'")}
-    ${tile("New (first " + S.newClientDays + " days)", lc("New"), "", "", "UI.filters.lc='New';location.hash='#/clients'")}
-    ${tile("Renewal due (" + S.renewalDays + " days)", lc("Renewal due"), "", lc("Renewal due") ? "warnt" : "", "UI.filters.lc='Renewal due';location.hash='#/clients'")}
-    ${tile("Term ended", lc("Term ended"), "not renewed", lc("Term ended") ? "warnt" : "", "UI.filters.lc='Term ended';location.hash='#/clients'")}
-    ${tile("Stuck at a stage", stuck.length, "past due + " + S.stuckGraceDays + " days", stuck.length ? "alert" : "", "location.hash='#/milestones'")}
-    ${tile("Meta budget running out", lowBudget.length, `≤ ${S.budgetDaysWarn} days left`, lowBudget.length ? "alert" : "", "location.hash='#/meta'")}
-    ${tile("Overdue payments", overdue.length, fmtMoney(sum(overdue, (p) => paymentOutstanding(p)), true), overdue.length ? "alert" : "", "location.hash='#/payments'")}
-    ${tile("Needs action today", cmd.length, stalled.length + " stalled past Day " + (S.launchDays || 14), cmd.length ? "alert" : "", "location.hash='#/today'")}
-    ${tile("Stalled pre-launch", stalled.length, "past Day " + (S.launchDays || 14), stalled.length ? "alert" : "", "UI.filters.todayKind='stalled';UI.filters.todayPay='';location.hash='#/today'")}
-    ${tile("Pawan call / pause", pay3.length, "payments past Day +3", pay3.length ? "alert" : "", "UI.filters.payLadder='pawan';location.hash='#/payments'")}
-  </div>
+  ${(() => { dgroup("dash", "At a glance");
+    const endCol = { label: "Plan ends", f: (c) => c.endDate ? fmtDate(c.endDate) + `<div class="small muted">${daysBetween(TODAY, c.endDate) >= 0 ? daysBetween(TODAY, c.endDate) + " days left" : -daysBetween(TODAY, c.endDate) + " days ago"}</div>` : '<span class="muted">–</span>' };
+    const byLc = (n) => DB.clients.filter((c) => lifecycle(c, TODAY, S) === n);
+    const payTable = (list) => ddClientTable(list.slice().sort((x, y) => String(normDate(x.dueDate)).localeCompare(String(normDate(y.dueDate)))).map((p) => Object.assign({ _href: "#/client/" + p.clientId }, p)), [
+      { label: "Client", f: (p) => `<b>${h(clientName(p.clientId))}</b><div class="small muted">${h(p.description || p.kind || "")}</div>` },
+      { label: "Due", f: (p) => `${fmtDate(p.dueDate)}<div class="small down">${daysBetween(normDate(p.dueDate), TODAY)} days late</div>` },
+      { label: "Ladder", f: (p) => ladderBadge(p) },
+      { label: "Outstanding", n: 1, f: (p) => `<b>${fmtMoney(paymentOutstanding(p))}</b>` },
+    ], { empty: "No overdue payments." });
+    const cmdTable = (items) => ddClientTable(items.map((it) => Object.assign({ _href: "#/client/" + it.clientId }, it)), [
+      { label: "Client", f: (it) => `<b>${h(clientName(it.clientId))}</b><div class="small muted">${h(String(it.detail || it.title || "").replace(/\d{4}-\d{2}-\d{2}/g, (d) => fmtDate(d)))}</div>` },
+      { label: "Owner", f: (it) => h(it.owner || "–") },
+      { label: "", f: (it) => reminderButtons(it) },
+    ], { empty: "Nothing needs action." });
+    return `<div class="tiles">
+    ${dtile("dash", "live", "Live clients", live.length, `${DB.clients.length} in total`, "", () => ddClients(live, [endCol]), "location.hash='#/clients'")}
+    ${dtile("dash", "new", "New (first " + S.newClientDays + " days)", lc("New"), "", "", () => ddClients(byLc("New"), [{ label: "Started", f: (c) => fmtDate(c.startDate) }]), "UI.filters.lc='New';location.hash='#/clients'")}
+    ${dtile("dash", "renewal", "Renewal due (" + S.renewalDays + " days)", lc("Renewal due"), "", lc("Renewal due") ? "warnt" : "", () => ddClients(byLc("Renewal due"), [endCol]), "UI.filters.lc='Renewal due';location.hash='#/clients'")}
+    ${dtile("dash", "ended", "Term ended", lc("Term ended"), "not renewed", lc("Term ended") ? "warnt" : "", () => ddClients(byLc("Term ended"), [endCol]), "UI.filters.lc='Term ended';location.hash='#/clients'")}
+    ${dtile("dash", "stuck", "Stuck at a stage", stuck.length, "past due + " + S.stuckGraceDays + " days", stuck.length ? "alert" : "", () => ddClientTable(stuck.map((c) => ({ c, st: stuckInfo(DB, c, TODAY, S), _href: "#/client/" + c.id })).sort((x, y) => y.st.days - x.st.days), [
+      { label: "Client", f: (x) => `<b>${h(x.c.name)}</b>` }, { label: "Stuck at", f: (x) => h(x.st.milestone.stage) },
+      { label: "Waiting on", f: (x) => x.st.milestone.owner === "client" ? '<span class="badge amber">Client</span>' : `<span class="badge red">Us · ${h(x.st.milestone.assignee || "team")}</span>` },
+      { label: "Days late", n: 1, f: (x) => `<b class="down">${x.st.days}</b>` }]), "location.hash='#/milestones'")}
+    ${dtile("dash", "budget", "Meta budget running out", lowBudget.length, `≤ ${S.budgetDaysWarn} days left`, lowBudget.length ? "alert" : "", () => ddClientTable(lowBudget.map((c) => ({ c, b: budgetInfo(DB, c.id, TODAY), _href: "#/client/" + c.id })), [
+      { label: "Client", f: (x) => `<b>${h(x.c.name)}</b>` }, { label: "Left", n: 1, f: (x) => fmtMoney(Math.max(0, x.b.remaining)) },
+      { label: "Avg daily spend", n: 1, f: (x) => fmtMoney(x.b.avgDaily) }, { label: "Days left", n: 1, f: (x) => `<b class="down">${x.b.daysLeft === null ? "–" : Math.floor(x.b.daysLeft)}</b>` },
+      { label: "", f: (x) => waBtn(x.c.phone, `Hi ${x.c.name.split(" ")[0]}, your Meta ad budget has about ${x.b.daysLeft === null ? "a few" : Math.floor(x.b.daysLeft)} days left. Please add funds so your ads keep running.`) }]), "location.hash='#/meta'")}
+    ${dtile("dash", "overdue", "Overdue payments", overdue.length, fmtMoney(sum(overdue, (p) => paymentOutstanding(p)), true), overdue.length ? "alert" : "", () => payTable(overdue), "location.hash='#/payments'")}
+    ${dtile("dash", "action", "Needs action today", cmd.length, stalled.length + " stalled past Day " + (S.launchDays || 14), cmd.length ? "alert" : "", () => cmdTable(cmd), "location.hash='#/today'")}
+    ${dtile("dash", "stalled", "Stalled pre-launch", stalled.length, "past Day " + (S.launchDays || 14), stalled.length ? "alert" : "", () => ddClients(stalled, [{ label: "Day", n: 1, f: (c) => `<b class="down">${launchInfo(DB, c, TODAY, S).days}</b>` }]), "UI.filters.todayKind='stalled';UI.filters.todayPay='';location.hash='#/today'")}
+    ${dtile("dash", "pawan", "Pawan call / pause", pay3.length, "payments past Day +3", pay3.length ? "alert" : "", () => payTable(pay3), "UI.filters.payLadder='pawan';location.hash='#/payments'")}
+  </div>`; })()}
   <div class="dash-h">Needs your attention</div>
   <div class="cols2">
     <div class="card"><h3>Needs attention (${att.length})</h3>${att.length ? `<ul class="alerts">${att.slice(0, 40).map((a) => `<li><span class="badge ${a.sev === 3 ? "red" : a.sev === 2 ? "amber" : ""}">${a.sev === 3 ? "urgent" : a.sev === 2 ? "soon" : "check"}</span><span><a href="#/client/${h(a.c.id)}"><b>${h(a.c.name)}</b></a>: ${a.text}</span></li>`).join("")}</ul>` : '<p class="muted">Nothing needs attention right now.</p>'}</div>
@@ -607,15 +638,15 @@ function pageDashboard() {
   ${periodControls()}
   <h3 style="margin:8px 0">Our revenue (HT Syndicate)</h3>
   <div class="tiles">
-    ${tile("Fees due", fmtMoney(booked(sel), true), change(booked(sel), booked(prevK)) + " vs prev")}
-    ${tile("Received", fmtMoney(cash(sel), true), change(cash(sel), cash(prevK)) + " vs prev")}
-    ${tile("Outstanding (all time)", fmtMoney(outstanding, true), `${overdue.length} overdue`, "", "location.hash='#/payments'")}
-    ${tile("Live contract value", fmtMoney(sum(live, "contractValue"), true), `${live.length} live clients`)}
+    ${dgroup("rev", "Our revenue") && ""}${dtile("rev", "due", "Fees due", fmtMoney(booked(sel), true), change(booked(sel), booked(prevK)) + " vs prev", "", () => revenueDetail("due"), "location.hash='#/payments'")}
+    ${dtile("rev", "received", "Received", fmtMoney(cash(sel), true), change(cash(sel), cash(prevK)) + " vs prev", "", () => revenueDetail("received"), "location.hash='#/payments'")}
+    ${dtile("rev", "outstanding", "Outstanding (all time)", fmtMoney(outstanding, true), `${overdue.length} overdue`, "", () => revenueDetail("outstanding"), "location.hash='#/payments'")}
+    ${dtile("rev", "contract", "Live contract value", fmtMoney(sum(live, "contractValue"), true), `${live.length} live clients`, "", () => revenueDetail("contract"))}
   </div>
   <h3 style="margin:20px 0 8px">Client results, all clients</h3>
-  ${metricTiles(perf, PERF_METRICS, ["adSpend", "leads", "cpl", "sales", "revenue", "cash", "roas"])}
+  ${metricTiles(perf, PERF_METRICS, ["adSpend", "leads", "cpl", "sales", "revenue", "cash", "roas"], "Client results")}
   <h3 style="margin:20px 0 8px">Meta ads, all clients</h3>
-  ${metricTiles(DB.meta.filter((r) => !isInternal(clientById(r.clientId))), META_METRICS, ["spend", "leads", "cpl", "ctr", "cpm", "purchases", "roas"])}
+  ${metricTiles(DB.meta.filter((r) => !isInternal(clientById(r.clientId))), META_METRICS, ["spend", "leads", "cpl", "ctr", "cpm", "purchases", "roas"], "Meta ads")}
   <div class="dash-h">Delivery and calls</div>
   <div class="cols2">
     <div class="card"><h3>Review calls · ${h(periodLabel(sel, g))}</h3><div class="tiles">
@@ -672,13 +703,29 @@ function pageToday() {
 }
 
 // ====================== Team / owner plates ======================
-function metricTilesTeam(m) {
+function metricTilesTeam(m, acts) {
   const pct = (v) => v === null || v === undefined ? "–" : Math.round(v * 100) + "%";
-  const tat = m.avgTurnaroundHours === null ? "–" : (m.avgTurnaroundHours >= 48 ? m.avgTurnaroundDays.toFixed(1) + " days" : Math.round(m.avgTurnaroundHours) + " h");
+  const tatOf = (x) => x.avgTurnaroundHours === null ? "–" : (x.avgTurnaroundHours >= 48 ? x.avgTurnaroundDays.toFixed(1) + " days" : Math.round(x.avgTurnaroundHours) + " h");
+  const users = (S.users || []).filter((u) => u.active !== false && u.active !== "false");
+  // One table per metric: every person, sorted so the people who need a nudge come first.
+  const people = (key, worstFirst) => () => {
+    const rows = users.map((u) => ({ u, m: teamMetrics(acts || [], TODAY, u.id) })).filter((x) => x.m.assigned);
+    const val = (x) => key === "tat" ? x.m.avgTurnaroundHours : key === "completionRate" || key === "onTimeRate" ? x.m[key] : x.m[key];
+    rows.sort((a, b) => { const va = val(a), vb = val(b); if (va === null) return 1; if (vb === null) return -1; return worstFirst === "low" ? va - vb : vb - va; });
+    const late = (acts || []).filter((a) => !truthy(a.done) && a.dueDate && normDate(a.dueDate) < TODAY && a.assignedToId);
+    return ddClientTable(rows.map((x) => Object.assign({ _cls: x.m.overdue ? "defaulter" : "" }, x)), [
+      { label: "Person", f: (x) => `<b>${h(x.u.name)}</b><div class="small muted">${h(x.u.role || "")}</div>` },
+      { label: "Open", n: 1, f: (x) => x.m.open }, { label: "Overdue", n: 1, f: (x) => x.m.overdue ? `<b class="down">${x.m.overdue}</b>` : "0" },
+      { label: "Done", n: 1, f: (x) => x.m.completed }, { label: "Completion", n: 1, f: (x) => pct(x.m.completionRate) }, { label: "On time", n: 1, f: (x) => pct(x.m.onTimeRate) },
+      { label: "Turnaround", n: 1, f: (x) => tatOf(x.m) },
+      { label: "", f: (x) => x.m.open ? waBtn(x.u.phone, nudgeText(x.u, acts)) : "" },
+    ], { empty: "No tasks assigned to anyone yet." }) + (key === "overdue" || key === "open" ? `<h3 style="margin:22px 0 8px">${key === "overdue" ? "Overdue tasks" : "Open tasks"}</h3>` + actionRows((key === "overdue" ? late : (acts || []).filter((a) => !truthy(a.done) && a.assignedToId)).sort((a, b) => String(a.dueDate || "9").localeCompare(String(b.dueDate || "9"))), false, true) : "");
+  };
+  dgroup("team", "Team");
   return `<div class="tiles">
-    ${tile("Total assigned", m.assigned)}${tile("Open", m.open, "", m.open ? "warnt" : "")}${tile("Completed", m.completed)}
-    ${tile("Completion rate", pct(m.completionRate))}${tile("On-time completion", pct(m.onTimeRate))}
-    ${tile("Overdue", m.overdue, "", m.overdue ? "alert" : "")}${tile("Avg turnaround", tat)}
+    ${dtile("team", "assigned", "Total assigned", m.assigned, "", "", people("assigned"))}${dtile("team", "open", "Open", m.open, "", m.open ? "warnt" : "", people("open"))}${dtile("team", "completed", "Completed", m.completed, "", "", people("completed"))}
+    ${dtile("team", "completionRate", "Completion rate", pct(m.completionRate), "", "", people("completionRate", "low"))}${dtile("team", "onTimeRate", "On-time completion", pct(m.onTimeRate), "", "", people("onTimeRate", "low"))}
+    ${dtile("team", "overdue", "Overdue", m.overdue, "", m.overdue ? "alert" : "", people("overdue"))}${dtile("team", "tat", "Avg turnaround", tatOf(m), "", "", people("tat"))}
   </div>
   <div class="chips" style="margin-top:12px">
     <span class="badge gold">Stage 1 · Due today ${m.stages.due_today || 0}</span>
@@ -687,8 +734,15 @@ function metricTilesTeam(m) {
     <span class="badge red">Stage 4 · Critical 5d+ ${m.stages.critical || 0}</span>
   </div>`;
 }
-function actionRows(list, showDone) {
-  return `<div class="tbl-wrap"><table class="t"><thead><tr><th></th><th>Task</th><th>Assigned to</th><th>Due</th><th>Stage</th><th>Audit</th><th></th></tr></thead><tbody>
+// WhatsApp nudge to a team member with their open and overdue tasks.
+function nudgeText(u, acts) {
+  const mine = (acts || hydratedActions()).filter((a) => a.assignedToId === u.id && !truthy(a.done)).sort((a, b) => String(a.dueDate || "9").localeCompare(String(b.dueDate || "9")));
+  const late = mine.filter((a) => a.dueDate && normDate(a.dueDate) < TODAY);
+  const lines = (late.length ? late : mine).slice(0, 6).map((a) => `• ${String(a.text || "").split("\n")[0].slice(0, 90)}${a.clientId ? " (" + clientName(a.clientId) + ")" : ""}${a.dueDate ? " · due " + fmtDate(a.dueDate) : ""}`);
+  return `Hi ${u.shortName || String(u.name).split(" ")[0]}, quick reminder from ${(actingUser() || {}).shortName || "the team"}: you have ${mine.length} open task${mine.length === 1 ? "" : "s"}${late.length ? `, ${late.length} overdue` : ""}.\n${lines.join("\n")}\nPlease update them in the tracker once done. Thanks!`;
+}
+function actionRows(list, showDone, compact) {
+  return `<div class="tbl-wrap"><table class="t ${compact ? "compact" : ""}"><thead><tr><th></th><th>Task</th><th>Assigned to</th><th>Due</th><th>Stage</th>${compact ? "" : "<th>Audit</th>"}<th></th></tr></thead><tbody>
     ${list.length ? list.map((a) => {
       const st = a._stage || pendingStage(a.dueDate, TODAY, a.done);
       const who = userLabel(S.users, a.assignedToId || a.owner);
@@ -697,7 +751,7 @@ function actionRows(list, showDone) {
         <td><span class="uid">${h((findUser(S.users, a.assignedToId) || {}).id || "")}</span> ${h((findUser(S.users, a.assignedToId || a.owner) || {}).name || a.owner || "–")}</td>
         <td class="${st.stage >= 2 ? "down" : ""}">${fmtDate(a.dueDate) || "–"}</td>
         <td><span class="badge ${st.badge}">${h(st.label)}</span></td>
-        <td class="audit">${h(actionAudit(a, S.users).replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/g, (x) => fmtStamp(x)))}</td>
+        ${compact ? "" : `<td class="audit">${h(actionAudit(a, S.users).replace(/\d{4}-\d{2}-\d{2}T[\d:.]+Z/g, (x) => fmtStamp(x)))}</td>`}
         <td>${truthy(a.done) ? "" : reminderButtons({ clientId: a.clientId, owner: a.owner, actionId: a.id, title: a.text, copyKind: st.stage ? "action_overdue" : "action_open", phone: teamPhone(S, a.owner), ctx: { client: clientName(a.clientId), owner: a.owner, text: a.text, dueDate: normDate(a.dueDate) } })}</td></tr>`;
     }).join("") : `<tr><td colspan="7" class="empty">No tasks${showDone ? " completed yet" : " on this plate"}.</td></tr>`}
   </tbody></table></div>`;
@@ -705,56 +759,86 @@ function actionRows(list, showDone) {
 function pageOwners() {
   const users = (S.users || []).filter((u) => u.active !== false && u.active !== "false");
   const pick = UI.filters.ownerPick || "";
-  const acts = hydratedActions();
-  const scoped = pick ? acts.filter((a) => a.assignedToId === pick) : acts;
+  const all = hydratedActions();
+  // Our deliverables = tasks on a team member. Client tasks = tasks owned by the client (their name, or no team owner).
+  const internal = all.filter((a) => a.assignedToId), clientTasks = all.filter((a) => !a.assignedToId && a.clientId);
+  const scoped = pick ? internal.filter((a) => a.assignedToId === pick) : internal;
   const metrics = teamMetrics(scoped, TODAY, pick || "");
-  const open = scoped.filter((a) => !truthy(a.done)).sort((a, b) => (b._stage.stage - a._stage.stage) || String(a.dueDate || "9").localeCompare(String(b.dueDate || "9")));
+  const byStage = (a, b) => (b._stage.stage - a._stage.stage) || String(a.dueDate || "9").localeCompare(String(b.dueDate || "9"));
+  const open = scoped.filter((a) => !truthy(a.done)).sort(byStage);
   const done = scoped.filter((a) => truthy(a.done)).sort((a, b) => String(b.completedAt || "").localeCompare(String(a.completedAt || "")));
+  const cOpen = clientTasks.filter((a) => !truthy(a.done)).sort(byStage);
+  // Client steps that are due now (milestones owned by the client)
+  const cSteps = DB.clients.filter((c) => !leftProgram(c)).map((c) => ({ c, m: currentMilestone(clientMilestones(DB, c.id)) })).filter((x) => x.m && x.m.owner === "client");
   const pickUser = findUser(S.users, pick);
-  return `${needsSetupNotice()}<div class="head"><div><h1>Team accountability</h1><p class="sub">Assign tasks to a User ID, track completion, and flag pending work by stage. Metrics are team-wide or per person. Acting as <b>${h(userLabel(S.users, actingId()))}</b>.</p></div><button class="primary" onclick="openAssignReminder('{}')">+ Assign Reminder</button></div>
+  const tab = UI.filters.teamTab || "ours";
+  return `${needsSetupNotice()}<div class="head"><div><h1>Team accountability</h1><p class="sub">Our deliverables and the client's tasks, side by side, so nothing slips on our end. Click a person to focus on them, or a number to see who is behind. Acting as <b>${h(userLabel(S.users, actingId()))}</b>.</p></div><button class="primary" onclick="openAssignReminder('{}')">${ic("plus")}Assign a task</button></div>
   <div class="owner-grid">${users.map((u) => {
-    const m = teamMetrics(acts, TODAY, u.id);
-    return `<div class="owner-card ${pick === u.id ? "on" : ""}" onclick="UI.filters.ownerPick='${h(u.id)}';rerender()"><div class="uid">${h(u.id)}</div><h3>${h(u.name)}</h3>
+    const m = teamMetrics(internal, TODAY, u.id);
+    return `<div class="owner-card ${pick === u.id ? "on" : ""}" onclick="UI.filters.ownerPick='${pick === u.id ? "" : h(u.id)}';rerender()"><div class="uid">${h(u.id)}</div><h3>${h(u.name)}</h3>
       <div class="small muted">${h(u.role || u.function || "")}</div>
-      <div class="small muted" style="margin-top:6px">${m.open} open · <span class="${m.overdue ? "down" : ""}">${m.overdue} overdue</span> · ${m.completed} done</div></div>`;
+      <div class="small muted" style="margin-top:6px">${m.open} open · <span class="${m.overdue ? "down" : ""}">${m.overdue} overdue</span> · ${m.completed} done</div>
+      <div class="oc-actions">${waBtn(u.phone, nudgeText(u, internal), m.overdue ? "Nudge" : "WhatsApp")}<button class="sm icon-only" title="Assign a task to ${h(u.name)}" aria-label="Assign a task" onclick="event.stopPropagation();openAssignReminder(JSON.stringify({owner:'${h(u.id)}'}))">${ic("plus")}</button></div></div>`;
   }).join("")}</div>
-  <div class="section"><h2>${pickUser ? h(pickUser.id + " " + pickUser.name) : "Team-wide"} metrics</h2>${pick ? `<button class="sm" onclick="UI.filters.ownerPick='';rerender()">Show everyone</button>` : ""}</div>
-  ${metricTilesTeam(metrics)}
-  <div class="section"><h2>Open actionables</h2></div>
-  ${actionRows(open, false)}
-  <div class="section"><h2>Completed · audit trail</h2></div>
-  ${actionRows(done.slice(0, 40), true)}`;
+  <div class="section"><h2>${pickUser ? h(pickUser.name) : "Team-wide"} metrics</h2>${pick ? `<button class="sm" onclick="UI.filters.ownerPick='';rerender()">Show everyone</button>` : '<span class="muted small">click a number to see each person</span>'}</div>
+  ${metricTilesTeam(metrics, internal)}
+  <div class="seg-tabs" style="margin-top:22px">
+    <button class="${tab === "ours" ? "on" : ""}" onclick="UI.filters.teamTab='ours';rerender()">Our deliverables<span class="n">${open.length}</span></button>
+    <button class="${tab === "client" ? "on" : ""}" onclick="UI.filters.teamTab='client';rerender()">Client tasks<span class="n">${cOpen.length + cSteps.length}</span></button>
+    <button class="${tab === "done" ? "on" : ""}" onclick="UI.filters.teamTab='done';rerender()">Completed<span class="n">${done.length}</span></button>
+  </div>
+  ${tab === "ours" ? actionRows(open, false) : tab === "done" ? actionRows(done.slice(0, 60), true) : `
+    <div class="section" style="margin-top:0"><h2>Client steps waiting on them</h2><span class="muted small">the current milestone is the client's</span></div>
+    ${ddClientTable(cSteps.map((x) => Object.assign({ _href: "#/client/" + x.c.id, _cls: x.m.dueDate && normDate(x.m.dueDate) < TODAY ? "defaulter" : "" }, x)).sort((a, b) => String(a.m.dueDate || "9").localeCompare(String(b.m.dueDate || "9"))), [
+      { label: "Client", f: (x) => `<b>${h(x.c.name)}</b>` }, { label: "Their step", f: (x) => h(x.m.stage) },
+      { label: "Due", f: (x) => x.m.dueDate ? `<span class="${normDate(x.m.dueDate) < TODAY ? "down" : ""}">${fmtDate(x.m.dueDate)}</span>` : '<span class="muted">–</span>' },
+      { label: "", f: (x) => waBtn(x.c.phone, `Hi ${x.c.name.split(" ")[0]}, a quick reminder about your next step: ${x.m.stage}. Let us know once it's done so we can move ahead.`) }], { empty: "No client is holding a step right now." })}
+    <div class="section"><h2>Client action items</h2><span class="muted small">from review calls</span></div>${actionRows(cOpen, false)}`}`;
 }
 
 // ====================== Clients list ======================
 function pageClients() {
   const f = UI.filters;
   let list = DB.clients.slice();
-  if (f.q) list = list.filter((c) => (c.name + " " + c.business + " " + c.email).toLowerCase().includes(f.q.toLowerCase()));
+  if (f.q) list = list.filter((c) => (c.name + " " + c.business + " " + c.email + " " + c.phone + " " + (c.aliases || "")).toLowerCase().includes(f.q.toLowerCase()));
   if (f.plan) list = list.filter((c) => c.plan === f.plan);
   if (f.lc) list = list.filter((c) => lifecycle(c, TODAY, S) === f.lc);
-  if (f.mgr) list = list.filter((c) => c.manager === f.mgr);
-  list.sort((a, b) => (isInternal(b) - isInternal(a)) || a.name.localeCompare(b.name)); // HT Syndicate's own entry first
+  if (f.lead) list = list.filter((c) => accountLead(c).people.some((p) => namesMatch(p, f.lead)));
   const lcs = ["New", "Active", "Renewal due", "Term ended", "Starting soon", "Paused", "Cancelled", "Churned"];
-  return `${needsSetupNotice()}<div class="head"><div><h1>Clients</h1><p class="sub">${DB.clients.length} clients. Click a row for that client's full view.</p></div><button class="primary" onclick="editClient()">+ Add client</button></div>
-  <div class="filters"><input type="search" placeholder="Search" value="${h(f.q || "")}" oninput="UI.filters.q=this.value;clearTimeout(window._qt);window._qt=setTimeout(()=>{rerender();const i=document.querySelector('.filters input');i.focus();i.setSelectionRange(i.value.length,i.value.length)},250)">
-    <select onchange="UI.filters.plan=this.value;rerender()"><option value="">All plans</option>${planOptions().map(([v]) => `<option ${f.plan === v ? "selected" : ""}>${h(v)}</option>`).join("")}</select>
-    <select onchange="UI.filters.lc=this.value;rerender()"><option value="">Any status</option>${lcs.map((v) => `<option ${f.lc === v ? "selected" : ""}>${v}</option>`).join("")}</select>
-    <select onchange="UI.filters.mgr=this.value;rerender()"><option value="">Any manager</option>${(S.team || []).map((t) => `<option ${f.mgr === t.name ? "selected" : ""}>${h(t.name)}</option>`).join("")}</select>
-    ${f.q || f.plan || f.lc || f.mgr ? `<button class="sm" onclick="UI.filters={};rerender()">Clear filters</button>` : ""}</div>
-  <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th><th>Plan</th><th>Status</th><th>Stage</th><th>Plan ends</th><th class="n">Meta budget left</th><th>Last review call</th><th class="n">Paid / contract</th></tr></thead><tbody>
-  ${list.length ? list.map((c) => {
+  const info = new Map(list.map((c) => {
+    const ms = clientMilestones(DB, c.id), done = ms.filter((m) => m.doneDate).length;
     const b = budgetInfo(DB, c.id, TODAY);
     const lastCall = byClient(DB, "calls", c.id).sort((a, b2) => (normDate(a.date) < normDate(b2.date) ? 1 : -1))[0];
     const paid = sum(byClient(DB, "payments", c.id), "paidAmount");
-    const left = c.endDate ? daysBetween(TODAY, c.endDate) : null;
-    return `<tr class="click" onclick="location.hash='#/client/${h(c.id)}'"><td><b>${h(c.name)}</b><div class="muted small">${h(c.business || "")}${c.manager ? " · " + h(c.manager) : ""}</div></td><td><span class="badge navy">${h(c.plan || "–")}</span></td><td>${lcBadge(c)}</td><td style="min-width:200px">${stageCell(c)}</td>
+    return [c.id, { prog: ms.length ? done / ms.length : 0, b, lastCall, paid, left: c.endDate ? daysBetween(TODAY, c.endDate) : null }];
+  }));
+  const st = sortState("clients", "name", 1);
+  list = sortRows(list, st, {
+    name: (c) => String(c.name).toLowerCase(), plan: (c) => c.plan || "", status: (c) => lifecycle(c, TODAY, S), stage: (c) => info.get(c.id).prog,
+    lead: (c) => accountLead(c).phase + accountLead(c).people.join(), ends: (c) => info.get(c.id).left, budget: (c) => { const b = info.get(c.id).b; return b && b.daysLeft !== null ? b.daysLeft : null; },
+    call: (c) => { const x = info.get(c.id).lastCall; return x ? normDate(x.date) : null; }, paid: (c) => num(c.contractValue) ? info.get(c.id).paid / num(c.contractValue) : null,
+  });
+  list.sort((a, b) => isInternal(b) - isInternal(a)); // HT Syndicate's own entry stays on top
+  const { rows, pager } = pageSlice("clients", list);
+  const leads = [...new Set([].concat((S.activation || {}).pre || [], [(S.activation || {}).post || "Pawan"]))];
+  const th = (k, l, cls, fd) => sortTh("clients", st, k, l, cls, fd);
+  return `${needsSetupNotice()}<div class="head"><div><h1>Clients</h1><p class="sub">${DB.clients.length} clients · ${liveClients().length} live. Click a heading to sort, a row to open the client.</p></div><button class="primary" onclick="editClient()">${ic("plus")}Add client</button></div>
+  <div class="filters"><input type="search" placeholder="Search name, business, email or phone" value="${h(f.q || "")}" oninput="UI.filters.q=this.value;UI.pages&&(UI.pages.clients=0);clearTimeout(window._qt);window._qt=setTimeout(()=>{rerender();const i=document.querySelector('.filters input');i.focus();i.setSelectionRange(i.value.length,i.value.length)},250)">
+    <select onchange="UI.filters.plan=this.value;rerender()"><option value="">All plans</option>${planOptions().map(([v]) => `<option ${f.plan === v ? "selected" : ""}>${h(v)}</option>`).join("")}</select>
+    <select onchange="UI.filters.lc=this.value;rerender()"><option value="">Any status</option>${lcs.map((v) => `<option ${f.lc === v ? "selected" : ""}>${v}</option>`).join("")}</select>
+    <select onchange="UI.filters.lead=this.value;rerender()"><option value="">Anyone leading</option>${leads.map((n) => `<option ${f.lead === n ? "selected" : ""}>${h(n)}</option>`).join("")}</select>
+    ${f.q || f.plan || f.lc || f.lead ? `<button class="sm" onclick="UI.filters={};rerender()">${ic("x")}Clear</button>` : ""}</div>
+  <div class="tbl-wrap"><table class="t clients-t"><thead><tr>${th("name", "Client")}${th("status", "Plan · status")}${th("stage", "Stage", "", -1)}${th("lead", "Lead now")}${th("ends", "Plan ends")}${th("budget", "Meta budget", "n")}${th("call", "Last review", "", -1)}${th("paid", "Paid", "n", -1)}</tr></thead><tbody>
+  ${rows.length ? rows.map((c) => {
+    const x = info.get(c.id), b = x.b, left = x.left, lastCall = x.lastCall, cv = num(c.contractValue);
+    return `<tr class="click" onclick="location.hash='#/client/${h(c.id)}'"><td><b>${h(c.name)}</b>${c.business ? `<div class="muted small">${h(c.business)}</div>` : ""}</td>
+      <td><span class="badge navy">${h(c.plan || "–")}</span><div style="margin-top:4px">${lcBadge(c)}</div></td><td style="min-width:190px">${stageCell(c)}</td><td>${leadChips(c)}</td>
       <td>${c.endDate ? fmtDate(c.endDate) + `<div class="small ${left !== null && left <= S.renewalDays ? "down" : "muted"}">${left >= 0 ? left + " days left" : -left + " days ago"}</div>` : `<span class="muted small">${planOf(S, c.plan).startsAt === "first_lead" && !c.firstLeadDate ? "starts at first lead" : "–"}</span>`}</td>
-      <td class="n">${b ? `${fmtMoney(b.remaining)}<div class="small ${b.daysLeft !== null && b.daysLeft <= S.budgetDaysWarn ? "down" : "muted"}">${b.daysLeft === null ? "no recent spend" : "~" + Math.floor(b.daysLeft) + " days"}</div>` : '<span class="muted">–</span>'}</td>
-      <td>${lastCall ? fmtDate(lastCall.date) + "<br>" + callBadge(lastCall.status) : '<span class="muted">none yet</span>'}</td>
-      <td class="n">${fmtMoney(paid, true)} / ${fmtMoney(num(c.contractValue), true)}</td></tr>`;
+      <td class="n">${b ? `${fmtMoney(b.remaining, true)}<div class="small ${b.daysLeft !== null && b.daysLeft <= S.budgetDaysWarn ? "down" : "muted"}">${b.daysLeft === null ? "no recent spend" : "~" + Math.floor(b.daysLeft) + " days"}</div>` : '<span class="muted">–</span>'}</td>
+      <td>${lastCall ? fmtDate(lastCall.date) + `<div>${callBadge(lastCall.status)}</div>` : '<span class="muted small">none yet</span>'}</td>
+      <td class="n">${cv ? `<b>${Math.round((x.paid / cv) * 100)}%</b><div class="small muted">${fmtMoney(x.paid, true)} / ${fmtMoney(cv, true)}</div>` : `<span class="muted small">${x.paid ? fmtMoney(x.paid, true) : "–"}</span>`}</td></tr>`;
   }).join("") : `<tr><td colspan="8" class="empty">No clients match. ${DB.clients.length ? "" : '<a href="javascript:editClient()">Add your first client</a> or <a href="javascript:loadDemo()">load sample data</a>.'}</td></tr>`}
-  </tbody></table></div>`;
+  </tbody></table></div>${pager}`;
 }
 
 function editClient(id) {
@@ -822,8 +906,8 @@ function pageClient(id) {
   return `<div class="row" style="justify-content:space-between;align-items:center;margin:0 0 8px"><a class="small" href="#/clients">← All clients</a>
     <input type="search" id="jumpClient" list="jumpClientList" placeholder="Search another client…" autocomplete="off" style="width:280px;max-width:100%" oninput="jumpToClient(this.value)" onkeydown="if(event.key==='Enter')jumpToClient(this.value,true)">
     <datalist id="jumpClientList">${others.map((x) => `<option value="${h(x.name)}">${h([x.business, x.plan].filter(Boolean).join(" · "))}</option>`).join("")}</datalist></div>
-  <div class="head"><div><h1>${h(c.name)}</h1><p class="sub">${h(c.business || "")} <span class="badge navy">${h(c.plan || "")}</span> ${lcBadge(c)} ${c.manager ? "· Manager: " + h(c.manager) : ""} · ${fmtDate(c.startDate)} → ${fmtDate(c.endDate)}</p></div>
-    <div class="row"><a class="btn" href="#/mirror/${h(c.id)}">Mirror report</a><button onclick="renewClient('${h(c.id)}')">Renew / upgrade</button><button onclick="editClient('${h(c.id)}')">Edit</button></div></div>
+  <div class="head"><div><h1>${h(c.name)}</h1><p class="sub">${h(c.business || "")} <span class="badge navy">${h(c.plan || "")}</span> ${lcBadge(c)} · Lead now ${leadChips(c)} · ${fmtDate(c.startDate)} → ${fmtDate(c.endDate)}</p></div>
+    <div class="row">${c.phone ? waBtn(c.phone, `Hi ${String(c.name).split(" ")[0]}, `, "WhatsApp") : ""}<button onclick="logFollowUp('${h(c.id)}')">${ic("log")}Log follow-up</button><a class="btn" href="#/mirror/${h(c.id)}">${ic("mirror")}Mirror report</a><button onclick="renewClient('${h(c.id)}')">${ic("refresh")}Renew / upgrade</button><button onclick="editClient('${h(c.id)}')">${ic("edit")}Edit</button></div></div>
   <div class="tabs">${CLIENT_TABS.map(([k, l]) => `<button class="${tab === k ? "active" : ""}" onclick="UI.clientTab='${k}';rerender()">${l}</button>`).join("")}</div>
   ${body(c)}`;
 }
@@ -1571,7 +1655,7 @@ function pageMeta() {
   return `${ccStatus()}<div class="head"><div><h1>Meta Command Centre</h1><p class="sub">Spend, reach, clicks and leads ${g === "week" ? "week by week" : g === "month" ? "month by month" : "year by year"}, for all clients or one. ${last ? "Latest data: " + fmtDate(last) + "." : ""}</p></div>
   <div class="row">${scopeSelect("metaScope", shown)}</div></div>
   ${noAcc.length ? `<p class="muted small" style="margin:-6px 0 14px">Showing ${shown.size} ad accounts your Meta login can read. ${noAcc.length} left out for no access (${noAcc.map((c) => h(c.name)).join(", ")}). <a href="#/meta-connect" onclick="UI.filters.linkShow='stale'">Details</a></p>` : ""}
-  ${periodControls(g === "week" ? `<span class="spacer"></span><div class="seg">${[8, 12, 26].map((w) => `<button class="${ccWeeks() === w ? "on" : ""}" onclick="UI.metaWeeks=${w};rerender()">${w} weeks</button>`).join("")}</div>` : "")}${metricTiles(rows, META_METRICS, CC_KEYS).replace('class="tiles"', 'class="tiles cc-tiles"')}
+  ${periodControls(g === "week" ? `<span class="spacer"></span><div class="seg">${[8, 12, 26].map((w) => `<button class="${ccWeeks() === w ? "on" : ""}" onclick="UI.metaWeeks=${w};rerender()">${w} weeks</button>`).join("")}</div>` : "")}${metricTiles(rows, META_METRICS, CC_KEYS, "Meta").replace('class="tiles"', 'class="tiles cc-tiles"')}
   <div class="section"><h2>${g === "week" ? "Weekly" : g === "month" ? "Monthly" : "Yearly"} trends</h2><span class="muted small">last ${g === "week" ? ccWeeks() : periodCount(g)} ${g}s · gold bar = ${h(periodLabel(selectedPeriod(), g))} · hover a bar for details</span></div>
   ${ccCharts(rows)}
   <p class="muted small" style="margin-top:8px">Frequency = impressions ÷ reach. ${g === "week" ? (Object.keys(META_WREACH).length ? "Weekly reach comes straight from Meta for each Monday-to-Sunday week." : "Weekly reach adds up daily reach until Meta is connected in this browser, so frequency may read low.") : "Monthly and yearly reach add up daily reach, so one person reached on several days counts more than once and frequency reads low. Use the weekly view for frequency."}</p>
@@ -1869,8 +1953,8 @@ function pageAttendance() {
     .sort((a, b) => num(a[types[0] && types[0].key] && a[types[0].key].pct) - num(b[types[0] && types[0].key] && b[types[0].key].pct));
   const ses = DB.sessions.filter((x) => normDate(x.date) >= from && normDate(x.date) <= to).sort((a, b) => (normDate(a.date) < normDate(b.date) ? 1 : -1));
   const teamNames = (S.team || []).map((t) => normName(t.name));
-  return `<div class="head"><div><h1>Attendance</h1><p class="sub">Who turns up to the live calls, mock call rooms and weekly 1:1s. ${isSheet() ? (ZOOM ? "Pulled from Zoom every 3 hours: every meeting on the account is checked and sorted by the rules in Settings → Attendance. 1:1s show up as held review calls." : "Add the Zoom keys to the Apps Script to pull this automatically.") : "Connect the Google Sheet to pull this from Zoom automatically."}</p></div><div class="row"><button class="sm" onclick="syncZoomNow()">Pull from Zoom now</button><button class="sm" onclick="editSession()">+ Log a session by hand</button></div></div>
-  ${matchPanel()}${periodControls()}
+  return `<div class="head"><div><h1>Attendance</h1><p class="sub">Who turns up to the live calls, mock call rooms and weekly 1:1s. ${isSheet() ? (ZOOM ? "Pulled from Zoom every 3 hours: every meeting on the account is checked and sorted by the rules in Settings → Attendance. 1:1s show up as held review calls." : "Add the Zoom keys to the Apps Script to pull this automatically.") : "Connect the Google Sheet to pull this from Zoom automatically."}</p></div><div class="row"><button onclick="syncZoomNow()">${ic("refresh")}Pull from Zoom</button><button class="primary" onclick="editSession('', mockTypeKey())">${ic("check")}Log mock room</button><button onclick="editSession()">${ic("plus")}Other session</button></div></div>
+  ${zoomHealth()}${matchPanel()}${periodControls()}
   <div class="tiles">${types.map((t) => { const s2 = ses.filter((x) => x.type === t.key); const exp = sum(rows, (o) => o[t.key].expected), att = sum(rows, (o) => o[t.key].attended); return tile(h(t.label) + ": sessions", s2.length, exp ? `${Math.round((att / exp) * 100)}% average attendance` : "no sessions"); }).join("")}${tile("Weekly 1:1s held", sum(rows, (o) => o.rev.held), `${sum(rows, (o) => o.rev.ns)} client no-shows · ${sum(rows, (o) => o.rev.us)} missed by us`)}</div>
   <div class="section"><h2>By client · ${h(periodLabel(sel, g))}</h2><span class="muted small">lowest attendance first</span></div>
   <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th>${types.map((t) => `<th class="n">${h(t.label)}</th><th class="n">Missed</th>`).join("")}<th class="n">1:1s held</th><th class="n">1:1 no-shows</th><th></th></tr></thead><tbody>${rows.map((o) => `<tr class="click" onclick="UI.clientTab='attendance';location.hash='#/client/${h(o.c.id)}'"><td><b>${h(o.c.name)}</b><div class="small muted">${h(o.c.plan)}</div></td>${types.map((t) => `<td class="n">${pctCell(o[t.key])}</td><td class="n ${o[t.key].missed ? "down" : ""}">${o[t.key].expected ? o[t.key].missed : "–"}</td>`).join("")}<td class="n">${o.rev.held}</td><td class="n ${o.rev.ns ? "down" : ""}">${o.rev.ns}</td><td><a class="btn sm" href="#/mirror/${h(o.c.id)}" onclick="event.stopPropagation()">Mirror</a></td></tr>`).join("") || `<tr><td colspan="${types.length * 2 + 4}" class="empty">No sessions in this period.</td></tr>`}</tbody></table></div>
@@ -1963,7 +2047,7 @@ function clientAttendance(c) {
   <div class="section"><h2>Sessions</h2><a class="btn sm" href="#/mirror/${h(c.id)}">Open mirror report</a></div>
   <div class="tbl-wrap"><table class="t"><thead><tr><th>Date</th><th>Session</th><th>Attended</th><th class="n">Minutes</th></tr></thead><tbody>${list.map((x) => { const a = DB.attendance.find((r) => r.sessionId === x.id && r.clientId === c.id); return `<tr><td>${fmtDate(x.date)}</td><td>${h(typeLabel(x.type))}</td><td>${a ? `<span class="badge green">✓ Attended</span>${a.joinedAs ? ` <span class="small muted">as “${h(a.joinedAs)}”</span>` : ""}` : '<span class="badge red">✗ Missed</span>'}</td><td class="n">${a && a.minutes ? h(a.minutes) : "–"}</td></tr>`; }).join("") || '<tr><td colspan="4" class="empty">No sessions logged since this client started.</td></tr>'}</tbody></table></div>`;
 }
-function editSession(id) {
+function editSession(id, type) {
   const x = id ? DB.sessions.find((r) => r.id === id) : null;
   const date = x ? normDate(x.date) : TODAY;
   const present = x ? DB.attendance.filter((a) => a.sessionId === x.id).map((a) => a.clientId) : [];
@@ -1973,7 +2057,7 @@ function editSession(id) {
     { k: "date", label: "Date", type: "date", req: 1 },
     { k: "h", type: "heading", label: "Who attended", help: "Tick the clients who joined. Everyone else live on that date counts as missed." },
   ].concat(expected.map((c) => ({ k: "c_" + c.id, label: c.name, type: "checkbox", def: present.includes(c.id) })));
-  openForm(x ? "Edit session" : "Log a session", fields, x || { date }, async (v) => {
+  openForm(x ? "Edit session" : type ? "Log " + typeLabel(type) : "Log a session", fields, x || { date, type: type || "" }, async (v) => {
     const sid = x ? x.id : uid("ses");
     await save("sessions", Object.assign({}, x || { source: "manual" }, { id: sid, type: v.type, date: v.date, title: typeLabel(v.type) }));
     for (const c of expected) {
@@ -1983,6 +2067,27 @@ function editSession(id) {
     }
     toast("Session saved");
   }, x ? { danger: "Delete session", onDelete: async () => { for (const a of DB.attendance.filter((a) => a.sessionId === x.id)) await remove("attendance", a.id); await remove("sessions", x.id); } } : {});
+}
+// Which session type is the daily mock call room (it runs on Discord, so it is ticked here by hand).
+function mockTypeKey() {
+  const t = (S.sessionTypes || []).find((x) => /mock/i.test(x.key + " " + x.label));
+  return t ? t.key : "";
+}
+// Shows whether Zoom attendance is actually flowing: last run, its result, and whether the 3-hourly job exists.
+function zoomHealth() {
+  if (!isSheet() || !ZOOM) return "";
+  const z = ZOOM_STATUS || {}, lastSes = DB.sessions.filter((x) => x.source === "zoom").map((x) => normDate(x.date)).sort().pop() || "";
+  const noJob = Array.isArray(TRIGGERS) && !TRIGGERS.includes("syncZoom");
+  const ageH = z.at ? (Date.now() - new Date(String(z.at).replace(" ", "T")).getTime()) / 36e5 : Infinity;
+  const stale = !z.at ? SCRIPT_VERSION >= 5 : ageH > 7;
+  const bad = noJob || stale || !!z.error;
+  const why = noJob ? "The 3-hourly Zoom job is not installed in the Apps Script, so nothing is being pulled." : z.error ? "The last run reported: " + h(z.error) : stale ? (z.at ? `The last run was ${Math.round(ageH)} hours ago; it should run every 3 hours.` : "No automatic run has been recorded yet.") : "";
+  return `<div class="notice ${bad ? "warn" : ""}" style="margin:12px 0;display:flex;gap:14px;align-items:center;flex-wrap:wrap"><div style="flex:1;min-width:260px"><b>${bad ? "Zoom attendance needs attention" : "Zoom attendance is syncing"}</b><div class="small">${z.at ? `Last run ${h(fmtSyncAt(z.at))}: ${num(z.meetings)} meetings checked, ${num(z.sessions)} sessions, ${num(z.attendance)} attendances, ${num(z.calls)} 1:1s.` : SCRIPT_VERSION < 5 ? "Update the Apps Script to the latest version to see sync health here." : ""} Latest Zoom session captured: <b>${lastSes ? fmtDate(lastSes) : "none"}</b>. ${why}</div><div class="small muted">Live calls (Wed &amp; Fri) are caught from the Zoom account automatically, instant meetings included. The mock call room runs on Discord, which Zoom can't see: tick it with <b>Log mock room</b>.</div></div>${bad ? `<button class="primary" onclick="repairTriggers()">${ic("refresh")}Repair automatic syncs</button>` : ""}</div>`;
+}
+async function repairTriggers() {
+  if (!isSheet()) return;
+  toast("Re-installing the automatic jobs…");
+  try { const r = await api({ action: "repairTriggers" }); if (!r.triggers) return toast("The Sheet is running an older script. Paste the latest Code.gs and deploy a new version first.", true); toast("Automatic jobs installed. Pulling Zoom now…"); await syncZoomNow(); } catch (e) { toast(e.message, true); }
 }
 async function syncZoomNow() {
   if (!isSheet()) return toast("Zoom attendance is pulled by the Google Sheet's script. Connect the Sheet first: Settings → Connection to the Google Sheet.", true);
@@ -2090,9 +2195,9 @@ function pagePayments() {
   else if (ladder === "vip") list = list.filter((p) => { const l = paymentLadder(p, TODAY); return l && l.crossed7; });
   const nLad = (fn) => pays.filter((p) => { const l = paymentLadder(p, TODAY); return l && fn(l); }).length;
   const byPlan = (S.plans || []).map((pl) => { const ids = DB.clients.filter((c) => c.plan === pl.name).map((c) => c.id); const ps = DB.payments.filter((p) => ids.includes(p.clientId) && FEE_KINDS.includes(p.kind)); return { name: pl.name, n: ids.length, total: sum(ps, "amount"), cash: sum(ps, "paidAmount"), left: sum(ps, (p) => paymentOutstanding(p)) }; });
-  return `<div class="head"><div><h1>Payments</h1><p class="sub">What clients owe ${h(S.agencyName)} and what has actually been collected. Late payments follow the Day -3 / 0 / +2 / +3 / +5 / +7 ladder.</p></div><div class="row"><button class="sm" onclick="syncCashfreeNow()">Pull from Cashfree now</button><button class="primary" onclick="editPayment('${h((DB.clients[0] || {}).id || "")}')">+ Add payment</button></div></div>
+  return `<div class="head"><div><h1>Payments</h1><p class="sub">What clients owe ${h(S.agencyName)} and what has actually been collected. Late payments follow the Day -3 / 0 / +2 / +3 / +5 / +7 ladder.</p></div><div class="row"><button onclick="syncCashfreeNow()">${ic("refresh")}Pull from Cashfree</button><button class="primary" onclick="editPayment('${h((DB.clients[0] || {}).id || "")}')">${ic("plus")}Add payment</button></div></div>
   ${cashfreePanel()}${needsDueDate(noDue)}<div class="row" style="margin:10px 0"><label class="q" style="margin:0">Program</label><select onchange="UI.filters.payPlan=this.value;rerender()"><option value="">All programs</option>${planOptions().map(([v]) => `<option ${prog === v ? "selected" : ""}>${h(v)}</option>`).join("")}</select></div>${periodControls()}
-  <div class="tiles">${tile("Fees due", fmtMoney(billed(sel), true), "ticket sizes due in " + periodLabel(sel, g))}${tile("Received", fmtMoney(cash(sel), true), change(cash(sel), cash(prevK)) + " vs prev")}${tile("Still due", fmtMoney(sum(pays, (p) => paymentOutstanding(p)), true), (prog || "all programs") + ", all time")}${tile("Overdue", fmtMoney(sum(overdue, (p) => paymentOutstanding(p)), true), overdue.length + " payments", overdue.length ? "alert" : "")}${tile("Day +3 Pawan call", nLad((l) => l.crossed3), "", nLad((l) => l.crossed3) ? "alert" : "", "UI.filters.payLadder='pawan';rerender()")}${tile("Day +5 pause", nLad((l) => l.crossed5), "Delivery / Ads / 1:1", nLad((l) => l.crossed5) ? "alert" : "", "UI.filters.payLadder='pause';rerender()")}${tile("Day +7 VIP pause", nLad((l) => l.crossed7), "", nLad((l) => l.crossed7) ? "alert" : "", "UI.filters.payLadder='vip';rerender()")}</div>
+  <div class="tiles">${dgroup("pay", "Payments") && ""}${dtile("pay", "due", "Fees due", fmtMoney(billed(sel), true), "ticket sizes due in " + periodLabel(sel, g), "", () => revenueDetail("due", pays))}${dtile("pay", "received", "Received", fmtMoney(cash(sel), true), change(cash(sel), cash(prevK)) + " vs prev", "", () => revenueDetail("received", pays))}${dtile("pay", "outstanding", "Still due", fmtMoney(sum(pays, (p) => paymentOutstanding(p)), true), (prog || "all programs") + ", all time", "", () => revenueDetail("outstanding", pays))}${dtile("pay", "overdue", "Overdue", fmtMoney(sum(overdue, (p) => paymentOutstanding(p)), true), overdue.length + " payments", overdue.length ? "alert" : "", () => revenueDetail("overdue", pays))}${tile("Day +3 Pawan call", nLad((l) => l.crossed3), "", nLad((l) => l.crossed3) ? "alert" : "", "UI.filters.payLadder='pawan';rerender()")}${tile("Day +5 pause", nLad((l) => l.crossed5), "Delivery / Ads / 1:1", nLad((l) => l.crossed5) ? "alert" : "", "UI.filters.payLadder='pause';rerender()")}${tile("Day +7 VIP pause", nLad((l) => l.crossed7), "", nLad((l) => l.crossed7) ? "alert" : "", "UI.filters.payLadder='vip';rerender()")}</div>
   <div class="chips" style="margin-top:14px">${[["", "All outstanding"], ["soon", "Day -3 reminder"], ["due", "Day 0 due today"], ["d0", "Crossed Day 0"], ["plus2", "Day +2 reminder"], ["pawan", "Day +3 Pawan call"], ["pause", "Day +5 Pause"], ["vip", "Day +7 VIP pause"]].map(([v, l]) => `<button class="${ladder === v ? "on" : ""}" onclick="UI.filters.payLadder='${v}';rerender()">${l}</button>`).join("")}</div>
   <div style="margin-top:16px">${barChart("Received by " + g, keys.map((k) => ({ label: periodLabel(k, g), short: shortLabel(k, g), value: cash(k), cur: k === sel })), "money")}</div>
   <div class="section"><h2>By program (all time, program fees only)</h2></div>
@@ -2117,16 +2222,24 @@ function reminderLog(log, showClient) {
 function pageReminders() {
   const pending = computeReminders(DB, TODAY, S);
   const log = DB.reminders.slice().sort((a, b) => (String(a.sentAt) < String(b.sentAt) ? 1 : -1));
-  return `<div class="head"><div><h1>Automatic reminders</h1><p class="sub">${isSheet() ? "The Google Sheet sends these by email every morning at about 9 AM, from the Google account that owns the Sheet." : "Reminders only go out once the Google Sheet is connected (Settings). Until then this page shows what would be sent."} Edit the wording in Settings.</p></div>${isSheet() ? `<button class="primary" onclick="sendRemindersNow()">Send today's reminders now</button>` : ""}</div>
-  <div class="cols3" style="margin-bottom:18px">
-    <div class="card"><h3>Stuck at a stage</h3><p class="small muted" style="margin:0">When the current step is more than ${S.stuckGraceDays} days past due. Client's step: the client is emailed. Our step: the person responsible is emailed. Repeats every ${S.repeatDays} days until it moves.</p></div>
-    <div class="card"><h3>Renewal and term end</h3><p class="small muted" style="margin:0">${S.renewalDays} days before the plan ends, the client gets a renew-or-upgrade email. Once it ends, a final email. Each is sent once per term.</p></div>
-    <div class="card"><h3>Meta budget and payments</h3><p class="small muted" style="margin:0">Client emailed when their Meta budget covers ${S.budgetDaysWarn} days or less (every ${S.repeatDays} days). Payment ladder: Day -3 / 0 / +2 reminder, Day +3 Pawan call, Day +5 Delivery / Ads / 1:1 Pause, Day +7 VIP Group Pause.</p></div>
-  </div>
-  <div class="section"><h2>Assign a reminder now</h2><span class="muted small">Puts a tracked task on a User ID. WhatsApp stays available as a secondary action. Automatic emails still go out from the Sheet.</span></div>
-  ${(() => { const items = commandItems(DB, TODAY, S); return items.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>What</th><th>Owner</th><th>Remind</th></tr></thead><tbody>${items.slice(0, 40).map((it) => `<tr><td><a href="#/client/${h(it.clientId)}"><b>${h(clientName(it.clientId))}</b></a><div class="small muted">${h(String(it.detail || "").replace(/\d{4}-\d{2}-\d{2}/g, (d) => fmtDate(d)))}</div></td><td>${h(it.owner)}</td><td>${reminderButtons(it)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="muted">Nothing to remind anyone about today.</p>'; })()}
-  <div class="section"><h2>Due today (${pending.length})</h2></div>${reminderList(pending, true)}
-  <div class="section"><h2>Sent log</h2></div>${reminderLog(log, true)}`;
+  const me = actingUser(), all = hydratedActions(), internal = all.filter((a) => a.assignedToId && !truthy(a.done));
+  const byStage = (a, b) => (b._stage.stage - a._stage.stage) || String(a.dueDate || "9").localeCompare(String(b.dueDate || "9"));
+  const mine = internal.filter((a) => a.assignedToId === me.id).sort(byStage);
+  const items = commandItems(DB, TODAY, S);
+  const clientItems = items.filter((it) => it.kind !== "action" || !findUser(S.users, it.owner));
+  const users = (S.users || []).filter((u) => u.active !== false && u.active !== "false");
+  const tab = UI.filters.remTab || "mine";
+  const tabs = [["mine", "My reminders", mine.length], ["team", "Team", internal.length], ["clients", "Client reminders", clientItems.length], ["auto", "Automatic emails", pending.length]];
+  let body = "";
+  if (tab === "mine") body = `<p class="sub" style="margin:0 0 12px">Everything assigned to <b>${h(me.name)}</b> that is still open. Tick it off when done. Switch who you are at the bottom of the menu.</p>${actionRows(mine, false)}`;
+  if (tab === "team") body = `<div class="owner-grid" style="margin-bottom:16px">${users.map((u) => { const m = teamMetrics(internal, TODAY, u.id); return m.open ? `<div class="owner-card"><h3>${h(u.name)}</h3><div class="small muted">${m.open} open · <span class="${m.overdue ? "down" : ""}">${m.overdue} overdue</span></div><div class="oc-actions">${waBtn(u.phone, nudgeText(u, internal), m.overdue ? "Nudge" : "WhatsApp")}</div></div>` : ""; }).join("") || '<p class="muted">Nobody has open tasks.</p>'}</div>${actionRows(internal.slice().sort(byStage), false)}`;
+  if (tab === "clients") body = `<p class="sub" style="margin:0 0 12px">Client-side reminders due today: steps waiting on them, payments on the ladder, budgets running out. Send on WhatsApp, copy the text, or turn it into a tracked task.</p>` + (clientItems.length ? `<div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th><th>What</th><th>Owner</th><th></th></tr></thead><tbody>${clientItems.slice(0, 80).map((it) => `<tr><td><a href="#/client/${h(it.clientId)}"><b>${h(clientName(it.clientId))}</b></a></td><td class="small">${h(String(it.detail || it.title || "").replace(/\d{4}-\d{2}-\d{2}/g, (d) => fmtDate(d)))}</td><td>${h(it.owner || "–")}</td><td>${reminderButtons(it)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="muted">No client reminders today.</p>');
+  if (tab === "auto") body = `<p class="sub" style="margin:0 0 12px">${isSheet() ? "The Google Sheet emails these every morning at about 9 AM." : "These go out once the Google Sheet is connected (Settings)."} Stuck steps repeat every ${S.repeatDays} days; renewal ${S.renewalDays} days before the end; Meta budget at ≤ ${S.budgetDaysWarn} days; payment ladder Day -3 / 0 / +2, Pawan call at +3, pauses at +5 and +7. Edit the wording in Settings.</p>
+    <div class="section" style="margin-top:0"><h2>Due today (${pending.length})</h2>${isSheet() ? `<button class="sm primary" onclick="sendRemindersNow()">${ic("send")}Send today's now</button>` : ""}</div>${reminderList(pending, true)}
+    <div class="section"><h2>Sent log</h2></div>${reminderLog(log, true)}`;
+  return `<div class="head"><div><h1>Reminders</h1><p class="sub">One place for every reminder: yours, the team's and the clients'.</p></div><button class="primary" onclick="openAssignReminder('{}')">${ic("plus")}New reminder</button></div>
+  <div class="seg-tabs">${tabs.map(([k, l, n]) => `<button class="${tab === k ? "on" : ""}" onclick="UI.filters.remTab='${k}';rerender()">${l}<span class="n">${n}</span></button>`).join("")}</div>
+  ${body}`;
 }
 async function sendRemindersNow() { if (!confirm("Send all of today's due reminder emails now?")) return; toast("Sending…"); try { const r = await api({ action: "sendReminders" }); await loadAll(); rerender(); toast(`Sent ${r.result.sent}, skipped ${r.result.skipped}`); } catch (e) { toast(e.message, true); } }
 
@@ -2524,6 +2637,213 @@ async function loadDemo() {
 }
 
 // ====================== start ======================
+// ====================== UX layer (2026-12): icons, menu groups, drill-down drawer, sorting, paging ======================
+const ICON_PATHS = {
+  bell: '<path d="M6 9a6 6 0 1 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9Z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/>',
+  copy: '<rect x="8" y="8" width="12" height="12" rx="2.5"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
+  check: '<path d="m5 12.5 4.5 4.5L19 7.5"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  back: '<path d="M15 18l-6-6 6-6"/>',
+  x: '<path d="M6 6l12 12M18 6 6 18"/>',
+  edit: '<path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Z"/><path d="m13.5 6.5 4 4"/>',
+  user: '<circle cx="12" cy="8" r="3.8"/><path d="M4.5 20c.8-3.8 3.8-6 7.5-6s6.7 2.2 7.5 6"/>',
+  refresh: '<path d="M20 11a8 8 0 0 0-14.5-4.5L4 8"/><path d="M4 4v4h4"/><path d="M4 13a8 8 0 0 0 14.5 4.5L20 16"/><path d="M20 20v-4h-4"/>',
+  send: '<path d="m4 12 16-8-6 16-2.5-6.5L4 12Z"/>',
+  ext: '<path d="M14 4h6v6"/><path d="M20 4 11 13"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>',
+  log: '<path d="M7 4h10a2 2 0 0 1 2 2v14l-3-2-3 2-3-2-3 2V6a2 2 0 0 1 2-2Z"/><path d="M9 9h6M9 13h4"/>',
+  mail: '<rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m4 7 8 6 8-6"/>',
+  money: '<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><circle cx="12" cy="12" r="2.8"/><path d="M6 9v.01M18 15v.01"/>',
+  calendar: '<rect x="3" y="4.5" width="18" height="16.5" rx="2.5"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/>',
+  download: '<path d="M12 4v11"/><path d="m7 10 5 5 5-5"/><path d="M5 20h14"/>',
+  upload: '<path d="M12 20V9"/><path d="m7 14 5-5 5 5"/><path d="M5 4h14"/>',
+  trash: '<path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 13h10l1-13M9 7V4h6v3"/>',
+  zoom: '<rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="m15.5 10.5 6-3.5v10l-6-3.5"/>',
+  mirror: '<path d="M12 3v18"/><path d="M4 7h5v10H4zM15 7h5v10h-5z"/>',
+};
+const WA_PATH = '<path d="M17.47 14.38c-.3-.15-1.76-.87-2.03-.97-.27-.1-.47-.15-.67.15-.2.3-.77.97-.94 1.17-.17.2-.35.22-.64.07-.3-.15-1.26-.46-2.4-1.48-.89-.79-1.49-1.77-1.66-2.07-.17-.3-.02-.46.13-.61.13-.13.3-.35.45-.52.15-.17.2-.3.3-.5.1-.2.05-.37-.02-.52-.08-.15-.67-1.62-.92-2.22-.24-.58-.49-.5-.67-.51h-.57c-.2 0-.52.07-.79.37-.27.3-1.04 1.02-1.04 2.48s1.07 2.88 1.21 3.08c.15.2 2.1 3.2 5.08 4.49.71.31 1.26.49 1.69.63.71.23 1.36.2 1.87.12.57-.09 1.76-.72 2-1.41.25-.7.25-1.29.17-1.41-.07-.13-.27-.2-.57-.35M12.05 21.8h-.01a9.87 9.87 0 0 1-5.03-1.38l-.36-.21-3.74.98 1-3.65-.24-.37a9.86 9.86 0 0 1-1.51-5.26c0-5.45 4.44-9.88 9.89-9.88 2.64 0 5.12 1.03 6.99 2.9a9.82 9.82 0 0 1 2.89 6.99c0 5.45-4.44 9.88-9.88 9.88m8.41-18.3A11.82 11.82 0 0 0 12.05 0C5.5 0 .16 5.34.16 11.89c0 2.1.55 4.14 1.59 5.95L.06 24l6.31-1.65a11.88 11.88 0 0 0 5.68 1.45h.01c6.55 0 11.89-5.34 11.89-11.89 0-3.18-1.24-6.16-3.49-8.41"/>';
+function ic(name) { return name === "wa" ? `<svg class="ic fill" viewBox="0 0 24 24" aria-hidden="true">${WA_PATH}</svg>` : `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICON_PATHS[name] || ""}</svg>`; }
+function waBtn(phone, text, label) {
+  const link = waLink(phone, text);
+  if (!link) return `<button class="sm wa ${label ? "" : "icon-only"}" title="Add a WhatsApp number in Settings → Users first" onclick="event.stopPropagation();toast('No WhatsApp number saved for this person yet. Add it in Settings → Users.',true)">${ic("wa")}${label ? h(label) : ""}</button>`;
+  return `<a class="btn sm wa ${label ? "" : "icon-only"}" href="${h(link)}" target="_blank" rel="noopener" title="Send on WhatsApp" aria-label="Send on WhatsApp" onclick="event.stopPropagation()">${ic("wa")}${label ? h(label) : ""}</a>`;
+}
+
+// ---------- menu groups: one click to fold a section; the section of the open page always stays open ----------
+function navClosed() { try { return JSON.parse(localStorage.getItem("dt_navc") || "[]"); } catch (e) { return []; } }
+function toggleNavGroup(g) {
+  const set = new Set(navClosed()); set.has(g) ? set.delete(g) : set.add(g);
+  try { localStorage.setItem("dt_navc", JSON.stringify([...set])); } catch (e) {}
+  applyNavGroups();
+}
+function applyNavGroups() {
+  const closed = new Set(navClosed());
+  document.querySelectorAll("#nav .navgrp").forEach((el) => {
+    const g = el.getAttribute("data-g"), hasOn = !!el.querySelector("a.on");
+    const shut = closed.has(g) && !hasOn;
+    el.classList.toggle("closed", shut);
+    const b = el.querySelector(".navh"); if (b) b.setAttribute("aria-expanded", shut ? "false" : "true");
+  });
+}
+
+// ---------- drill-down drawer ----------
+// Pages register tile groups while they render: dtile(group, key, label, value, detail, cls, build, link).
+// Clicking a tile opens a side panel with that metric's breakdown; the strip at the top switches metric without closing.
+let DREG = {};
+function dgroup(g, title) { if (!DREG[g]) DREG[g] = { title: title || "", items: [] }; else if (title) DREG[g].title = title; return DREG[g]; }
+function dtile(g, key, label, value, d, cls, build, link) {
+  const grp = dgroup(g); grp.items = grp.items.filter((x) => x.key !== key);
+  grp.items.push({ key, label, value, build, link });
+  return tile(label, value, d, cls, `openDetail('${g}','${key}')`);
+}
+const DD = { g: "", key: "", open: false };
+function openDetail(g, key) {
+  const grp = DREG[g]; if (!grp) return;
+  DD.g = g; DD.key = key || (grp.items[0] || {}).key;
+  let bg = document.getElementById("ddbg"), dd = document.getElementById("dd");
+  if (!dd) {
+    bg = document.createElement("div"); bg.id = "ddbg"; bg.className = "dd-bg"; bg.onclick = closeDetail; document.body.appendChild(bg);
+    dd = document.createElement("aside"); dd.id = "dd"; dd.className = "dd"; dd.setAttribute("role", "dialog"); dd.setAttribute("aria-modal", "true"); document.body.appendChild(dd);
+  }
+  drawDetail();
+  if (!DD.open) { DD.open = true; requestAnimationFrame(() => { bg.classList.add("on"); dd.classList.add("on"); }); document.body.style.overflow = "hidden"; }
+}
+function drawDetail() {
+  const grp = DREG[DD.g], dd = document.getElementById("dd"); if (!grp || !dd) return;
+  const it = grp.items.find((x) => x.key === DD.key) || grp.items[0]; if (!it) return;
+  let body = "";
+  try { body = it.build ? it.build() : ""; } catch (e) { console.error(e); body = `<div class="error">${h(e.message)}</div>`; }
+  dd.innerHTML = `<div class="dd-head"><div class="dd-top"><button class="sm" onclick="closeDetail()">${ic("back")}Back</button><h2>${h(grp.title ? grp.title + " · " : "")}${h(it.label)}</h2>${it.link ? `<button class="sm" onclick="closeDetail();${h(it.link)}">Open page${ic("ext").replace('class="ic"', 'class="ic" style="margin:0 0 0 6px"')}</button>` : ""}<button class="sm icon-only" onclick="closeDetail()" aria-label="Close">${ic("x")}</button></div>
+    ${grp.items.length > 1 ? `<div class="dd-sw">${grp.items.map((x) => `<button class="${x.key === it.key ? "on" : ""}" onclick="DD.key='${x.key}';drawDetail()">${h(x.label)}<b>${x.value}</b></button>`).join("")}</div>` : ""}</div>
+    <div class="dd-body"><div class="dd-c">${body || '<p class="muted">Nothing to break down here.</p>'}</div></div>`;
+  const on = dd.querySelector(".dd-sw .on"); if (on) on.scrollIntoView({ block: "nearest", inline: "nearest" });
+}
+function closeDetail() {
+  const bg = document.getElementById("ddbg"), dd = document.getElementById("dd"); if (!dd) return;
+  DD.open = false; bg.classList.remove("on"); dd.classList.remove("on"); document.body.style.overflow = "";
+}
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && DD.open && !document.querySelector(".modal-bg")) closeDetail(); });
+// Re-draw an open panel after the data changes (Sheet refresh, a tick in the panel).
+function refreshDetail() { if (DD.open && DREG[DD.g]) drawDetail(); }
+
+// Breakdown helpers used by the panels
+function ddClientTable(rows, cols, opts) {
+  opts = opts || {};
+  if (!rows.length) return `<p class="muted">${opts.empty || "No clients here."}</p>`;
+  return `<div class="tbl-wrap"><table class="t"><thead><tr>${cols.map((c) => `<th class="${c.n ? "n" : ""}">${h(c.label)}</th>`).join("")}</tr></thead><tbody>${rows.map((r) => `<tr class="${r._cls || ""} ${r._href ? "click" : ""}" ${r._href ? `onclick="closeDetail();location.hash='${h(r._href)}'"` : ""}>${cols.map((c) => `<td class="${c.n ? "n" : ""}">${c.f(r)}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
+}
+function ddClients(list, extra) {
+  return ddClientTable(list.map((c) => Object.assign({ _href: "#/client/" + c.id }, c)), [
+    { label: "Client", f: (c) => `<b>${h(c.name)}</b><div class="small muted">${h(c.business || "")}</div>` },
+    { label: "Plan", f: (c) => `<span class="badge navy">${h(c.plan || "–")}</span> ${lcBadge(c)}` },
+    { label: "Stage", f: (c) => stageCell(c) },
+    { label: "Lead now", f: (c) => leadChips(c) },
+  ].concat(extra || []));
+}
+// Per-client breakdown of one metric for the selected period, with a bar and the change vs the period before.
+function metricBreakdown(rows, metrics, key) {
+  const m = metrics.find((x) => x.k === key) || metrics[0];
+  const g = UI.gran, sel = selectedPeriod(), prevK = shiftPeriod(sel, g, -1);
+  const ids = [...new Set(rows.map((r) => r.clientId))];
+  const list = ids.map((id) => { const gg = groupBy(rows.filter((r) => r.clientId === id), g); return { id, a: aggregate(gg[sel] || [], metrics), p: aggregate(gg[prevK] || [], metrics) }; })
+    .filter((x) => x.a._n).sort((a, b) => (m.low ? 1 : -1) * (num(a.a[m.k]) - num(b.a[m.k])));
+  const tot = aggregate(rows.filter((r) => inPeriod(r.date, sel, g)), metrics);
+  const max = Math.max(1e-9, ...list.map((x) => Math.abs(num(x.a[m.k]))));
+  const keys = lastKeys(g, periodCount(g), periodKey(TODAY, g)), grouped = groupBy(rows, g);
+  const chart = barChart(m.label + " by " + g, keys.map((k) => ({ label: periodLabel(k, g), short: shortLabel(k, g), value: aggregate(grouped[k] || [], metrics)[m.k], cur: k === sel })), m.f);
+  return `<div class="dd-big">${fmtVal(tot[m.k], m.f)}</div><p class="dd-note">${h(periodLabel(sel, g))} · all clients · ${list.length} with data · ${m.low ? "best (lowest) first" : "highest first"}</p>${chart}
+    <h3 style="margin:20px 0 8px">By client</h3>${ddClientTable(list.map((x) => Object.assign({ _href: "#/client/" + x.id }, x)), [
+      { label: "Client", f: (x) => `<b>${h(clientName(x.id))}</b>` },
+      { label: m.label, n: 1, f: (x) => `<div class="bar-cell"><span>${fmtVal(x.a[m.k], m.f)}</span><span class="bt"><i style="width:${Math.round((Math.abs(num(x.a[m.k])) / max) * 100)}%"></i></span></div>` },
+      { label: "vs " + periodLabel(prevK, g), n: 1, f: (x) => x.p._n ? change(x.a[m.k], x.p[m.k], m.low) : '<span class="muted">–</span>' },
+    ], { empty: "No client has data for this period." })}`;
+}
+
+// ---------- sortable tables + paging ----------
+function sortState(id, defKey, defDir) { UI.sorts = UI.sorts || {}; return UI.sorts[id] || { k: defKey, dir: defDir || 1 }; }
+function setSort(id, k, firstDir) { const cur = (UI.sorts || {})[id] || {}; UI.sorts = UI.sorts || {}; UI.sorts[id] = { k, dir: cur.k === k ? -cur.dir : (firstDir || 1) }; UI.pages = UI.pages || {}; UI.pages[id] = 0; rerender(); }
+function sortTh(id, st, k, label, cls, firstDir) { return `<th class="sortable ${cls || ""} ${st.k === k ? "on" : ""}" onclick="setSort('${id}','${k}',${firstDir || 1})">${h(label)}<span class="ar">${st.k === k ? (st.dir < 0 ? "▼" : "▲") : "↕"}</span></th>`; }
+function sortRows(list, st, getters) {
+  const g = getters[st.k]; if (!g) return list;
+  return list.slice().sort((a, b) => {
+    const va = g(a), vb = g(b);
+    const ea = va === null || va === undefined || va === "", eb = vb === null || vb === undefined || vb === "";
+    if (ea || eb) return ea === eb ? 0 : ea ? 1 : -1; // blanks last either way
+    return st.dir * (typeof va === "number" && typeof vb === "number" ? va - vb : String(va).localeCompare(String(vb), undefined, { numeric: true }));
+  });
+}
+function pageSlice(id, list) {
+  UI.pages = UI.pages || {}; UI.pageSize = UI.pageSize || {};
+  const size = UI.pageSize[id] || 25, n = list.length, pages = size === "all" ? 1 : Math.max(1, Math.ceil(n / size));
+  const p = Math.min(UI.pages[id] || 0, pages - 1);
+  const rows = size === "all" ? list : list.slice(p * size, p * size + size);
+  const from = n ? (size === "all" ? 1 : p * size + 1) : 0, to = size === "all" ? n : Math.min(n, p * size + size);
+  const pager = `<div class="pager"><span>Showing ${from}–${to} of ${n}</span><span class="pg"><label class="small">Rows per page <select onchange="UI.pageSize['${id}']=this.value==='all'?'all':+this.value;UI.pages['${id}']=0;rerender()">${[10, 25, 50, 100, "all"].map((v) => `<option value="${v}" ${String(size) === String(v) ? "selected" : ""}>${v === "all" ? "All" : v}</option>`).join("")}</select></label>
+    <button class="sm icon-only" ${p <= 0 ? "disabled" : ""} onclick="UI.pages['${id}']=${p - 1};rerender()" aria-label="Previous page">${ic("back")}</button><span>${p + 1} / ${pages}</span><button class="sm icon-only" ${p >= pages - 1 ? "disabled" : ""} onclick="UI.pages['${id}']=${p + 1};rerender()" aria-label="Next page"><span style="display:inline-block;transform:rotate(180deg)">${ic("back")}</span></button></span></div>`;
+  return { rows, pager };
+}
+
+// ---------- who leads the account now ----------
+// Before "Ads live" is done the first activation is shared (Ritesh, Jovita, Pawan); after it, Pawan runs the account.
+function adsLiveDone(c) {
+  const ms = clientMilestones(DB, c.id);
+  const live = ms.find((m) => /ads?\s*live/i.test(m.stage || ""));
+  return !!(live && live.doneDate);
+}
+function accountLead(c) {
+  const A = S.activation || DEFAULT_SETTINGS.activation || {};
+  if (isInternal(c)) return { phase: "internal", people: [] };
+  if (adsLiveDone(c)) return { phase: "post", people: [A.post || "Pawan"] };
+  return { phase: "pre", people: A.pre && A.pre.length ? A.pre : ["Ritesh", "Jovita", "Pawan"] };
+}
+function leadChips(c) {
+  const l = accountLead(c); if (!l.people.length) return '<span class="muted">–</span>';
+  return `<span class="lead-chip" title="${l.phase === "post" ? "Ads are live: the head business coach runs the account" : "First activation (Ads live): shared"}">${l.people.map((p, i) => `<span class="${l.phase === "post" || i === l.people.length - 1 ? "main" : ""}">${h(p)}</span>`).join("")}</span>`;
+}
+
+// Money breakdowns behind the revenue tiles (dashboard and payments page).
+function revenueDetail(kind, pays) {
+  const g = UI.gran, sel = selectedPeriod(), PAYS = pays || clientPays();
+  const cl = (id) => `<b>${h(clientName(id))}</b>`;
+  if (kind === "due" || kind === "received") {
+    const rows = [];
+    PAYS.forEach((p) => {
+      if (kind === "due" && inPeriod(p.dueDate, sel, g)) rows.push({ id: p.clientId, d: p.dueDate, amt: num(p.amount), what: p.description || p.kind, st: paymentState(p, TODAY) });
+      if (kind === "received") paymentSlots(p).forEach((x) => { if (inPeriod(x.date, sel, g)) rows.push({ id: p.clientId, d: x.date, amt: num(x.amount), what: (p.description || p.kind) + (x.method ? " · " + x.method : "") }); });
+    });
+    rows.sort((a, b) => b.amt - a.amt);
+    return `<div class="dd-big">${fmtMoney(sum(rows, "amt"))}</div><p class="dd-note">${h(periodLabel(sel, g))} · ${rows.length} ${kind === "due" ? "fees due" : "payments received"}</p>` + ddClientTable(rows.map((r) => Object.assign({ _href: "#/client/" + r.id }, r)), [
+      { label: "Client", f: (r) => cl(r.id) + `<div class="small muted">${h(r.what || "")}</div>` }, { label: "Date", f: (r) => fmtDate(r.d) },
+    ].concat(kind === "due" ? [{ label: "Status", f: (r) => `<span class="badge ${r.st === "Paid" ? "green" : /verdue/.test(r.st) ? "red" : "amber"}">${h(r.st)}</span>` }] : []).concat([{ label: "Amount", n: 1, f: (r) => `<b>${fmtMoney(r.amt)}</b>` }]), { empty: "Nothing in this period." });
+  }
+  if (kind === "overdue") {
+    const rows = PAYS.filter((p) => paymentOutstanding(p) > 0 && p.dueDate && normDate(p.dueDate) < TODAY).sort((a, b) => String(normDate(a.dueDate)).localeCompare(String(normDate(b.dueDate))));
+    return `<div class="dd-big">${fmtMoney(sum(rows, (p) => paymentOutstanding(p)))}</div><p class="dd-note">${rows.length} overdue payments, oldest first</p>` + ddClientTable(rows.map((p) => Object.assign({ _href: "#/client/" + p.clientId, _cls: "defaulter" }, p)), [
+      { label: "Client", f: (p) => cl(p.clientId) + `<div class="small muted">${h(p.description || p.kind || "")}</div>` },
+      { label: "Due", f: (p) => `${fmtDate(p.dueDate)}<div class="small down">${daysBetween(normDate(p.dueDate), TODAY)} days late</div>` },
+      { label: "Ladder", f: (p) => ladderBadge(p) }, { label: "Outstanding", n: 1, f: (p) => `<b>${fmtMoney(paymentOutstanding(p))}</b>` },
+      { label: "", f: (p) => { const c = clientById(p.clientId); return c ? waBtn(c.phone, `Hi ${c.name.split(" ")[0]}, a gentle reminder that ${fmtMoney(paymentOutstanding(p))} was due on ${fmtDate(p.dueDate)}. Please share the payment today.`) : ""; } }], { empty: "No overdue payments." });
+  }
+  if (kind === "outstanding") {
+    const by = {}; PAYS.forEach((p) => { const o = paymentOutstanding(p); if (o > 0) { const x = by[p.clientId] || (by[p.clientId] = { id: p.clientId, amt: 0, late: 0, n: 0 }); x.amt += o; x.n++; if (p.dueDate && normDate(p.dueDate) < TODAY) x.late += o; } });
+    const rows = Object.values(by).sort((a, b) => b.late - a.late || b.amt - a.amt);
+    return `<div class="dd-big">${fmtMoney(sum(rows, "amt"))}</div><p class="dd-note">${rows.length} clients owe money · ${fmtMoney(sum(rows, "late"))} of it is overdue</p>` + ddClientTable(rows.map((r) => Object.assign({ _href: "#/client/" + r.id, _cls: r.late ? "defaulter" : "" }, r)), [
+      { label: "Client", f: (r) => cl(r.id) }, { label: "Charges", n: 1, f: (r) => r.n }, { label: "Overdue", n: 1, f: (r) => r.late ? `<b class="down">${fmtMoney(r.late)}</b>` : '<span class="muted">–</span>' },
+      { label: "Outstanding", n: 1, f: (r) => `<b>${fmtMoney(r.amt)}</b>` }, { label: "", f: (r) => { const c = clientById(r.id); return c ? waBtn(c.phone, `Hi ${c.name.split(" ")[0]}, a gentle reminder that ${fmtMoney(r.amt)} is pending with ${S.agencyName}. Please share the payment today.`) : ""; } }]);
+  }
+  const live = liveClients().slice().sort((a, b) => num(b.contractValue) - num(a.contractValue));
+  return `<div class="dd-big">${fmtMoney(sum(live, "contractValue"))}</div><p class="dd-note">${live.length} live clients</p>` + ddClients(live, [{ label: "Contract", n: 1, f: (c) => num(c.contractValue) ? `<b>${fmtMoney(num(c.contractValue))}</b>` : '<span class="muted">not set</span>' }]);
+}
+async function liveRefresh() {
+  if (!isSheet() || needsLogin() || document.visibilityState !== "visible" || SYNC.q.length || SYNC.busy || document.querySelector(".modal-bg")) return;
+  liveRefresh.at = Date.now();
+  try { await loadAll(); softRerender(); refreshDetail(); } catch (e) { /* stay on the copy we have */ }
+}
+async function fixUsersOnce() {
+  if (!normalise.fixUsers || (isSheet() && !SHEET_FRESH)) return;
+  normalise.fixUsers = false;
+  const u = (S.users || []).find((x) => x.id === "USR-005");
+  if (u) await saveRecs("users", [Object.assign({}, u, { active: u.active === false || u.active === "false" ? "false" : "true" })]);
+}
 async function addWhatsappCharges() { const wa = whatsappCharges(DB, S, TODAY); if (wa.length) { await saveRecs("payments", wa); rerender(); } }
 (async function start() {
   // Open instantly from the copy in this browser, then refresh from the Google Sheet in the background.
@@ -2533,5 +2853,8 @@ async function addWhatsappCharges() { const wa = whatsappCharges(DB, S, TODAY); 
     const el = document.getElementById("conn"); if (el) { el.textContent = "● Updating…"; el.className = "saving"; }
     await loadAll(); if (needsLogin()) render(); else softRerender(); syncBadge();
   } else { await loadAll(); render(); }
-  if (!needsLogin()) { persistAnalyserCodes(); addWhatsappCharges(); } metaAutoPull(); setInterval(metaAutoPull, 15 * 60e3); pullForm(true); setInterval(() => pullForm(true), 5 * 60e3);
+  if (!needsLogin()) { persistAnalyserCodes(); addWhatsappCharges(); fixUsersOnce(); } metaAutoPull();
+  // Everyone sees the same data: refresh from the Sheet every 2 minutes (and when the tab comes back), without interrupting typing.
+  setInterval(liveRefresh, 120e3);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && Date.now() - (liveRefresh.at || 0) > 60e3) liveRefresh(); }); setInterval(metaAutoPull, 15 * 60e3); pullForm(true); setInterval(() => pullForm(true), 5 * 60e3);
 })();

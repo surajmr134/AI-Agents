@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Delivery Tracker · HT Syndicate</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="icon" href="__LOGO_ICON__">
 <style>
 /*__STYLES__*/
@@ -18,26 +19,32 @@
     <button class="menubtn" onclick="document.body.classList.toggle('navopen')" aria-label="Menu">☰ Menu</button>
   </div>
   <nav id="nav">
-    <div class="navh">HTSyndicate</div>
-    <a href="#/hts" data-label="HTSyndicate"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V9l8-5 8 5v11"/><path d="M9 20v-6h6v6"/></svg><span>HTSyndicate</span></a>
-    <div class="navh">Delivery</div>
-    <a href="#/" data-label="Dashboard"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Dashboard</span></a>
-    <a href="#/today" data-label="Needs action"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5l3 2"/></svg><span>Needs action</span></a>
-    <div class="navh">Clients</div>
-    <a href="#/clients" data-label="All clients"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.4 3.3-5.5 6.5-5.5s5.9 2.1 6.5 5.5"/><circle cx="17.5" cy="9" r="2.6"/><path d="M17 14.6c2.4.2 4.1 1.9 4.5 4.6"/></svg><span>All clients</span></a>
-    <a href="#/milestones" data-label="Milestones"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/></svg><span>Milestones</span></a>
-    <a href="#/owners" data-label="Team"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="3"/><circle cx="16" cy="8" r="3"/><path d="M2.8 19c.5-3 2.6-4.8 5.2-4.8S12.7 16 13.2 19"/><path d="M13.2 14.4c2.2.2 3.8 1.8 4.3 4.6"/></svg><span>Team</span></a>
-    <a href="#/foundation" data-label="Build foundation"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 8 12 13l9.5-5L12 3Z"/><path d="m2.5 12.5 9.5 5 9.5-5"/><path d="m2.5 17 9.5 5 9.5-5"/></svg><span>Build foundation</span></a>
-    <div class="navh">Performance</div>
-    <a href="#/meta-connect" data-label="Meta integration"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3.2-3.2a4.5 4.5 0 0 0-6.4-6.4L12 5.6"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3.2 3.2a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2"/></svg><span>Meta integration</span></a>
-    <a href="#/meta" data-label="Meta Command Centre"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg><span>Meta Command Centre</span></a>
-    <a href="#/results" data-label="Client results"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21h18"/><rect x="5" y="11" width="3.2" height="7" rx="1"/><rect x="10.4" y="6" width="3.2" height="12" rx="1"/><rect x="15.8" y="13" width="3.2" height="5" rx="1"/></svg><span>Client results</span></a>
-    <div class="navh">Calls</div>
-    <a href="#/calls" data-label="Review calls"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="m15.5 10.5 6-3.5v10l-6-3.5"/></svg><span>Review calls</span></a>
-    <a href="#/attendance" data-label="Attendance"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="16.5" rx="2.5"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/><path d="m8.5 15 2.5 2.5 4.5-4.5"/></svg><span>Attendance</span></a>
-    <div class="navh">Money</div>
-    <a href="#/payments" data-label="Payments"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19"/><path d="M6.5 15h4"/></svg><span>Payments</span></a>
-    <a href="#/reminders" data-label="Reminders"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9a6 6 0 1 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9Z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/></svg><span>Reminders</span></a>
+    <div class="navgrp" data-g="overview"><button type="button" class="navh" onclick="toggleNavGroup('overview')" aria-expanded="true"><span>Overview</span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div class="navitems"><div>
+      <a href="#/hts" data-label="HTSyndicate"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V9l8-5 8 5v11"/><path d="M9 20v-6h6v6"/></svg><span>HTSyndicate</span></a>
+      <a href="#/" data-label="Dashboard"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Dashboard</span></a>
+      <a href="#/today" data-label="Needs action"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5l3 2"/></svg><span>Needs action</span></a>
+    </div></div></div>
+    <div class="navgrp" data-g="clients"><button type="button" class="navh" onclick="toggleNavGroup('clients')" aria-expanded="true"><span>Clients</span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div class="navitems"><div>
+      <a href="#/clients" data-label="All clients"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.4 3.3-5.5 6.5-5.5s5.9 2.1 6.5 5.5"/><circle cx="17.5" cy="9" r="2.6"/><path d="M17 14.6c2.4.2 4.1 1.9 4.5 4.6"/></svg><span>All clients</span></a>
+      <a href="#/milestones" data-label="Milestones"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4"/><path d="M5 4h11l-2 4 2 4H5"/></svg><span>Milestones</span></a>
+      <a href="#/foundation" data-label="Build foundation"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2.5 8 12 13l9.5-5L12 3Z"/><path d="m2.5 12.5 9.5 5 9.5-5"/><path d="m2.5 17 9.5 5 9.5-5"/></svg><span>Build foundation</span></a>
+    </div></div></div>
+    <div class="navgrp" data-g="team"><button type="button" class="navh" onclick="toggleNavGroup('team')" aria-expanded="true"><span>Team</span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div class="navitems"><div>
+      <a href="#/owners" data-label="Team"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="8" cy="8" r="3"/><circle cx="16" cy="8" r="3"/><path d="M2.8 19c.5-3 2.6-4.8 5.2-4.8S12.7 16 13.2 19"/><path d="M13.2 14.4c2.2.2 3.8 1.8 4.3 4.6"/></svg><span>Team</span></a>
+      <a href="#/reminders" data-label="Reminders"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 9a6 6 0 1 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15 6 9Z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/></svg><span>Reminders</span></a>
+    </div></div></div>
+    <div class="navgrp" data-g="performance"><button type="button" class="navh" onclick="toggleNavGroup('performance')" aria-expanded="true"><span>Performance</span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div class="navitems"><div>
+      <a href="#/meta" data-label="Meta Command Centre"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 17l6-6 4 4 8-8"/><path d="M15 7h6v6"/></svg><span>Meta Command Centre</span></a>
+      <a href="#/meta-connect" data-label="Meta integration"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3.2-3.2a4.5 4.5 0 0 0-6.4-6.4L12 5.6"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3.2 3.2a4.5 4.5 0 0 0 6.4 6.4l1.2-1.2"/></svg><span>Meta integration</span></a>
+      <a href="#/results" data-label="Client results"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 21h18"/><rect x="5" y="11" width="3.2" height="7" rx="1"/><rect x="10.4" y="6" width="3.2" height="12" rx="1"/><rect x="15.8" y="13" width="3.2" height="5" rx="1"/></svg><span>Client results</span></a>
+    </div></div></div>
+    <div class="navgrp" data-g="calls"><button type="button" class="navh" onclick="toggleNavGroup('calls')" aria-expanded="true"><span>Calls & attendance</span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div class="navitems"><div>
+      <a href="#/calls" data-label="Review calls"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="13" height="12" rx="2.5"/><path d="m15.5 10.5 6-3.5v10l-6-3.5"/></svg><span>Review calls</span></a>
+      <a href="#/attendance" data-label="Attendance"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4.5" width="18" height="16.5" rx="2.5"/><path d="M3 9.5h18M8 2.5v4M16 2.5v4"/><path d="m8.5 15 2.5 2.5 4.5-4.5"/></svg><span>Attendance</span></a>
+    </div></div></div>
+    <div class="navgrp" data-g="money"><button type="button" class="navh" onclick="toggleNavGroup('money')" aria-expanded="true"><span>Money</span><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div class="navitems"><div>
+      <a href="#/payments" data-label="Payments"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19"/><path d="M6.5 15h4"/></svg><span>Payments</span></a>
+    </div></div></div>
     <div class="navsep"></div>
     <a href="#/settings" data-label="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/></svg><span>Settings</span></a>
   </nav>

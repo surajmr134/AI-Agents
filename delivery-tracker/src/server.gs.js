@@ -68,13 +68,7 @@ function setup() {
   });
   var s1 = book.getSheetByName("Sheet1"); if (s1 && book.getSheets().length > 1 && s1.getLastRow() === 0) book.deleteSheet(s1);
   if (!props().getProperty("PASSCODE")) props().setProperty("PASSCODE", Utilities.getUuid().split("-")[0] + Utilities.getUuid().split("-")[1]);
-  ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); });
-  ScriptApp.newTrigger("syncMeta").timeBased().everyDays(1).atHour(7).create();
-  ScriptApp.newTrigger("syncZoom").timeBased().everyHours(3).create();
-  ScriptApp.newTrigger("runReminders").timeBased().everyDays(1).atHour(9).create();
-  ScriptApp.newTrigger("syncForm").timeBased().everyMinutes(15).create();
-  ScriptApp.newTrigger("syncSales").timeBased().everyDays(1).atHour(8).create();
-  ScriptApp.newTrigger("syncAllSources").timeBased().everyHours(1).create();
+  installTriggers();
   if (!props().getProperty("GHL_LOCATION_ID")) props().setProperty("GHL_LOCATION_ID", GHL_DEFAULT_LOCATION_ID);
   if (!props().getProperty("GHL_PIPELINE_ID")) props().setProperty("GHL_PIPELINE_ID", GHL_DEFAULT_PIPELINE_ID);
   if (!props().getProperty("HTS_META_ACCOUNT")) props().setProperty("HTS_META_ACCOUNT", HTS_META_ACCOUNT);
@@ -281,7 +275,7 @@ function doGet(e) {
     return json({
       ok: true, data: readAll(), metaToken: !!props().getProperty("META_TOKEN"), cashfree: !!props().getProperty("CASHFREE_CLIENT_ID"),
       zoom: !!props().getProperty("ZOOM_CLIENT_ID"), ghl: !!props().getProperty("GHL_API_TOKEN"), teamKeys: teamKeys,
-      scriptVersion: 4, lastSync: lastSyncStatus(),
+      scriptVersion: 5, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
       ghlLocationId: props().getProperty("GHL_LOCATION_ID") || GHL_DEFAULT_LOCATION_ID,
       ghlPipelineId: props().getProperty("GHL_PIPELINE_ID") || GHL_DEFAULT_PIPELINE_ID,
       htsMetaAccount: "act_" + htsMetaAccountId(props().getProperty("HTS_META_ACCOUNT") || HTS_META_ACCOUNT),
@@ -331,6 +325,7 @@ function doPost(e) {
     }
     if (b.action === "delete") { deleteRow(b.table, b.id); return json({ ok: true }); }
     if (b.action === "sendReminders") { lock.releaseLock(); return json({ ok: true, result: runReminders() }); }
+    if (b.action === "repairTriggers") { lock.releaseLock(); return json({ ok: true, triggers: installTriggers() }); }
     if (b.action === "syncZoom") { lock.releaseLock(); return json({ ok: true, result: syncZoom() }); }
     if (b.action === "syncCashfree") { lock.releaseLock(); return json({ ok: true, result: syncCashfree(true) }); }
     if (b.action === "syncForm") { lock.releaseLock(); return json({ ok: true, result: syncForm() }); }
@@ -452,7 +447,16 @@ function zoomGet(token, path) {
 }
 function zoomUuid(u) { return /^\/|\/\//.test(u) ? encodeURIComponent(encodeURIComponent(u)) : encodeURIComponent(u); }
 
+// Wrapper: every run (timed or by hand) leaves a status the Attendance page shows, so a stalled sync is visible.
 function syncZoom(days) {
+  var r;
+  try { r = syncZoomRun(typeof days === "number" ? days : 0); } catch (e) { r = { error: String(e.message || e) }; }
+  var at = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || "Asia/Kolkata", "yyyy-MM-dd HH:mm");
+  var err = r.error || (r.errors || []).slice(0, 3).join(" · ");
+  try { props().setProperty("ZOOM_LAST", JSON.stringify({ at: at, meetings: r.meetings || 0, sessions: r.sessions || 0, attendance: r.attendance || 0, calls: r.calls || 0, error: String(err || "").slice(0, 400) })); } catch (e) {}
+  return r;
+}
+function syncZoomRun(days) {
   if (!props().getProperty("ZOOM_CLIENT_ID")) return { error: "Zoom keys not set in Script properties" };
   var db = readAll();
   var S = settingsFrom(db);
@@ -773,6 +777,25 @@ function syncSales() {
   notes.push("Opened " + book.getName());
   markSync("sales");
   return { rows: n, sheetId: id, notes: notes };
+}
+
+// ---------- automatic jobs ----------
+// Re-creates every timed job. Also called from the tracker ("Repair automatic syncs") so the team never has to open Apps Script.
+function installTriggers() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getEventType() === ScriptApp.EventType.CLOCK) ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger("syncMeta").timeBased().everyDays(1).atHour(7).create();
+  ScriptApp.newTrigger("syncZoom").timeBased().everyHours(3).create();
+  ScriptApp.newTrigger("runReminders").timeBased().everyDays(1).atHour(9).create();
+  ScriptApp.newTrigger("syncForm").timeBased().everyMinutes(15).create();
+  ScriptApp.newTrigger("syncSales").timeBased().everyDays(1).atHour(8).create();
+  ScriptApp.newTrigger("syncAllSources").timeBased().everyHours(1).create();
+  return triggerNames();
+}
+function triggerNames() {
+  try { return ScriptApp.getProjectTriggers().map(function (t) { return t.getHandlerFunction(); }); } catch (e) { return null; }
+}
+function zoomStatus() {
+  try { return JSON.parse(props().getProperty("ZOOM_LAST") || "{}"); } catch (e) { return {}; }
 }
 
 // ---------- source keys, last-sync stamps, GHL, HTS Meta ----------

@@ -25,6 +25,7 @@ var SCHEMA = {
 };
 
 var DEFAULT_SETTINGS = {
+  activation: { pre: ["Ritesh", "Jovita", "Pawan"], post: "Pawan" }, // who leads the account before / after "Ads live"
   agencyName: "HT Syndicate",
   ownerEmail: "",
   timezone: "Asia/Kolkata",
@@ -908,7 +909,7 @@ var DEFAULT_USERS = [
   { id: "USR-002", name: "Pawan", shortName: "Pawan", role: "Head Business Coach", function: "Delivery & Coaching", email: "", phone: "", active: true, createdAt: "2026-01-01" },
   { id: "USR-003", name: "Ritesh", shortName: "Ritesh", role: "Head of Ads & Funnels", function: "Marketing & Ads", email: "", phone: "", active: true, createdAt: "2026-01-01" },
   { id: "USR-004", name: "Jovita", shortName: "Jovita", role: "Automations & Tech", function: "Ops & Tech", email: "", phone: "", active: true, createdAt: "2026-01-01" },
-  { id: "USR-005", name: "Shivani", shortName: "Shivani", role: "Closer", function: "Sales & Closing", email: "", phone: "", active: true, createdAt: "2026-01-01" },
+  { id: "USR-005", name: "Shivani Sahu", shortName: "Shivani Sahu", role: "Closer", function: "Sales & Closing", email: "", phone: "", active: true, createdAt: "2026-01-01" },
   { id: "USR-006", name: "Prananjay", shortName: "Prananjay", role: "Closer", function: "Sales & Closing", email: "", phone: "", active: true, createdAt: "2026-01-01" },
   { id: "USR-007", name: "Anjali", shortName: "Anjali", role: "Setter", function: "Setting & Triage", email: "", phone: "", active: true, createdAt: "2026-01-01" },
   { id: "USR-008", name: "Riddhi", shortName: "Riddhi", role: "Director / Finance", function: "Finance & Collections", email: "", phone: "", active: true, createdAt: "2026-01-01" },
