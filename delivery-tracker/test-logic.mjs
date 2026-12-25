@@ -187,5 +187,62 @@ assert.ok(L.closerBreakdown(pack.hts_sales).length >= 3);
 assert.equal(L.leadStats(pack.hts_leads).leads, 69);
 assert.ok(L.cashfreeStats(pack.hts_cashfree).success >= 1);
 assert.equal(L.sheetSerialToDate(46357), "2026-12-01");
+assert.equal(L.sheetSerialToDate(new Date(2026, 11, 1)), "2026-12-01");
+assert.equal(L.sheetSerialToDate("2026-12-01"), "2026-12-01");
+assert.equal(L.sheetSerialToDate("2026-12-01T00:00:00.000Z"), "2026-12-01");
+assert.equal(L.sheetSerialToDate("Tue Dec 01"), "2026-12-01");
+assert.equal(L.sheetSerialToDate("Dec 01"), "2026-12-01");
+assert.equal(L.sheetSerialToDate("1/12/2026"), "2026-12-01");
+
+const blankFuture = { date: "2026-12-31", adSpend: "", leads: 0, callsBooked: "", closes: 0, revenue: "", newCash: 0, recurring: "" };
+assert.equal(L.dailyRowBlank(blankFuture), true);
+const mixed = pack.hts_daily.concat([blankFuture, { date: "Tue Dec 01", adSpend: 0, leads: 0, callsBooked: 0, closes: 0, revenue: 0, newCash: 0 }]);
+const cleaned = mixed.map((r) => Object.assign({}, r, { date: L.sheetSerialToDate(r.date) })).filter((r) => r.date && !L.dailyRowBlank(r));
+const decClean = L.funnelFromDaily(cleaned);
+assert.equal(Math.round(decClean.adSpend), 89607);
+assert.equal(decClean.closes, 10);
+assert.equal(cleaned.some((r) => r.date === "2026-12-31"), false);
+
+const ghlPayload = [
+  {
+    id: "opp_set_1", name: "Prospect Setter", pipelineStageId: "6d145b67-1ce4-474d-b2a0-3038d602945e", assignedTo: "user_setter",
+    status: "open", source: "Form", monetaryValue: 0, createdAt: "2026-12-20T10:00:00.000Z", updatedAt: "2026-12-21T10:00:00.000Z",
+    contact: { name: "Prospect Setter", phone: "9000000001", email: "setter@example.com", tags: ["hts"] },
+    notes: { notes: [{ bodyText: "Setter call done. Asked for evening slots.", dateAdded: "2026-12-21T09:00:00.000Z", deleted: false }], total: 1 },
+  },
+  {
+    id: "opp_won_1", name: "Prospect Closer", pipelineStageId: "cd3c1e4b-d393-40fb-895d-ef888b3252d5", assignedTo: "user_closer",
+    status: "won", source: "Form", monetaryValue: 149999, createdAt: "2026-12-18T10:00:00.000Z", updatedAt: "2026-12-19T10:00:00.000Z",
+    contact: { name: "Prospect Closer", phone: "9000000002", email: "closer@example.com", tags: ["vip"] },
+    notes: { notes: [
+      { body: "<p>Discovery done. Offer presented.</p>", dateAdded: "2026-12-18T12:00:00.000Z" },
+      { bodyText: "Closed VIP. First instalment collected.", dateAdded: "2026-12-19T12:00:00.000Z" },
+    ], total: 2 },
+  },
+  {
+    id: "opp_lost_1", name: "Prospect Lost", pipelineStageId: "24844515-62ed-4f3e-8fdd-d640dad65129", assignedTo: "user_closer",
+    status: "lost", source: "Form", monetaryValue: 0, createdAt: "2026-12-17T10:00:00.000Z", updatedAt: "2026-12-18T10:00:00.000Z",
+    contact: { name: "Prospect Lost", phone: "9000000003", email: "lost@example.com", tags: [] },
+    notes: { notes: [{ bodyText: "Went with another agency.", dateAdded: "2026-12-18T08:00:00.000Z" }], total: 1 },
+  },
+];
+const mapped = L.mapGhlOpportunities(ghlPayload, null, { user_setter: "Anjali", user_closer: "Shivani" }, "HTS | ₹199 Strategy Call Booking Funnel");
+assert.equal(mapped.hts_bookings.length, 3);
+assert.equal(mapped.hts_leads.length, 3);
+assert.equal(mapped.hts_sales.length, 3);
+assert.equal(mapped.hts_bookings[0].stage, "Setter Call Done");
+assert.equal(mapped.hts_bookings[0].assigned, "Anjali");
+assert.equal(mapped.hts_bookings[0].last_note, "Setter call done. Asked for evening slots.");
+assert.equal(mapped.hts_leads[0].contacted, "Yes");
+assert.equal(mapped.hts_leads[0].callBooked, "Yes");
+assert.equal(mapped.hts_sales[1].closed, "Yes");
+assert.equal(mapped.hts_sales[1].closer, "Shivani");
+assert.equal(mapped.hts_sales[1].last_note, "Closed VIP. First instalment collected.");
+assert.match(mapped.hts_sales[1].loopingNotes, /Discovery done/);
+assert.equal(mapped.hts_sales[2].outcome, "Lost");
+assert.equal(L.htsMetaAccountId("act_230070519735025"), "852524426835843");
+assert.equal(L.htsMetaAccountId("act_852524426835843"), "852524426835843");
+assert.equal(L.GHL_DEFAULT_LOCATION_ID, "jx2ii2eT5tFVIa9Hi8Lt");
+assert.equal(L.GHL_DEFAULT_PIPELINE_ID, "VSU3QJFyvf0qTEPZNZYw");
 
 console.log("logic tests passed");

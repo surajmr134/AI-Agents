@@ -75,7 +75,11 @@ After pasting a new `Code.gs`, run **setup** once more: it keeps your data and p
 
 ### HTS Sales Tracker (Pawan)
 
-The HTSyndicate page reads Pawan's **HTS Sales Tracker** (`1hOrC--NZopzKrAg8Pld4M1FJYQ-FdJnt1Op_JL-JF0c`) through the Delivery Tracker's Apps Script. Share that workbook with the Google account that owns the script, paste the new `Code.gs`, run **setup**, and deploy a new version. Then use **Pull HTS Sales Tracker now** on HTSyndicate → Ops, or wait for the 8 AM job. The script copies `Data - *`, `Sales - *`, `Leads`, `HTS - Call Booking`, `Cashfree - *` and `*Optin Form` into `hts_*` tabs. The original 12 delivery tabs stay as they are. Until the Sheet is connected, **Load sample data** fills December funnel numbers so every view works.
+The HTSyndicate page reads Pawan's **HTS Sales Tracker** (`1hOrC--NZopzKrAg8Pld4M1FJYQ-FdJnt1Op_JL-JF0c`) through the Delivery Tracker's Apps Script. Share that workbook with the Google account that owns the script, paste the new `Code.gs`, run **setup**, and deploy a new version. Then use **Sync All Now** on HTSyndicate, or wait for the hourly job. The script copies `Data - *`, `Sales - *`, `Leads`, `HTS - Call Booking`, `Cashfree - *` and `*Optin Form` into `hts_*` tabs. Blank daily rows (all spend / leads / calls / closes / revenue / cash empty) are skipped so end-of-month placeholders do not flatten the totals. The original 12 delivery tabs stay as they are. Until the Sheet is connected, **Load sample data** fills December funnel numbers so every view works.
+
+Hourly `syncAllSources` also pulls:
+- **GoHighLevel** opportunities + notes for location `jx2ii2eT5tFVIa9Hi8Lt`, pipeline `VSU3QJFyvf0qTEPZNZYw` (`pipelineId`, `getNotes=true`). Set `GHL_API_TOKEN` in Apps Script Script properties or HTSyndicate → Settings. Never commit the token.
+- **Meta Ads** for HTSyndicate account `act_852524426835843` only (never GRYD CO `act_230070519735025`): daily spend, impressions, reach, clicks, CPC, leads and CPL into `hts_daily`. Needs `META_TOKEN`.
 
 ## Automations
 
@@ -83,7 +87,8 @@ They all run inside the Sheet's Apps Script and need keys in **Project Settings 
 
 | What | When | Script properties |
 |---|---|---|
-| Meta ads data per client (optional: only if you also want the Sheet to pull Meta without the page open) | every morning ~7 AM | `META_TOKEN`: a system-user token from the Business Manager that has access to the clients' ad accounts (Business settings → Users → System users → Generate token, with `ads_read`). Put each client's ad account ID on the client. |
+| Meta ads data per client (optional: only if you also want the Sheet to pull Meta without the page open) | every morning ~7 AM | `META_TOKEN`: a system-user token from the Business Manager that has access to the clients' ad accounts (Business settings → Users → System users → Generate token, with `ads_read`). Put each client's ad account ID on the client. HTSyndicate marketing uses `act_852524426835843` only. |
+| GHL opportunities, setter/closer notes, HTS Meta ads and Sales Tracker | every hour (`syncAllSources`) | `GHL_API_TOKEN`, optional `GHL_LOCATION_ID` / `GHL_PIPELINE_ID`, `META_TOKEN`, sales Sheet share. |
 | Zoom attendance for live calls and mock rooms | every 3 hours | `ZOOM_ACCOUNT_ID`, `ZOOM_CLIENT_ID`, `ZOOM_CLIENT_SECRET` from a Zoom **Server-to-Server OAuth** app (scopes to read past meetings and participants). Put each recurring meeting ID in Settings → Attendance. Clients are matched by email or name; add other names they join with on the client. |
 | Reminder emails | every morning ~9 AM, plus **Send today's reminders now** | none (sent from the Sheet owner's Gmail; 100 a day on a free Gmail, 1,500 on Workspace) |
 
