@@ -277,3 +277,14 @@ body.side-min #conn::after { content: "●"; font-size: 14px; }
 .cc-charts .chart.wide { grid-column: 1 / -1; }
 table.t input[type=text], table.t select { padding: 7px 10px; font-size: 14px; }
 @media (max-width: 960px) { .cc-tiles { grid-template-columns: repeat(2, 1fr); } }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 14px; }
+.chips button { padding: 6px 12px; font-size: 13px; border-radius: 99px; }
+.chips button.on { background: var(--navy); border-color: var(--navy); color: #fff; }
+.owner-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+.owner-card { background: #fff; border: 1px solid var(--line); border-radius: 12px; padding: 16px; box-shadow: var(--shadow); cursor: pointer; }
+.owner-card:hover, .owner-card.on { border-color: var(--gold); box-shadow: inset 3px 0 0 var(--gold), var(--shadow); }
+.owner-card h3 { margin: 0 0 8px; font-size: 16px; }
+.actbtns { display: flex; gap: 6px; flex-wrap: wrap; }
+.ladder { display: flex; gap: 6px; flex-wrap: wrap; margin: 8px 0 0; }
+.ladder span { font-size: 11px; padding: 2px 8px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); }
+.ladder span.on { background: var(--err-soft); color: var(--err); border-color: #f5c2bc; font-weight: 600; }
