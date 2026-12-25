@@ -78,6 +78,7 @@ function setup() {
   if (!props().getProperty("GHL_LOCATION_ID")) props().setProperty("GHL_LOCATION_ID", GHL_DEFAULT_LOCATION_ID);
   if (!props().getProperty("GHL_PIPELINE_ID")) props().setProperty("GHL_PIPELINE_ID", GHL_DEFAULT_PIPELINE_ID);
   if (!props().getProperty("HTS_META_ACCOUNT")) props().setProperty("HTS_META_ACCOUNT", HTS_META_ACCOUNT);
+  ensureAnalyserCodes();
   try { ScriptApp.newTrigger("onOpen").forSpreadsheet(book).onOpen().create(); } catch (e) { Logger.log("No Sheet menu (" + e.message + ")"); }
   Logger.log("Setup done. Passcode: " + props().getProperty("PASSCODE"));
   alertUi("Setup done.\n\nPasscode for the tracker: " + props().getProperty("PASSCODE") + "\n\nNext: Deploy > New deployment > Web app (Execute as Me, Anyone).");
@@ -169,14 +170,58 @@ function patchClients(updates) {
   return n;
 }
 
+function analyserToday() {
+  var S = settingsFrom({ settings: readTable("settings") });
+  return todayStr(S);
+}
+function ensureAnalyserCodes() {
+  var rows = readTable("clients");
+  var used = usedAnalyserCodes(rows);
+  var dirty = [];
+  rows.forEach(function (c) {
+    if (c.plan === "Internal") return;
+    var next = ensureClientAnalyser(c, used);
+    if (next.changed) dirty.push(next.client);
+  });
+  if (dirty.length) upsertMany("clients", dirty);
+  return dirty.length;
+}
+function analyserPayload(src) {
+  src = src || {};
+  var out = {};
+  for (var k in src) out[k] = src[k];
+  if (src.parameter) for (var p in src.parameter) if (out[p] === undefined) out[p] = src.parameter[p];
+  return out;
+}
+function checkClientAccessApi(q) {
+  ensureAnalyserCodes();
+  var db = { clients: readTable("clients") };
+  var S = settingsFrom({ settings: readTable("settings") });
+  return checkClientAccess(db, analyserPayload(q), analyserToday(), S);
+}
+function logCallAnalyserApi(q) {
+  q = analyserPayload(q);
+  var access = checkClientAccessApi(q);
+  if (!access.allowed) return { ok: false, allowed: false, reason: access.reason, status: access.status || "" };
+  var client = findClientForAnalyser({ clients: readTable("clients") }, { client_id: access.client_id, email: access.email });
+  var row = analyserLogFromPayload(q, client);
+  if (!row.created_at) row.created_at = Utilities.formatDate(new Date(), (settingsFrom({ settings: readTable("settings") }).timezone) || Session.getScriptTimeZone(), "yyyy-MM-dd'T'HH:mm:ss");
+  if (!row.client_id) throw new Error("client_id missing");
+  upsertMany("call_analyser_logs", [row]);
+  return { ok: true, allowed: true, id: row.id, client_id: row.client_id };
+}
+
 function doGet(e) {
   try {
+    var action = e && e.parameter && e.parameter.action;
+    if (action === "checkClientAccess") return json(checkClientAccessApi(e.parameter));
+    if (action === "logCallAnalyser") return json(logCallAnalyserApi(e.parameter));
     var role = checkKey(e.parameter.key);
     var teamKeys = {}; try { teamKeys = role === "full" ? JSON.parse(props().getProperty("TEAM_KEYS") || "{}") : {}; } catch (e2) { teamKeys = {}; }
     return json({
       ok: true, data: readAll(), metaToken: !!props().getProperty("META_TOKEN"), cashfree: !!props().getProperty("CASHFREE_CLIENT_ID"),
       zoom: !!props().getProperty("ZOOM_CLIENT_ID"), ghl: !!props().getProperty("GHL_API_TOKEN"), teamKeys: teamKeys,
-      scriptVersion: 3, lastSync: lastSyncStatus(),
+      scriptVersion: 4, lastSync: lastSyncStatus(),
       ghlLocationId: props().getProperty("GHL_LOCATION_ID") || GHL_DEFAULT_LOCATION_ID,
       ghlPipelineId: props().getProperty("GHL_PIPELINE_ID") || GHL_DEFAULT_PIPELINE_ID,
       htsMetaAccount: "act_" + htsMetaAccountId(props().getProperty("HTS_META_ACCOUNT") || HTS_META_ACCOUNT),
@@ -188,6 +233,8 @@ function doPost(e) {
   var lock = LockService.getScriptLock();
   try {
     var b = JSON.parse(e.postData.contents);
+    if (b.action === "checkClientAccess") { lock.waitLock(20000); return json(checkClientAccessApi(b)); }
+    if (b.action === "logCallAnalyser") { lock.waitLock(20000); return json(logCallAnalyserApi(b)); }
     var role = checkKey(b.key);
     if (role === "sync" && !(b.action === "metaFunds" || (b.action === "bulk" && b.table === "meta"))) throw new Error("The sync key can only write Meta data");
     lock.waitLock(20000);
@@ -211,7 +258,7 @@ function doPost(e) {
       var removed = {};
       TABLES.forEach(function (t) {
         if (t === "settings") return;
-        removed[t] = deleteRowsWhere(t, t === "clients" ? function (r) { return !!keepIds[String(r.id)]; } : function (r) { return !r.clientId || !!keepIds[String(r.clientId)]; });
+        removed[t] = deleteRowsWhere(t, t === "clients" ? function (r) { return !!keepIds[String(r.id)]; } : function (r) { var cid = r.clientId || r.client_id; return !cid || !!keepIds[String(cid)]; });
       });
       return json({ ok: true, removed: removed });
     }
