@@ -193,17 +193,28 @@ function analyserPayload(src) {
   if (src.parameter) for (var p in src.parameter) if (out[p] === undefined) out[p] = src.parameter[p];
   return out;
 }
-function analyserRateKey(q) {
-  return "anl_" + String((q && (q.email || q.client_email || q.client_id || q.clientId)) || "unknown").toLowerCase().replace(/[^a-z0-9@._-]/g, "").slice(0, 80);
+function analyserRateKeys(q) {
+  q = q || {};
+  var keys = [];
+  var id = String(q.client_id || q.clientId || "").trim().toLowerCase().replace(/[^a-z0-9_-]/g, "").slice(0, 80);
+  var email = String(q.email || q.client_email || "").trim().toLowerCase().replace(/[^a-z0-9@._-]/g, "").slice(0, 80);
+  if (id) keys.push("anl_id_" + id);
+  if (email) keys.push("anl_em_" + email);
+  if (!keys.length) keys.push("anl_unknown");
+  return keys;
 }
 function analyserLocked(q) {
-  return Number(CacheService.getScriptCache().get(analyserRateKey(q)) || 0) >= 8;
+  var cache = CacheService.getScriptCache();
+  return analyserRateKeys(q).some(function (k) { return Number(cache.get(k) || 0) >= 8; });
 }
 function analyserFail(q) {
-  var cache = CacheService.getScriptCache(), k = analyserRateKey(q);
-  cache.put(k, String(Number(cache.get(k) || 0) + 1), 900);
+  var cache = CacheService.getScriptCache();
+  analyserRateKeys(q).forEach(function (k) { cache.put(k, String(Number(cache.get(k) || 0) + 1), 900); });
 }
-function analyserClearFails(q) { CacheService.getScriptCache().remove(analyserRateKey(q)); }
+function analyserClearFails(q) {
+  var cache = CacheService.getScriptCache();
+  analyserRateKeys(q).forEach(function (k) { cache.remove(k); });
+}
 function checkClientAccessApi(q) {
   q = analyserPayload(q);
   if (analyserLocked(q)) return analyserDenied();
@@ -219,7 +230,12 @@ function appendAnalyserLog(row) {
   var h = headers(sh);
   var missing = SCHEMA.call_analyser_logs.filter(function (c) { return h.indexOf(c) < 0; });
   if (missing.length) { sh.getRange(1, h.length + 1, 1, missing.length).setValues([missing]).setFontWeight("bold").setBackground("#14172f").setFontColor("#ffffff"); h = h.concat(missing); }
-  sh.getRange(sh.getLastRow() + 1, 1, 1, h.length).setValues([toRow(h, row).map(sheetSafe)]);
+  var range = sh.getRange(sh.getLastRow() + 1, 1, 1, h.length);
+  range.setNumberFormat("@");
+  range.setValues([toRow(h, row).map(sheetSafe)]);
+}
+function findAnalyserLog(id) {
+  return readTable("call_analyser_logs").filter(function (r) { return String(r.id) === String(id); })[0] || null;
 }
 function logCallAnalyserApi(q) {
   q = analyserPayload(q);
@@ -229,6 +245,11 @@ function logCallAnalyserApi(q) {
   var row = analyserLogFromPayload(q, client);
   if (!row.created_at) row.created_at = Utilities.formatDate(new Date(), (settingsFrom({ settings: readTable("settings") }).timezone) || Session.getScriptTimeZone(), "yyyy-MM-dd'T'HH:mm:ss");
   if (!row.client_id) return { ok: false, allowed: false, reason: "Access denied" };
+  var existing = findAnalyserLog(row.id);
+  if (existing) {
+    if (String(existing.client_id || existing.clientId) !== String(row.client_id)) return { ok: false, allowed: false, reason: "Access denied" };
+    return { ok: true, allowed: true, id: existing.id, client_id: row.client_id, duplicate: true };
+  }
   appendAnalyserLog(row);
   return { ok: true, allowed: true, id: row.id, client_id: row.client_id };
 }

@@ -1414,8 +1414,16 @@ function newAnalyserCode(used) {
   return fallback;
 }
 function sheetSafe(v) {
-  var s = String(v === undefined || v === null ? "" : v);
-  return /^[=+\-@\t\r]/.test(s) ? "'" + s : s;
+  // Keep the original text. Formula injection is blocked by writing the log sheet as plain text.
+  return String(v === undefined || v === null ? "" : v);
+}
+function analyserCodeStrong(code) {
+  return /^HTS-[A-Z0-9]{8,}$/i.test(String(code || "").trim());
+}
+function analyserLogIdFor(client, p) {
+  var key = String((p && (p.session_id || p.idempotency_key || p.event_id)) || "").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40);
+  if (client && client.id && key) return "cal_" + String(client.id).replace(/[^A-Za-z0-9_-]/g, "") + "_" + key;
+  return newAnalyserLogId();
 }
 function analyserDenied() { return { allowed: false, reason: "Access denied" }; }
 function clampAnalyserNumber(v, min, max) {
@@ -1434,7 +1442,7 @@ function ensureClientAnalyser(c, used) {
   var o = {}; for (var k in c) o[k] = c[k];
   used = used || {};
   var changed = false;
-  if (!o.analyser_code) { o.analyser_code = newAnalyserCode(used); changed = true; }
+  if (!analyserCodeStrong(o.analyser_code)) { o.analyser_code = newAnalyserCode(used); changed = true; }
   else used[String(o.analyser_code).toUpperCase()] = 1;
   if (!o.analyser_access) { o.analyser_access = "auto"; changed = true; }
   return { client: o, changed: changed };
@@ -1461,7 +1469,9 @@ function findClientForAnalyser(db, q) {
   var email = String(q.email || q.client_email || "").trim().toLowerCase();
   if (id) {
     var byId = clients.filter(function (c) { return String(c.id) === id; })[0];
-    if (byId) return byId;
+    if (!byId) return null;
+    if (email && String(byId.email || "").trim().toLowerCase() !== email) return null;
+    return byId;
   }
   if (email) return clients.filter(function (c) { return String(c.email || "").trim().toLowerCase() === email; })[0] || null;
   return null;
@@ -1498,7 +1508,7 @@ function analyserLogFromPayload(p, client) {
   var created = String(p.created_at || p.createdAt || "");
   if (!/^\d{4}-\d{2}-\d{2}/.test(created)) created = "";
   return {
-    id: newAnalyserLogId(),
+    id: analyserLogIdFor(client, p),
     client_id: (client && client.id) || "",
     client_name: sheetSafe((client && client.name) || ""),
     client_email: sheetSafe((client && client.email) || ""),

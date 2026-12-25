@@ -768,7 +768,7 @@ function editClient(id) {
   const fields = [
     { k: "name", label: "Client name", req: 1 },
     { k: "business", label: "Business / brand" },
-    { k: "email", label: "Email", type: "email", req: 1, help: "Reminders and Call Analyser login go here" },
+    { k: "email", label: "Email", type: "email", help: "Reminders and Call Analyser login go here" },
     { k: "phone", label: "WhatsApp number" },
     { k: "plan", label: "Plan", type: "select", options: planOptions(), req: 1 },
     { k: "manager", label: "Account manager", type: "select", options: teamOptions() },
