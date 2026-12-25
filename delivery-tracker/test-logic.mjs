@@ -1,7 +1,25 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { readFileSync } from "node:fs";
+import vm from "node:vm";
 const require = createRequire(import.meta.url);
 const L = require("./src/logic.js");
+
+const serverSrc = readFileSync(new URL("./src/server.gs.js", import.meta.url), "utf8");
+const readSalesTabSrc = serverSrc.slice(serverSrc.indexOf("function readSalesTab"), serverSrc.indexOf("\nfunction syncSales"));
+const readSalesTab = vm.runInNewContext(readSalesTabSrc + "\nreadSalesTab;");
+function mockSalesBook(title, values) {
+  return {
+    getSheetByName(name) {
+      if (name !== title) return null;
+      return {
+        getLastRow: () => values.length,
+        getLastColumn: () => Math.max(1, ...values.map((r) => r.length)),
+        getRange: () => ({ getValues: () => values }),
+      };
+    },
+  };
+}
 
 const today = "2026-12-25";
 const S = L.mergeSettings(null);
@@ -244,5 +262,19 @@ assert.equal(L.htsMetaAccountId("act_230070519735025"), "852524426835843");
 assert.equal(L.htsMetaAccountId("act_852524426835843"), "852524426835843");
 assert.equal(L.GHL_DEFAULT_LOCATION_ID, "jx2ii2eT5tFVIa9Hi8Lt");
 assert.equal(L.GHL_DEFAULT_PIPELINE_ID, "VSU3QJFyvf0qTEPZNZYw");
+
+// Data - December: row 1 col A is a Sheets Date cell, row 2 col A is the "Date" header.
+const decemberDate = new Date(2026, 11, 1);
+assert.ok(String(decemberDate).length >= 20);
+const decemberTab = readSalesTab(mockSalesBook("Data - December", [
+  [decemberDate, "", ""],
+  ["Date", "Ad Spend", "Leads"],
+  [new Date(2026, 11, 1), 1200, 4],
+  [new Date(2026, 11, 2), 1800, 6],
+]), "Data - December");
+assert.equal(decemberTab.headers[0], "Date");
+assert.equal(decemberTab.headers[1], "Ad Spend");
+assert.equal(decemberTab.rows.length, 2);
+assert.equal(L.sheetSerialToDate(decemberTab.rows[0][0]), "2026-12-01");
 
 console.log("logic tests passed");
