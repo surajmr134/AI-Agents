@@ -361,7 +361,7 @@ function syncMeta(days) {
   var since = addDays(today, -back), until = addDays(today, -1);
   var rows = [], errors = [], funds = [];
   (db.clients || []).forEach(function (c) {
-    if (!c.adAccountId || c.status === "churned") return;
+    if (!c.adAccountId || leftProgram(c)) return;
     var acct = String(c.adAccountId).replace(/^act_/, "");
     try { // funds left = account spending limit minus amount spent (Meta returns these in paise)
       var a = JSON.parse(UrlFetchApp.fetch("https://graph.facebook.com/" + (S.metaApiVersion || "v26.0") + "/act_" + acct + "?fields=spend_cap,amount_spent&access_token=" + encodeURIComponent(token), { muteHttpExceptions: true }).getContentText());

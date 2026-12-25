@@ -416,6 +416,10 @@ assert.equal(group.avgImprovement, 12.5);
 assert.equal(Math.round(group.feedbackPct * 100), 60);
 assert.equal(group.trend.length, 5);
 assert.equal(group.revokedAccess, 1);
+assert.equal(L.lifecycle({ status: "Cancelled", plan: "VIP" }, today, S), "Cancelled");
+assert.equal(L.lifecycle({ status: "cancelled", plan: "VIP" }, today, S), "Cancelled");
+assert.equal(L.lifecycle({ status: "cancelled", plan: "VIP", startDate: "2026-12-01" }, today, S), "Cancelled");
+assert.equal(L.clientPracticeStats({ call_analyser_logs: [{ id: "one", client_id: "c1", activity_type: "mock_call", score: 70, created_at: "2026-12-01" }] }, practiceDb.clients[0], today, S).improvement, null);
 
 const sampleLogs = L.sampleCallAnalyserLogs([{ id: "c9", name: "Sample", email: "s@example.com", plan: "VIP", status: "active" }], today);
 assert.ok(sampleLogs.length >= 6);

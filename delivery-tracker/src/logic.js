@@ -238,8 +238,11 @@ function leftProgram(c) {
 }
 function lifecycle(c, today, S) {
   if (c.plan === "Internal") return "Our business"; // HT Syndicate's own entry (our ad account), never a live client
-  if (leftProgram(c)) return "Churned";
-  if (c.status === "paused") return "Paused";
+  if (leftProgram(c)) {
+    var left = String(c.status || "").trim().toLowerCase();
+    return left === "cancelled" || left === "canceled" ? "Cancelled" : "Churned";
+  }
+  if (String(c.status || "").trim().toLowerCase() === "paused") return "Paused";
   if (c.startDate && daysBetween(today, c.startDate) > 0) return "Starting soon";
   if (c.endDate) {
     var left = daysBetween(today, c.endDate);
@@ -255,7 +258,7 @@ function dedupeMeta(rows) {
   rows.forEach(function (r) { if (String(r.id).indexOf("mcpw_") !== 0) daily[r.clientId + "|" + weekStart(normDate(r.date))] = true; });
   return rows.filter(function (r) { return String(r.id).indexOf("mcpw_") !== 0 || !daily[r.clientId + "|" + normDate(r.date)]; });
 }
-function isLive(c, today, S) { var l = lifecycle(c, today, S); return l !== "Churned" && l !== "Term ended" && l !== "Our business"; }
+function isLive(c, today, S) { var l = lifecycle(c, today, S); return l !== "Churned" && l !== "Cancelled" && l !== "Term ended" && l !== "Our business"; }
 
 // ---------- milestones ----------
 function clientMilestones(db, cid) {
@@ -332,7 +335,7 @@ function teamMatcher(S, hosts) {
 }
 // Who was expected at a group session: clients live on that date (started, not ended, not churned/paused).
 function expectedAt(c, date) {
-  if (c.status === "churned" || c.status === "paused") return false;
+  if (leftProgram(c) || String(c.status || "").trim().toLowerCase() === "paused") return false;
   if (c.startDate && normDate(c.startDate) > date) return false;
   if (c.endDate && normDate(c.endDate) < date) return false;
   return true;
@@ -381,7 +384,7 @@ function whatsappCharges(db, S, today) {
   var out = [], setup = num(S.whatsappSetupFee), monthly = num(S.whatsappMonthlyFee);
   (db.clients || []).forEach(function (c) {
     var since = normDate(c.whatsappSince); if (!since || since > today) return;
-    var until = normDate(c.whatsappUntil) || (c.status === "churned" || c.status === "paused" ? today : "");
+    var until = normDate(c.whatsappUntil) || (leftProgram(c) || String(c.status || "").trim().toLowerCase() === "paused" ? today : "");
     var add = function (id, desc, amount, due) { if (!have[id] && amount > 0) out.push({ id: id, clientId: c.id, kind: "whatsapp", description: desc, amount: amount, dueDate: due, paidAmount: "", paidDate: "", method: "", notes: "Added automatically" }); };
     add("p_wa_" + c.id + "_setup", "WhatsApp automation setup", setup, since);
     for (var k = 1; k < 120; k++) {
@@ -628,7 +631,7 @@ function computeReminders(db, today, S) {
     });
   }
   (db.clients || []).forEach(function (c) {
-    if (c.status === "churned" || c.status === "paused") return;
+    if (leftProgram(c) || String(c.status || "").trim().toLowerCase() === "paused") return;
     var mgr = teamEmail(S, c.manager);
     var internal = [mgr, S.ownerEmail].filter(Boolean).join(",");
     // 1. stuck at a milestone
@@ -823,7 +826,7 @@ function payReminderKind(lad) {
 function commandItems(db, today, S) {
   var items = [];
   (db.clients || []).forEach(function (c) {
-    if (c.status === "churned" || c.plan === "Internal") return;
+    if (leftProgram(c) || c.plan === "Internal") return;
     var li = launchInfo(db, c, today, S);
     var st = stuckInfo(db, c, today, S);
     if (c.status !== "paused" && li.stalled) {
@@ -866,7 +869,7 @@ function commandItems(db, today, S) {
   (db.actions || []).forEach(function (a) {
     if (truthy(a.done) || !a.dueDate || normDate(a.dueDate) >= today) return;
     var c = (db.clients || []).filter(function (x) { return x.id === a.clientId; })[0];
-    if (!c || c.status === "churned" || c.status === "paused") return;
+    if (!c || leftProgram(c) || String(c.status || "").trim().toLowerCase() === "paused") return;
     var own = a.owner || c.manager || "Suraj";
     items.push({
       id: "act:" + a.id, kind: "action", sev: 2, clientId: c.id, owner: own,
@@ -893,7 +896,7 @@ function ownerPlate(db, today, S, name) {
   var openActs = (db.actions || []).filter(function (a) {
     if (truthy(a.done) || (name && !sameOwner(a.owner, name))) return false;
     var c = (db.clients || []).filter(function (x) { return x.id === a.clientId; })[0];
-    return c && c.status !== "churned" && c.status !== "paused";
+    return c && !leftProgram(c) && String(c.status || "").trim().toLowerCase() !== "paused";
   });
   var overdueActs = openActs.filter(function (a) { return a.dueDate && normDate(a.dueDate) < today; });
   return { name: name || "All", items: items, stalled: stalled, openActs: openActs, overdueActs: overdueActs, overdue: items.filter(function (it) { return it.sev >= 2; }).length };
@@ -1537,7 +1540,7 @@ function clientPracticeStats(db, c, today, S) {
     mockCalls: reps.filter(function (r) { return analyserActivityType(r.activity_type) === "mock_call"; }).length,
     audits: reps.filter(function (r) { return analyserActivityType(r.activity_type) === "call_audit"; }).length,
     latestScore: latest, firstScore: first,
-    improvement: latest !== null && first !== null ? latest - first : null,
+    improvement: scored.length >= 2 && latest !== null && first !== null ? latest - first : null,
     feedbackApplied: applied, feedbackTotal: total, feedbackPct: total ? applied / total : null,
     avgScore: scored.length ? scored.reduce(function (s, r) { return s + num(r.score); }, 0) / scored.length : null,
     access: access, logs: logs, scored: scored,
