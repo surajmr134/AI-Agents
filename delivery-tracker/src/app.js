@@ -504,7 +504,7 @@ function pageDashboard() {
     ${tile("Meta budget running out", lowBudget.length, `≤ ${S.budgetDaysWarn} days left`, lowBudget.length ? "alert" : "", "location.hash='#/meta'")}
     ${tile("Overdue payments", overdue.length, fmtMoney(sum(overdue, (p) => paymentOutstanding(p)), true), overdue.length ? "alert" : "", "location.hash='#/payments'")}
     ${tile("Needs action today", cmd.length, stalled.length + " stalled past Day " + (S.launchDays || 14), cmd.length ? "alert" : "", "location.hash='#/today'")}
-    ${tile("Stalled pre-launch", stalled.length, "past Day " + (S.launchDays || 14), stalled.length ? "alert" : "", "UI.filters.todayKind='stalled';location.hash='#/today'")}
+    ${tile("Stalled pre-launch", stalled.length, "past Day " + (S.launchDays || 14), stalled.length ? "alert" : "", "UI.filters.todayKind='stalled';UI.filters.todayPay='';location.hash='#/today'")}
     ${tile("Pawan call / pause", pay3.length, "payments past Day +3", pay3.length ? "alert" : "", "UI.filters.payLadder='pawan';location.hash='#/payments'")}
   </div>
   <div class="dash-h">Needs your attention</div>
@@ -566,11 +566,12 @@ function pageToday() {
     ${tile("VIP pause (Day +7)", crossed(7), "", crossed(7) ? "alert" : "", "UI.filters.todayKind='payment';UI.filters.todayPay='vip';rerender()")}
   </div>
   <div class="chips" style="margin-top:16px">
-    ${[["", "All"], ["stalled", "Stalled"], ["stuck", "Overdue steps"], ["action", "Action items"], ["payment", "Payments"]].map(([v, l]) => `<button class="${kind === v ? "on" : ""}" onclick="UI.filters.todayKind='${v}';rerender()">${l}</button>`).join("")}
+    ${[["", "All"], ["stalled", "Stalled"], ["stuck", "Overdue steps"], ["action", "Action items"], ["payment", "Payments"]].map(([v, l]) => `<button class="${kind === v && !pay ? "on" : ""}" onclick="UI.filters.todayKind='${v}';UI.filters.todayPay='';rerender()">${l}</button>`).join("")}
+    ${pay ? `<button class="on" onclick="UI.filters.todayPay='';rerender()">${pay === "d0" ? "Past Day 0" : pay === "pawan" ? "Pawan call" : pay === "pause" ? "Pause" : "VIP pause"}</button>` : ""}
   </div>
   <div class="chips">
-    <button class="${!bn ? "on" : ""}" onclick="UI.filters.todayBn='';rerender()">Any bottleneck</button>
-    ${BOTTLENECKS.map((b) => `<button class="${bn === b.key ? "on" : ""}" onclick="UI.filters.todayBn='${b.key}';rerender()">${h(b.label)}</button>`).join("")}
+    <button class="${!bn ? "on" : ""}" onclick="UI.filters.todayBn='';UI.filters.todayPay='';rerender()">Any bottleneck</button>
+    ${BOTTLENECKS.map((b) => `<button class="${bn === b.key ? "on" : ""}" onclick="UI.filters.todayBn='${b.key}';UI.filters.todayPay='';rerender()">${h(b.label)}</button>`).join("")}
   </div>
   <div class="filters"><select onchange="UI.filters.todayOwner=this.value;rerender()"><option value="">Any owner</option>${owners.map((n) => `<option ${owner === n ? "selected" : ""}>${h(n)}</option>`).join("")}</select>
     ${kind || owner || bn || pay ? `<button class="sm" onclick="UI.filters.todayKind='';UI.filters.todayOwner='';UI.filters.todayBn='';UI.filters.todayPay='';rerender()">Clear filters</button>` : ""}</div>

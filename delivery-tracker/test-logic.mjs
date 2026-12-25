@@ -100,16 +100,24 @@ assert.ok(L.mergeSettings(null).team.some((t) => t.name === "Pawan"));
 const paused = L.launchInfo({ clients: [client({ status: "paused" })], milestones: dbStall.milestones }, client({ status: "paused" }), today, S);
 assert.equal(paused.stalled, false);
 
-// Day +2 reminder still goes out if the daily job missed that day
+// Only the current ladder rung is emailed. A payment already on Day +3 does not also get Day 0 / Day +2.
 const late = L.computeReminders({
   clients: [client({ email: "meera@example.com" })],
   milestones: dbLaunch.milestones,
   payments: [{ id: "p2", clientId: "c1", amount: 1000, paidAmount: 0, dueDate: "2026-12-22", description: "fee" }],
   reminders: [], actions: [], calls: [], meta: [], budgets: [],
 }, today, Object.assign({}, S, { ownerEmail: "suraj@example.com" }));
-assert.ok(late.some((r) => r.type === "payment_plus2"));
-assert.match(late.find((r) => r.type === "payment_plus2").body, /still pending/);
+assert.equal(late.some((r) => r.type === "payment_reminder"), false);
+assert.equal(late.some((r) => r.type === "payment_plus2"), false);
 assert.ok(late.some((r) => r.type === "payment_pawan"));
+const plus2 = L.computeReminders({
+  clients: [client({ email: "meera@example.com" })],
+  milestones: dbLaunch.milestones,
+  payments: [{ id: "p2b", clientId: "c1", amount: 1000, paidAmount: 0, dueDate: "2026-12-23", description: "fee" }],
+  reminders: [], actions: [], calls: [], meta: [], budgets: [],
+}, today, Object.assign({}, S, { ownerEmail: "suraj@example.com" }));
+assert.ok(plus2.some((r) => r.type === "payment_plus2"));
+assert.match(plus2.find((r) => r.type === "payment_plus2").body, /still pending/);
 
 // VIP pause is sent once, including when first seen after day 7
 const vipDb = {
@@ -120,6 +128,7 @@ const vipDb = {
 };
 const vip1 = L.computeReminders(vipDb, today, Object.assign({}, S, { ownerEmail: "suraj@example.com" }));
 assert.ok(vip1.some((r) => r.type === "payment_vip"));
+assert.equal(vip1.filter((r) => String(r.type).startsWith("payment")).length, 1);
 vipDb.reminders = [{ type: "payment_vip", clientId: "c1", refId: "p3:vip", status: "sent", sentAt: today }];
 const vip2 = L.computeReminders(vipDb, "2026-12-27", Object.assign({}, S, { ownerEmail: "suraj@example.com" }));
 assert.equal(vip2.some((r) => r.type === "payment_vip"), false);

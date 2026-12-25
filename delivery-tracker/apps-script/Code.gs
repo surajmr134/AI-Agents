@@ -659,22 +659,21 @@ function computeReminders(db, today, S) {
       if (!lad) return;
       var o = paymentOutstanding(p);
       var vars = { amount: money(o, S), dueDate: fmtDay(p.dueDate), description: p.description || p.kind || "payment", days: Math.max(0, lad.days) };
-      // Catch up a missed ladder day: once a rung is reached, send it if it has not gone out yet.
-      if (lad.days >= -3 && lad.days < 0 && due("payment_reminder", c.id, p.id + ":soon", true))
+      // Send only the current rung. A missed earlier day is not replayed later with stale wording.
+      if (lad.key === "soon" && due("payment_reminder", c.id, p.id + ":soon", true))
         push("payment_reminder", c, p.id + ":soon", c.email, internal, vars, "Day -3 reminder: " + money(o, S));
-      if (lad.days >= 0 && due("payment_reminder", c.id, p.id + ":due", true))
+      else if (lad.key === "due" && due("payment_reminder", c.id, p.id + ":due", true))
         push("payment_reminder", c, p.id + ":due", c.email, internal, vars, "Day 0 reminder: " + money(o, S));
-      if (lad.days >= 2 && due("payment_plus2", c.id, p.id + ":plus2", true))
+      else if (lad.key === "plus2" && due("payment_plus2", c.id, p.id + ":plus2", true))
         push("payment_plus2", c, p.id + ":plus2", c.email, internal, vars, "Day +2 reminder: " + money(o, S));
-      if (lad.days >= 3 && due("payment_pawan", c.id, p.id + ":pawan", true)) {
+      else if (lad.key === "pawan" && due("payment_pawan", c.id, p.id + ":pawan", true)) {
         var pawan = teamEmail(S, "Pawan") || S.ownerEmail;
         push("payment_pawan", c, p.id + ":pawan", pawan, internal, vars, "Pawan call: " + money(o, S) + " is " + lad.days + " days overdue");
-      }
-      if (lad.days >= 5 && due("payment_pause", c.id, p.id + ":pause", true))
+      } else if (lad.key === "pause" && due("payment_pause", c.id, p.id + ":pause", true))
         push("payment_pause", c, p.id + ":pause", internal, "", vars, "Delivery / Ads / 1:1 Pause: " + money(o, S));
-      if (lad.days >= 7 && due("payment_vip", c.id, p.id + ":vip", true))
+      else if (lad.key === "vip" && due("payment_vip", c.id, p.id + ":vip", true))
         push("payment_vip", c, p.id + ":vip", internal, "", vars, "VIP Group Pause: " + money(o, S));
-      if (lad.days === 1 && due("payment_overdue", c.id, p.id))
+      else if (lad.days === 1 && due("payment_overdue", c.id, p.id))
         push("payment_overdue", c, p.id, internal, "", vars, "Invoice overdue");
     });
   });
@@ -885,7 +884,11 @@ function ownerPlate(db, today, S, name) {
     if (!name) return true;
     return sameOwner(stallOwner(c, li), name);
   });
-  var openActs = (db.actions || []).filter(function (a) { return !truthy(a.done) && (!name || sameOwner(a.owner, name)); });
+  var openActs = (db.actions || []).filter(function (a) {
+    if (truthy(a.done) || (name && !sameOwner(a.owner, name))) return false;
+    var c = (db.clients || []).filter(function (x) { return x.id === a.clientId; })[0];
+    return c && c.status !== "churned" && c.status !== "paused";
+  });
   var overdueActs = openActs.filter(function (a) { return a.dueDate && normDate(a.dueDate) < today; });
   return { name: name || "All", items: items, stalled: stalled, openActs: openActs, overdueActs: overdueActs, overdue: items.filter(function (it) { return it.sev >= 2; }).length };
 }
