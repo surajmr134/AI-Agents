@@ -727,8 +727,8 @@ function ghlUserMap() {
 function ghlFetchOpportunities() {
   var out = [], startAfter = "", startAfterId = "", guard = 0;
   do {
-    var q = "/opportunities/search?locationId=" + encodeURIComponent(ghlLocationId()) +
-      "&pipelineId=" + encodeURIComponent(ghlPipelineId()) +
+    var q = "/opportunities/search?location_id=" + encodeURIComponent(ghlLocationId()) +
+      "&pipeline_id=" + encodeURIComponent(ghlPipelineId()) +
       "&getNotes=true&limit=100&status=all";
     if (startAfter && startAfterId) q += "&startAfter=" + encodeURIComponent(startAfter) + "&startAfterId=" + encodeURIComponent(startAfterId);
     var body = ghlGet(q);
@@ -757,8 +757,9 @@ function syncGHL() {
     replacePrefixed("hts_leads", "ghll_", mapped.hts_leads);
     replacePrefixed("hts_sales", "ghls_", mapped.hts_sales);
     markSync("ghl");
+    Logger.log("syncGHL ok: opps=" + opps.length + " bookings=" + mapped.hts_bookings.length + " leads=" + mapped.hts_leads.length + " sales=" + mapped.hts_sales.length);
     return { opportunities: opps.length, bookings: mapped.hts_bookings.length, leads: mapped.hts_leads.length, sales: mapped.hts_sales.length, pipelineId: ghlPipelineId(), locationId: ghlLocationId() };
-  } catch (e) { return { error: String(e.message || e) }; }
+  } catch (e) { Logger.log("syncGHL error: " + String(e.message || e)); return { error: String(e.message || e) }; }
 }
 function mergeHtsDailyMeta(existing, patch) {
   var o = {};

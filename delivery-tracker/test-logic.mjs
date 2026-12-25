@@ -263,6 +263,69 @@ assert.equal(L.htsMetaAccountId("act_852524426835843"), "852524426835843");
 assert.equal(L.GHL_DEFAULT_LOCATION_ID, "jx2ii2eT5tFVIa9Hi8Lt");
 assert.equal(L.GHL_DEFAULT_PIPELINE_ID, "VSU3QJFyvf0qTEPZNZYw");
 
+// GHL /opportunities/search requires snake_case location_id and pipeline_id.
+// Pipelines and users endpoints keep camelCase locationId.
+const ghlFetchSrc = serverSrc.slice(serverSrc.indexOf("function ghlFetchOpportunities"), serverSrc.indexOf("\nfunction replacePrefixed"));
+assert.match(ghlFetchSrc, /\/opportunities\/search\?location_id=/);
+assert.match(ghlFetchSrc, /&pipeline_id=/);
+assert.doesNotMatch(ghlFetchSrc, /locationId=/);
+assert.doesNotMatch(ghlFetchSrc, /pipelineId=/);
+assert.match(serverSrc, /\/opportunities\/pipelines\?locationId=/);
+assert.match(serverSrc, /\/users\/\?locationId=/);
+
+const ghlCalls = [];
+const ghlFetchOpportunities = vm.runInNewContext(
+  ghlFetchSrc + "\nghlFetchOpportunities;",
+  {
+    encodeURIComponent,
+    ghlLocationId: () => "jx2ii2eT5tFVIa9Hi8Lt",
+    ghlPipelineId: () => "VSU3QJFyvf0qTEPZNZYw",
+    ghlGet: (path) => {
+      ghlCalls.push(path);
+      return { opportunities: [{ id: "opp_1" }], meta: {} };
+    },
+  }
+);
+const fetchedOpps = ghlFetchOpportunities();
+assert.equal(fetchedOpps.length, 1);
+assert.equal(ghlCalls.length, 1);
+assert.match(ghlCalls[0], /^\/opportunities\/search\?/);
+assert.match(ghlCalls[0], /(?:\?|&)location_id=jx2ii2eT5tFVIa9Hi8Lt(?:&|$)/);
+assert.match(ghlCalls[0], /(?:\?|&)pipeline_id=VSU3QJFyvf0qTEPZNZYw(?:&|$)/);
+assert.doesNotMatch(ghlCalls[0], /(?:\?|&)locationId=/);
+assert.doesNotMatch(ghlCalls[0], /(?:\?|&)pipelineId=/);
+
+const ghlPageCalls = [];
+let ghlPage = 0;
+const ghlFetchPaged = vm.runInNewContext(
+  ghlFetchSrc + "\nghlFetchOpportunities;",
+  {
+    encodeURIComponent,
+    ghlLocationId: () => "loc_page",
+    ghlPipelineId: () => "pipe_page",
+    ghlGet: (path) => {
+      ghlPageCalls.push(path);
+      ghlPage++;
+      if (ghlPage === 1) return { opportunities: [{ id: "opp_a" }], meta: { startAfter: "100", startAfterId: "opp_a" } };
+      return { opportunities: [{ id: "opp_b" }], meta: {} };
+    },
+  }
+);
+assert.equal(ghlFetchPaged().length, 2);
+assert.equal(ghlPageCalls.length, 2);
+ghlPageCalls.forEach((path) => {
+  assert.match(path, /(?:\?|&)location_id=loc_page(?:&|$)/);
+  assert.match(path, /(?:\?|&)pipeline_id=pipe_page(?:&|$)/);
+  assert.doesNotMatch(path, /(?:\?|&)locationId=/);
+  assert.doesNotMatch(path, /(?:\?|&)pipelineId=/);
+});
+assert.match(ghlPageCalls[1], /(?:\?|&)startAfter=100(?:&|$)/);
+assert.match(ghlPageCalls[1], /(?:\?|&)startAfterId=opp_a(?:&|$)/);
+
+const syncGhlSrc = serverSrc.slice(serverSrc.indexOf("function syncGHL"), serverSrc.indexOf("\nfunction mergeHtsDailyMeta"));
+assert.match(syncGhlSrc, /Logger\.log\("syncGHL error: " \+ String\(e\.message \|\| e\)\)/);
+assert.match(syncGhlSrc, /Logger\.log\("syncGHL ok: opps=" \+ opps\.length \+ " bookings=" \+ mapped\.hts_bookings\.length \+ " leads=" \+ mapped\.hts_leads\.length \+ " sales=" \+ mapped\.hts_sales\.length\)/);
+
 // Data - December: row 1 col A is a Sheets Date cell, row 2 col A is the "Date" header.
 const decemberDate = new Date(2026, 11, 1);
 assert.ok(String(decemberDate).length >= 20);
