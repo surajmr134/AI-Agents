@@ -1832,9 +1832,20 @@ function analyserRateKeys(q) {
   if (!keys.length) keys.push("anl_unknown");
   return keys;
 }
+function analyserGlobalBusy() {
+  var cache = CacheService.getScriptCache();
+  var n = Number(cache.get("anl_global") || 0) + 1;
+  cache.put("anl_global", String(n), 60);
+  return n > 40;
+}
 function analyserLocked(q) {
   var cache = CacheService.getScriptCache();
   return analyserRateKeys(q).some(function (k) { return Number(cache.get(k) || 0) >= 8; });
+}
+function analyserPrecheck(q) {
+  q = analyserPayload(q);
+  if (analyserGlobalBusy()) return analyserDenied();
+  return null;
 }
 function analyserFail(q) {
   var cache = CacheService.getScriptCache();
@@ -1846,12 +1857,13 @@ function analyserClearFails(q) {
 }
 function checkClientAccessApi(q) {
   q = analyserPayload(q);
-  if (analyserLocked(q)) return analyserDenied();
   var db = { clients: readTable("clients") };
   var S = settingsFrom({ settings: readTable("settings") });
   var result = checkClientAccess(db, q, analyserToday(), S);
-  if (!result.allowed && result.reason === "Access denied") analyserFail(q);
-  else if (result.allowed) analyserClearFails(q);
+  // A correct code always gets through, so a stranger cannot lock a client out by guessing.
+  if (result.allowed || (result.reason && result.reason !== "Access denied")) { analyserClearFails(q); return result; }
+  if (analyserLocked(q)) return analyserDenied();
+  analyserFail(q);
   return result;
 }
 function appendAnalyserLog(row) {
@@ -1892,8 +1904,7 @@ function withAnalyserLock(fn) {
 function doGet(e) {
   try {
     var action = e && e.parameter && e.parameter.action;
-    if (action === "checkClientAccess") return json(withAnalyserLock(function () { return checkClientAccessApi(e.parameter); }));
-    if (action === "logCallAnalyser") return json(withAnalyserLock(function () { return logCallAnalyserApi(e.parameter); }));
+    if (action === "checkClientAccess" || action === "logCallAnalyser") return json({ ok: false, allowed: false, reason: "Use POST so the access code is not written into the URL." });
     var role = checkKey(e.parameter.key);
     var teamKeys = {}; try { teamKeys = role === "full" ? JSON.parse(props().getProperty("TEAM_KEYS") || "{}") : {}; } catch (e2) { teamKeys = {}; }
     return json({
@@ -1911,8 +1922,13 @@ function doPost(e) {
   var lock = LockService.getScriptLock();
   try {
     var b = JSON.parse(e.postData.contents);
-    if (b.action === "checkClientAccess") { lock.waitLock(20000); return json(checkClientAccessApi(b)); }
-    if (b.action === "logCallAnalyser") { lock.waitLock(20000); return json(logCallAnalyserApi(b)); }
+    if (b.action === "checkClientAccess" || b.action === "logCallAnalyser") {
+      var blocked = analyserPrecheck(b);
+      if (blocked) return json(blocked);
+      if (b.action === "checkClientAccess") return json(checkClientAccessApi(b));
+      lock.waitLock(20000);
+      return json(logCallAnalyserApi(b));
+    }
     // lock is released in finally
     var role = checkKey(b.key);
     if (role === "sync" && !(b.action === "metaFunds" || (b.action === "bulk" && b.table === "meta"))) throw new Error("The sync key can only write Meta data");

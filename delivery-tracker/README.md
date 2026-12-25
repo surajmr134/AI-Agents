@@ -79,12 +79,12 @@ The HTSyndicate page reads Pawan's **HTS Sales Tracker** (`1hOrC--NZopzKrAg8Pld4
 
 ### Sales Call Analyser (client practice)
 
-Each client gets a unique access code (`HTS-` plus 8 characters) on the **Sales Practice** tab. They sign in to [call-analyser.apps.grok.bot](https://call-analyser.apps.grok.bot) with **their own email + that code**. That is not the Delivery Tracker team password, and not a Grok account. Failed logins return a generic `Access denied` and lock that email for 15 minutes after 8 misses.
+Each client gets a unique access code (`HTS-` plus 8 characters) on the **Sales Practice** tab. They sign in to [call-analyser.apps.grok.bot](https://call-analyser.apps.grok.bot) with **their own email + that code**. That is not the Delivery Tracker team password, and not a Grok account. Failed logins return a generic `Access denied`. Send a `session_id` with each practice log so a retry does not count the same call twice.
 
-The Call Analyser checks access on this Sheet's web app **without** the team passcode:
+The Call Analyser checks access on this Sheet's web app **without** the team passcode. Use **POST** only, so the access code is not written into the URL:
 
-- `GET`/`POST` `action=checkClientAccess` with `email` + `code` (or `client_id` + `code`). Returns `{ allowed: true, client_id, client_name, email, status }` only while the client is active. Paused, cancelled, churned, dropped, inactive, term-ended, or manually revoked clients get `{ allowed: false, reason: "Client status is …", status }` so access drops automatically.
-- `GET`/`POST` `action=logCallAnalyser` with the same login plus `activity_type` (`mock_call` | `call_audit` | `feedback_applied`), `call_type`, `duration_minutes`, `score`, `feedback_applied`, `feedback_total`, `prospect_type`, `blind_spots`. Rows land in `call_analyser_logs` and show on HTSyndicate → Call Analyser and on each client's Sales Practice card.
+- `POST` `action=checkClientAccess` with `email` + `code` (or `client_id` + `code`). Returns `{ allowed: true, client_id, client_name, email, status }` only while the client is active. Paused, cancelled, churned, dropped, inactive, term-ended, or manually revoked clients get `{ allowed: false, reason: "Client status is …", status }` so access drops automatically.
+- `POST` `action=logCallAnalyser` with the same login plus `activity_type` (`mock_call` | `call_audit` | `feedback_applied`), `call_type`, `duration_minutes`, `score`, `feedback_applied`, `feedback_total`, `prospect_type`, `blind_spots`, and optional `session_id`. Rows land in `call_analyser_logs` and show on HTSyndicate → Call Analyser and on each client's Sales Practice card.
 
 After pasting a new `Code.gs`, run **setup** once more so the `call_analyser_logs` tab and the `analyser_code` / `analyser_access` columns are added.
 
