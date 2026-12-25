@@ -17,7 +17,7 @@ let CONN = JSON.parse(localStorage.getItem("dt_conn") || "{}"); // {url, key}
 function needsLogin() { return !!(CONN.url && !CONN.key); }
 // Someone who opened the plain address (not the team link) on a fresh browser: show how to get in instead of an empty demo.
 function needsTeamLink() { return !CONN.url && !hasLocalDb() && !(DB.clients && DB.clients.length) && !localStorage.getItem("dt_local_ok"); }
-let META_TOKEN = false, ZOOM = false, CASHFREE = false;
+let META_TOKEN = false, ZOOM = false, CASHFREE = false, GHL = false, SCRIPT_VERSION = 0, LAST_SYNC = {}, SCRIPT_OUTDATED = false, SOURCE_META = {};
 const UI = { gran: "month", period: null, metaMetric: "spend", perfMetric: "revenue", payMetric: "cash", clientTab: "overview", filters: {}, htsGran: "month", htsView: "exec", htsPeriod: null };
 
 function emptyDb() { const d = {}; TABLE_NAMES.forEach((t) => (d[t] = [])); return d; }
@@ -142,7 +142,7 @@ async function loadAll() {
       const r = await fetch(CONN.url + "?key=" + encodeURIComponent(CONN.key));
       const j = await r.json();
       if (!j.ok) throw new Error(j.error);
-      DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom; CASHFREE = !!j.cashfree; applyTeamKeys(j.teamKeys);
+      DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom; CASHFREE = !!j.cashfree; GHL = !!j.ghl; SCRIPT_VERSION = num(j.scriptVersion); LAST_SYNC = j.lastSync || {}; SCRIPT_OUTDATED = isSheet() && !j.scriptVersion; SOURCE_META = { ghlLocationId: j.ghlLocationId, ghlPipelineId: j.ghlPipelineId, htsMetaAccount: j.htsMetaAccount }; applyTeamKeys(j.teamKeys);
       persistLocal();
     } catch (e) {
       if (/wrong passcode/i.test(e.message)) { CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); delLocal("dt_cache"); DB = emptyDb(); setTimeout(() => toast("The team password has changed. Enter the new one.", true), 300); return; }
@@ -1526,7 +1526,61 @@ function htsMetaBlock(c) {
   if (!daily.length) return head + note + (noAccess ? "" : `<div class="notice">No numbers yet for this ad account. ${metaToken() ? `<button class="sm" onclick="metaPull()">Pull now</button>` : `<a href="#/meta-connect">Connect Meta</a> to pull them.`}</div>`);
   return head + note + periodControls() + metricTiles(rows, META_METRICS, CC_KEYS).replace('class="tiles"', 'class="tiles cc-tiles"') + `<div style="margin-top:16px">${ccCharts(rows)}</div>`;
 }
-function htsDaily() { return (DB.hts_daily || []).map((r) => Object.assign({}, r, { date: sheetSerialToDate(r.date) || normDate(r.date) })); }
+function htsDaily() {
+  return (DB.hts_daily || []).map((r) => Object.assign({}, r, { date: sheetSerialToDate(r.date) || (isDate(normDate(r.date)) ? normDate(r.date) : "") })).filter((r) => r.date && !dailyRowBlank(r));
+}
+function htsBookings() { return preferGhlRows(DB.hts_bookings, "ghlb_"); }
+function htsLeads() { return preferGhlRows(DB.hts_leads, "ghll_"); }
+function htsSalesRows() { return preferGhlRows(DB.hts_sales, "ghls_"); }
+function noteText(r) { return String((r && (r.last_note || r.notes || r.salesNotes || r.remarks || r.comment)) || "").trim(); }
+function notesCell(kind, id, text) {
+  if (!text) return '<span class="muted">No notes yet</span>';
+  return `<div class="notes-preview">${h(text)}</div><button class="sm" style="margin-top:6px" onclick="openHtsNoteDrawer('${h(kind)}','${h(id)}')">Read full notes</button>`;
+}
+function openHtsNoteDrawer(kind, id) {
+  const rows = kind === "sale" ? htsSalesRows() : kind === "lead" ? htsLeads() : htsBookings();
+  const x = rows.find((r) => r.id === id); if (!x) return;
+  const title = x.name || x.contact || x.opportunity || "Notes";
+  const meta = [x.stage || x.outcome, x.assigned || x.closer, x.updatedOn || x.date || x.submittedAt].filter(Boolean).join(" · ");
+  const full = [x.notes, x.salesNotes, x.loopingNotes, x.remarks, x.last_note, x.comment].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join("\n\n");
+  const bg = document.getElementById("drawer");
+  bg.hidden = false;
+  bg.innerHTML = `<div class="drawer"><button class="sm close" onclick="closeDrawer()">Close</button>
+    <p class="muted small">${h(meta)}</p>
+    <h2>${h(title)}</h2>
+    <div class="pre" style="margin-top:12px">${h(full || "No notes yet.")}</div></div>`;
+  bg.onclick = (e) => { if (e.target === bg) closeDrawer(); };
+}
+function fmtSyncAt(s) { return s ? h(s) : "never"; }
+function sourceChip(ok, label, detail) {
+  return `<div class="src-chip ${ok ? "ok" : "off"}"><b>${h(label)}</b><span>${detail}</span></div>`;
+}
+function htsSourceBar() {
+  const sheetOn = isSheet();
+  const salesN = (DB.hts_daily || []).length;
+  const cfN = (DB.hts_cashfree || []).length;
+  const ghlOk = sheetOn && GHL;
+  const metaOk = sheetOn && META_TOKEN;
+  const salesOk = sheetOn && salesN > 0;
+  const finOk = sheetOn && (CASHFREE || cfN > 0);
+  return `<div class="src-bar">
+    <div class="src-head"><div><b>Data Sources & Auto-Sync Status</b><div class="muted small">Hourly GHL, Meta Ads and HTS Sales Tracker sync once the Sheet script is deployed.</div></div>
+      <div class="row"><button class="primary sm" onclick="syncAllNow()">Sync All Now</button><a class="btn sm" href="#/settings" onclick="UI.filters.stab='connect'">Settings</a></div></div>
+    <div class="src-grid">
+      ${sourceChip(ghlOk, "GHL (Sales, Setting & Closing + Notes)", ghlOk ? `Connected · last sync ${fmtSyncAt(LAST_SYNC.ghl)}` : sheetOn ? "Add GHL_API_TOKEN in Settings" : "Connect the Google Sheet")}
+      ${sourceChip(metaOk, "Meta Ads (act_852524426835843)", metaOk ? `Connected · last sync ${fmtSyncAt(LAST_SYNC.meta)}` : sheetOn ? "Add META_TOKEN in Settings" : "Connect the Google Sheet")}
+      ${sourceChip(salesOk, "HTS Sales Tracker Sheet", salesOk ? `${salesN} daily rows · last sync ${fmtSyncAt(LAST_SYNC.sales)}` : sheetOn ? "Share the sales workbook and pull it" : "Connect the Google Sheet")}
+      ${sourceChip(finOk, "Finance / Cashfree & Bank Statements", finOk ? `${CASHFREE ? "Cashfree connected" : "Sheet rows loaded"} · last sync ${fmtSyncAt(LAST_SYNC.cashfree)}` : sheetOn ? "Add Cashfree keys in Script properties" : "Connect the Google Sheet")}
+    </div>
+  </div>`;
+}
+function outdatedScriptBanner() {
+  if (!SCRIPT_OUTDATED) return "";
+  return `<div class="notice warn script-banner"><b>The connected Apps Script is outdated.</b> The live HTS page needs the new Code.gs before GHL, Meta and date parsing work.
+    <ol><li>Open the Delivery Tracker Sheet → Extensions → Apps Script. Delete the old code and paste the new <code>delivery-tracker/apps-script/Code.gs</code>.</li>
+    <li>Deploy → Manage deployments → pencil → Version: <b>New version</b> → Deploy. The web app URL stays the same.</li>
+    <li>Run <b>setup</b> once (it keeps your data and passcode) so the hourly GHL + Meta + Sales Tracker jobs are scheduled.</li></ol></div>`;
+}
 function htsPeriodKey() {
   const g = UI.htsGran || "month";
   const curK = g === "day" ? TODAY : periodKey(TODAY, g);
@@ -1563,8 +1617,8 @@ function pageHTS() {
   const g = UI.htsGran || "month", sel = htsPeriodKey();
   const rows = dailyInPeriod(htsDaily(), sel, g);
   const f = funnelFromDaily(rows);
-  const sales = (DB.hts_sales || []).filter((r) => inPeriod(sheetSerialToDate(r.date) || r.date, sel, g) || g === "month" && String(r.date).slice(0, 7) === sel);
-  const leads = DB.hts_leads || [];
+  const sales = htsSalesRows().filter((r) => inPeriod(sheetSerialToDate(r.date) || r.date, sel, g) || g === "month" && String(r.date).slice(0, 7) === sel);
+  const leads = htsLeads();
   const ls = leadStats(leads);
   const cf = cashfreeStats(DB.hts_cashfree || []);
   const sla = teamMetrics(hydratedActions(), TODAY, "");
@@ -1591,13 +1645,18 @@ function pageHTS() {
     body = `${htsPeriodControls()}<p class="sub">Owner: ${h(ownerLine(["USR-007"]))}</p>
     <div class="tiles">${tile("Calls booked", f.callsBooked)}${tile("Cost / call", f.costPerCall === null ? "–" : fmtMoney(f.costPerCall))}${tile("Contacted", ls.contactedPct === null ? "–" : Math.round(ls.contactedPct * 100) + "%", ls.contacted + " of " + ls.leads)}${tile("Fit / unfit", ls.fit + " / " + ls.unfit)}${tile("TS taken", f.tsTaken)}${tile("Triage no-shows", f.triageNoShows)}${tile("Triage show rate", f.triageShow === null ? "–" : Math.round(f.triageShow * 100) + "%")}${tile("SS booked", f.ssBooked)}</div>
     <div class="section"><h2>Pipeline stages</h2></div>
-    <div class="tbl-wrap"><table class="t"><thead><tr><th>Stage</th><th class="n">Opportunities</th></tr></thead><tbody>${bookingStages(DB.hts_bookings).map((x) => `<tr><td>${h(x.name)}</td><td class="n">${x.n}</td></tr>`).join("") || '<tr><td colspan="2" class="empty">No booking rows yet.</td></tr>'}</tbody></table></div>`;
+    <div class="tbl-wrap"><table class="t"><thead><tr><th>Stage</th><th class="n">Opportunities</th></tr></thead><tbody>${bookingStages(htsBookings()).map((x) => `<tr><td>${h(x.name)}</td><td class="n">${x.n}</td></tr>`).join("") || '<tr><td colspan="2" class="empty">No booking rows yet.</td></tr>'}</tbody></table></div>
+    <div class="section"><h2>Setter notes</h2><span class="muted small">2-line preview · open the drawer for the full GHL note</span></div>
+    <div class="tbl-wrap"><table class="t"><thead><tr><th>Lead</th><th>Stage</th><th>Assigned</th><th>Notes</th></tr></thead><tbody>${htsBookings().slice(0, 40).map((x) => `<tr><td><b>${h(x.contact || x.opportunity)}</b><div class="muted small">${h(x.updatedOn || x.createdOn || "")}</div></td><td>${h(x.stage)}</td><td>${h(x.assigned || "–")}</td><td>${notesCell("booking", x.id, noteText(x))}</td></tr>`).join("") || '<tr><td colspan="4" class="empty">No setter rows yet.</td></tr>'}</tbody></table></div>`;
   } else if (view === "sales") {
-    const br = closerBreakdown(sales.length ? sales : DB.hts_sales);
+    const br = closerBreakdown(sales.length ? sales : htsSalesRows());
+    const saleRows = (sales.length ? sales : htsSalesRows()).slice(0, 40);
     body = `${htsPeriodControls()}<p class="sub">Owners: ${h(ownerLine(["USR-001", "USR-005", "USR-006"]))}</p>
     <div class="tiles">${tile("SS booked", f.ssBooked)}${tile("SS taken", f.ssTaken)}${tile("Sales show rate", f.salesShow === null ? "–" : Math.round(f.salesShow * 100) + "%")}${tile("Offered", f.offered)}${tile("Sales no-shows", f.salesNoShows)}${tile("Cancelled", f.cancelled)}${tile("Closes", f.closes)}${tile("Close rate", f.closeRate === null ? "–" : Math.round(f.closeRate * 100) + "%")}${tile("CPA", f.cpa === null ? "–" : fmtMoney(f.cpa))}${tile("Revenue booked", fmtMoney(f.revenue, true))}</div>
     <div class="section"><h2>Per closer</h2></div>
-    <div class="tbl-wrap"><table class="t"><thead><tr><th>Closer</th><th class="n">Calls</th><th class="n">Showed</th><th class="n">Closes</th><th class="n">Close rate</th></tr></thead><tbody>${br.map((x) => `<tr><td>${h(x.closer)}</td><td class="n">${x.calls}</td><td class="n">${x.showed}</td><td class="n">${x.closes}</td><td class="n">${x.closeRate === null ? "–" : Math.round(x.closeRate * 100) + "%"}</td></tr>`).join("") || '<tr><td colspan="5" class="empty">No sales-call rows yet.</td></tr>'}</tbody></table></div>`;
+    <div class="tbl-wrap"><table class="t"><thead><tr><th>Closer</th><th class="n">Calls</th><th class="n">Showed</th><th class="n">Closes</th><th class="n">Close rate</th></tr></thead><tbody>${br.map((x) => `<tr><td>${h(x.closer)}</td><td class="n">${x.calls}</td><td class="n">${x.showed}</td><td class="n">${x.closes}</td><td class="n">${x.closeRate === null ? "–" : Math.round(x.closeRate * 100) + "%"}</td></tr>`).join("") || '<tr><td colspan="5" class="empty">No sales-call rows yet.</td></tr>'}</tbody></table></div>
+    <div class="section"><h2>Closer notes</h2><span class="muted small">2-line preview · open the drawer for the full GHL note</span></div>
+    <div class="tbl-wrap"><table class="t"><thead><tr><th>Prospect</th><th>Closer</th><th>Outcome</th><th>Notes</th></tr></thead><tbody>${saleRows.map((x) => `<tr><td><b>${h(x.name)}</b><div class="muted small">${h(sheetSerialToDate(x.date) || x.date || "")}</div></td><td>${h(x.closer || "–")}</td><td>${h(x.outcome || (yesish(x.closed) ? "Closed" : "Open"))}</td><td>${notesCell("sale", x.id, noteText(x))}</td></tr>`).join("") || '<tr><td colspan="4" class="empty">No closer rows yet.</td></tr>'}</tbody></table></div>`;
   } else if (view === "finance") {
     body = `${htsPeriodControls()}<p class="sub">Owner: ${h(ownerLine(["USR-008"]))}</p>
     <div class="tiles">${tile("Revenue booked", fmtMoney(f.revenue, true))}${tile("New cash", fmtMoney(f.newCash, true))}${tile("Recurring cash", fmtMoney(f.recurring, true))}${tile("Collection %", f.collectionRate === null ? "–" : Math.round(f.collectionRate * 100) + "%")}${tile("ROAS", f.roas === null ? "–" : f.roas.toFixed(2) + "x")}${tile("Cash ROAS", f.cashRoas === null ? "–" : f.cashRoas.toFixed(2) + "x")}${tile("Cashfree success", cf.success, fmtMoney(cf.successAmt, true))}${tile("Failed / refunded", (cf.failed + cf.refunded), cf.failed + " failed · " + cf.refunded + " refunded")}</div>
@@ -1612,7 +1671,9 @@ function pageHTS() {
     ${metricTilesTeam(sla)}
     <div class="notice" style="margin-top:16px">Sales Tracker Sheet ID: <b>${h(S.salesSheetId || DEFAULT_SETTINGS.salesSheetId)}</b>. ${isSheet() ? `<button class="sm" onclick="syncSalesNow()">Pull HTS Sales Tracker now</button>` : "Connect the Google Sheet to sync Pawan's HTS Sales Tracker tabs."} Sample December numbers load with sample data so every view works offline.</div>`;
   }
-  return `<div class="head"><div><h1>HTSyndicate</h1><p class="sub">Company executive view across ads, setting, sales, cash, delivery and team SLA. Amounts in ₹.</p></div><div class="row">${c ? `<button onclick="editClient('${h(c.id)}')">Edit HT Syndicate entry</button>` : ""}${empty ? `<button class="primary" onclick="loadSalesSample()">Load sales sample</button>` : ""}</div></div>
+  return `<div class="head"><div><h1>HTSyndicate</h1><p class="sub">Company executive view across ads, setting, sales, cash, delivery and team SLA. Amounts in ₹.</p></div><div class="row"><button class="primary" onclick="syncAllNow()">Sync All Now</button>${c ? `<button onclick="editClient('${h(c.id)}')">Edit HT Syndicate entry</button>` : ""}${empty ? `<button class="primary" onclick="loadSalesSample()">Load sales sample</button>` : ""}<a class="btn" href="#/settings" onclick="UI.filters.stab='connect'">Settings</a></div></div>
+  ${outdatedScriptBanner()}
+  ${htsSourceBar()}
   ${empty ? `<div class="notice warn">No HTS Sales Tracker rows yet. Load sample data, or connect the Sheet and pull Pawan's tracker.</div>` : ""}
   <div class="chips">${views.map(([v, l]) => `<button class="${view === v ? "on" : ""}" onclick="UI.htsView='${v}';rerender()">${l}</button>`).join("")}</div>
   ${body}`;
@@ -1625,7 +1686,24 @@ async function loadSalesSample() {
 async function syncSalesNow() {
   toast("Pulling HTS Sales Tracker…");
   try { const r = await api({ action: "syncSales" }); await loadAll(); rerender(); toast(r.result.error || `Synced ${r.result.rows || 0} sales-tracker rows`, !!r.result.error); }
-  catch (e) { toast(/unknown action/i.test(e.message) ? "Paste the new Code.gs and deploy a new version, then run setup." : e.message, true); }
+  catch (e) { if (/unknown action/i.test(e.message)) SCRIPT_OUTDATED = true; toast(/unknown action/i.test(e.message) ? "Paste the new Code.gs and deploy a new version, then run setup." : e.message, true); rerender(); }
+}
+async function syncAllNow() {
+  if (!isSheet()) return toast("Connect the Google Sheet first, then Sync All Now can pull GHL, Meta and the Sales Tracker.", true);
+  toast("Syncing GHL, Meta Ads and the HTS Sales Tracker…");
+  try {
+    const r = await api({ action: "syncAllSources" });
+    await loadAll(); rerender();
+    const x = r.result || {};
+    const bits = [];
+    if (x.ghl) bits.push(x.ghl.error ? "GHL: " + x.ghl.error : `GHL ${x.ghl.opportunities || 0} opportunities`);
+    if (x.meta) bits.push(x.meta.error ? "Meta: " + x.meta.error : `Meta ${x.meta.rows || 0} days`);
+    if (x.sales) bits.push(x.sales.error ? "Sheet: " + x.sales.error : `Sheet ${x.sales.rows || 0} rows`);
+    toast((x.errors && x.errors.length ? x.errors.join(" · ") : bits.join(" · ")) || "Sync finished", !!(x.errors && x.errors.length));
+  } catch (e) {
+    if (/unknown action/i.test(e.message)) { SCRIPT_OUTDATED = true; rerender(); return toast("The Sheet is still running the old script. Paste the new Code.gs, deploy a New version, then run setup.", true); }
+    toast(e.message, true);
+  }
 }
 
 // ====================== Results (client business performance) ======================
@@ -1981,6 +2059,16 @@ function pageSettings() {
   <div class="panel"><h2 style="margin-top:0">Meta (live ad data)</h2>
     <p class="muted small">Status: ${metaToken() ? '<b class="ok">Connected</b> in this browser' : "<b>Not connected</b>"}. The Meta token and each client's ad account are set up on the Meta integration page.</p>
     <div class="row" style="margin-top:14px"><button class="primary" onclick="location.hash='#/meta-connect'">Open Meta integration</button></div></div>
+  <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">HTS data sources</h2>
+    <p class="muted small">Tokens stay in Apps Script Script properties, never in this repo or the Sheet. Leave a token blank to keep the one already saved. GHL location <b>SRJJM Creations PVT LTD</b> and pipeline <b>HTS | ₹199 Strategy Call Booking Funnel</b> are the defaults. Meta HTS sync is locked to <b>act_852524426835843</b>.</p>
+    <div class="kv">
+      <label><b>GHL API token</b><div class="help">${isSheet() ? (GHL ? "A token is already saved on the Sheet." : "Not saved yet.") : "Connect the Google Sheet first."} Private Integration token with opportunities.readonly.</div></label><input type="password" id="k_ghlToken" placeholder="${GHL ? "saved · paste a new token to replace" : "paste GHL token"}" autocomplete="off">
+      <label><b>GHL Location ID</b></label><input type="text" id="k_ghlLocationId" value="${h(SOURCE_META.ghlLocationId || S.ghlLocationId || DEFAULT_SETTINGS.ghlLocationId)}">
+      <label><b>GHL Pipeline ID</b></label><input type="text" id="k_ghlPipelineId" value="${h(SOURCE_META.ghlPipelineId || S.ghlPipelineId || DEFAULT_SETTINGS.ghlPipelineId)}">
+      <label><b>Meta token (Sheet sync)</b><div class="help">${META_TOKEN ? "A META_TOKEN is already saved on the Sheet." : "Needed for hourly HTS ads sync."}</div></label><input type="password" id="k_metaToken" placeholder="${META_TOKEN ? "saved · paste a new token to replace" : "paste Meta system-user token"}" autocomplete="off">
+      <label><b>HTS Sales Tracker Sheet ID</b></label><input type="text" id="k_salesSheetId" value="${h(S.salesSheetId || DEFAULT_SETTINGS.salesSheetId)}">
+    </div>
+    <div class="row" style="margin-top:14px">${isSheet() ? `<button class="primary" onclick="saveSourceKeys()">Save source keys</button><button onclick="syncAllNow()">Sync All Now</button>` : `<span class="muted small">Connect the Google Sheet to save these keys on the script.</span>`}</div></div>
   <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">Onboarding form → new clients</h2>
     <p class="muted small">${isSheet() ? "The Google Sheet's script checks the onboarding form every 15 minutes and adds each new response as a client, with the Onboarding form step ticked at the time they submitted. " : ""}This page also checks the form while it is open, using the same link as the Foundation Builder's Google Form sync. ${formSync().url ? `<b class="ok">Connected</b>. Last checked: ${h(localStorage.getItem("dt_form_checked") ? new Date(localStorage.getItem("dt_form_checked")).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "never")}.` : "<b>Not connected in this browser.</b>"}</p>
     <div class="kv"><label><b>Form sync web app URL</b></label><input type="url" id="f_url" value="${h(formSync().url)}" placeholder="https://script.google.com/macros/s/…/exec">
@@ -2107,6 +2195,26 @@ async function pushLocalToSheet() {
   toast("Copying…");
   for (const t of TABLE_NAMES) if ((local[t] || []).length) { DB[t] = DB[t].filter((r) => !local[t].some((x) => x.id === r.id)); await saveRecs(t, local[t]); }
   await synced(); await delLocal("dt_db"); await loadAll(); render(); toast("Copied to the Sheet");
+}
+async function saveSourceKeys() {
+  if (!isSheet()) return toast("Connect the Google Sheet first.", true);
+  const keys = {
+    ghlToken: (document.getElementById("k_ghlToken") || {}).value || "",
+    ghlLocationId: (document.getElementById("k_ghlLocationId") || {}).value || "",
+    ghlPipelineId: (document.getElementById("k_ghlPipelineId") || {}).value || "",
+    metaToken: (document.getElementById("k_metaToken") || {}).value || "",
+    salesSheetId: (document.getElementById("k_salesSheetId") || {}).value || "",
+  };
+  S.ghlLocationId = keys.ghlLocationId.trim(); S.ghlPipelineId = keys.ghlPipelineId.trim(); S.salesSheetId = keys.salesSheetId.trim();
+  await saveSettings();
+  try {
+    const r = await api({ action: "setSourceKeys", keys });
+    GHL = !!(r.result && r.result.ghl); META_TOKEN = !!(r.result && r.result.meta) || META_TOKEN;
+    toast("Source keys saved on the Sheet script"); rerender();
+  } catch (e) {
+    if (/unknown action/i.test(e.message)) { SCRIPT_OUTDATED = true; return toast("Paste the new Code.gs, deploy a New version, then run setup.", true); }
+    toast(e.message, true);
+  }
 }
 async function saveSettingsForm() {
   ["agencyName", "ownerEmail", "trackerUrl", "salesSheetId"].forEach((k) => { const el = document.getElementById("s_" + k); if (el) S[k] = el.value.trim(); });

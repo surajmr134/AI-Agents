@@ -332,6 +332,18 @@ body.side-min .acting { display: none; }
 .drawer { width: min(460px, 100%); background: #fff; height: 100%; overflow: auto; padding: 24px 24px 40px; box-shadow: -16px 0 40px rgba(0,0,0,.18); }
 .drawer h2 { margin: 0 0 8px; }
 .drawer .close { float: right; }
+.src-bar { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px 12px; margin: 0 0 16px; box-shadow: var(--shadow); }
+.src-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; flex-wrap: wrap; margin-bottom: 10px; }
+.src-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.src-chip { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: #f8f8fb; min-width: 0; }
+.src-chip b { display: block; font-size: 12.5px; margin-bottom: 4px; }
+.src-chip span { display: block; font-size: 12px; color: var(--muted); line-height: 1.4; }
+.src-chip.ok { border-color: #b7e0c2; background: #f3fbf6; }
+.src-chip.off { border-color: #ead7a8; background: #fffaf0; }
+.script-banner ol { margin: 8px 0 0 18px; padding: 0; }
+.script-banner li { margin: 4px 0; }
+@media (max-width: 960px) { .src-grid { grid-template-columns: 1fr 1fr; } }
+@media (max-width: 640px) { .src-grid { grid-template-columns: 1fr; } }
 .audit { font-size: 12.5px; color: var(--muted); }
 .metric-row { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
 #ed_users input[data-k="id"] { width: 88px; font-weight: 700; color: var(--gold-dark); }
@@ -401,9 +413,9 @@ var SCHEMA = {
   settings: ["id", "json"],
   users: ["id", "name", "shortName", "role", "function", "email", "phone", "active", "createdAt"],
   hts_daily: ["id", "date", "adSpend", "leads", "cpl", "impressions", "reach", "clicks", "cpc", "lpConv", "autoCalls", "costPerAuto", "callsBooked", "costPerCall", "tsTaken", "ssBooked", "ssTaken", "offered", "triageNoShows", "salesNoShows", "cancelled", "closes", "cpa", "revenue", "newCash", "recurring", "clients"],
-  hts_sales: ["id", "date", "outcome", "name", "contact", "email", "source", "closer", "grading", "salesNotes", "loopingNotes", "looping", "tShowed", "sBooked", "sShowed", "closed", "quality", "recording", "comment"],
-  hts_leads: ["id", "submittedAt", "name", "phone", "email", "callBooked", "contacted", "fit", "grade", "remarks", "challenge", "recording"],
-  hts_bookings: ["id", "opportunity", "contact", "phone", "email", "pipeline", "stage", "leadValue", "source", "assigned", "createdOn", "updatedOn", "status", "notes", "tags"],
+  hts_sales: ["id", "date", "outcome", "name", "contact", "email", "source", "closer", "grading", "salesNotes", "loopingNotes", "looping", "tShowed", "sBooked", "sShowed", "closed", "quality", "recording", "comment", "last_note"],
+  hts_leads: ["id", "submittedAt", "name", "phone", "email", "callBooked", "contacted", "fit", "grade", "remarks", "challenge", "recording", "notes", "last_note"],
+  hts_bookings: ["id", "opportunity", "contact", "phone", "email", "pipeline", "stage", "leadValue", "source", "assigned", "createdOn", "updatedOn", "status", "notes", "tags", "last_note"],
   hts_cashfree: ["id", "time", "orderId", "amount", "phone", "mode", "status", "failure", "refunded", "txnAmount", "captured"],
   hts_optins: ["id", "name", "phone", "email", "utmSource", "utmMedium", "utmCampaign", "utmContent", "utmTerm", "paymentStatus", "submittedAt"],
 };
@@ -454,6 +466,9 @@ var DEFAULT_SETTINGS = {
     { name: "Riddhi", email: "", phone: "" },
   ],
   salesSheetId: "1hOrC--NZopzKrAg8Pld4M1FJYQ-FdJnt1Op_JL-JF0c",
+  ghlLocationId: "jx2ii2eT5tFVIa9Hi8Lt",
+  ghlPipelineId: "VSU3QJFyvf0qTEPZNZYw",
+  htsMetaAccount: "act_852524426835843",
   launchDays: 14,
   // Sessions whose attendance is tracked. Every past Zoom meeting on the account is checked and sorted into one of these
   // (first match wins): a fixed meeting ID, a word in the meeting topic, or the day + start time (with at least
@@ -590,6 +605,9 @@ function mergeSettings(saved) {
   s.team = syncTeamFromUsers(s.team, s.users);
   if (s.launchDays === undefined || s.launchDays === "") s.launchDays = DEFAULT_SETTINGS.launchDays;
   if (!s.salesSheetId) s.salesSheetId = DEFAULT_SETTINGS.salesSheetId;
+  if (!s.ghlLocationId) s.ghlLocationId = DEFAULT_SETTINGS.ghlLocationId;
+  if (!s.ghlPipelineId) s.ghlPipelineId = DEFAULT_SETTINGS.ghlPipelineId;
+  if (!s.htsMetaAccount) s.htsMetaAccount = DEFAULT_SETTINGS.htsMetaAccount;
   return s;
 }
 // Keep the saved team as-is. Only fill missing email / phone fields so a removed name stays removed.
@@ -1445,20 +1463,45 @@ function teamMetrics(actions, today, userId) {
 }
 
 // ---------- HTS Sales Tracker aggregation ----------
+var MONTH_INDEX = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+function isJsDate(v) { return v instanceof Date || Object.prototype.toString.call(v) === "[object Date]"; }
+function pad2(n) { return ("0" + n).slice(-2); }
 function sheetSerialToDate(v) {
-  if (isDate(v)) return normDate(v);
-  var n = num(v);
-  if (n > 20000 && n < 80000) return n2d(Math.round(n - 25569));
-  var s = String(v || "");
-  var m = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
-  if (m) return m[3] + "-" + ("0" + m[2]).slice(-2) + "-" + ("0" + m[1]).slice(-2);
-  return normDate(s.slice(0, 10));
+  // Google Sheets getValues() returns real Date objects for date cells. Check that first:
+  // String(date).slice(0, 10) is "Tue Dec 01", which the frontend used to drop.
+  if (isJsDate(v)) return isNaN(v) ? "" : normDate(v);
+  if (v === "" || v === null || v === undefined) return "";
+  if (isDate(v)) return String(v).slice(0, 10);
+  var raw = String(v).trim();
+  if (/^\d+(\.\d+)?$/.test(raw)) {
+    var n = num(v);
+    if (n > 20000 && n < 80000) return n2d(Math.round(n - 25569));
+  }
+  var m = raw.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  if (m) return m[3] + "-" + pad2(m[2]) + "-" + pad2(m[1]);
+  var md = raw.match(/^(?:[A-Za-z]{3,9},?\s+)?([A-Za-z]{3,9})\s+(\d{1,2})(?:[,\s]+(\d{4}))?/);
+  if (md && MONTH_INDEX[md[1].slice(0, 3).toLowerCase()]) {
+    var year = md[3] ? +md[3] : (new Date()).getFullYear();
+    var iso = year + "-" + pad2(MONTH_INDEX[md[1].slice(0, 3).toLowerCase()]) + "-" + pad2(md[2]);
+    if (!md[3]) {
+      var today = new Date();
+      var tIso = new Date(today.getTime() - today.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+      if (iso > addDays(tIso, 45)) iso = (year - 1) + iso.slice(4);
+    }
+    return iso;
+  }
+  var nd = normDate(raw.slice(0, 10));
+  return isDate(nd) ? nd : "";
+}
+function dailyRowBlank(r) {
+  if (!r) return true;
+  return ["adSpend", "leads", "callsBooked", "closes", "revenue", "newCash", "recurring"].every(function (k) { return !num(r[k]); });
 }
 function yesish(v) { return /^(y|yes|true|1|showed|closed|fit)$/i.test(String(v || "").trim()) || truthy(v); }
 function funnelFromDaily(rows) {
   var a = { adSpend: 0, impressions: 0, reach: 0, clicks: 0, leads: 0, autoCalls: 0, callsBooked: 0, tsTaken: 0, ssBooked: 0, ssTaken: 0, offered: 0, triageNoShows: 0, salesNoShows: 0, cancelled: 0, closes: 0, revenue: 0, newCash: 0, recurring: 0, days: 0 };
   (rows || []).forEach(function (r) {
-    if (!r || !r.date) return;
+    if (!r || !r.date || dailyRowBlank(r)) return;
     a.days++;
     ["adSpend", "impressions", "reach", "clicks", "leads", "autoCalls", "callsBooked", "tsTaken", "ssBooked", "ssTaken", "offered", "triageNoShows", "salesNoShows", "cancelled", "closes", "revenue", "newCash", "recurring"].forEach(function (k) { a[k] += num(r[k]); });
   });
@@ -1479,7 +1522,7 @@ function funnelFromDaily(rows) {
   return a;
 }
 function dailyInPeriod(rows, key, gran) {
-  return (rows || []).filter(function (r) { return r.date && inPeriod(r.date, key, gran); });
+  return (rows || []).filter(function (r) { return r.date && !dailyRowBlank(r) && inPeriod(r.date, key, gran); });
 }
 function closerBreakdown(sales) {
   var map = {};
@@ -1525,6 +1568,118 @@ function bookingStages(rows) {
   var map = {};
   (rows || []).forEach(function (r) { var k = r.stage || r.status || "(none)"; map[k] = (map[k] || 0) + 1; });
   return Object.keys(map).map(function (k) { return { name: k, n: map[k] }; }).sort(function (a, b) { return b.n - a.n; });
+}
+
+var GHL_DEFAULT_LOCATION_ID = "jx2ii2eT5tFVIa9Hi8Lt";
+var GHL_DEFAULT_PIPELINE_ID = "VSU3QJFyvf0qTEPZNZYw";
+var HTS_META_ACCOUNT = "act_852524426835843";
+var HTS_META_ACCOUNT_BLOCKED = "act_230070519735025";
+var GHL_HTS_STAGES = {
+  "0cfc7948-3e9e-4268-93c8-945a3b378463": "Opt-in form filled",
+  "1a63e4fa-e8a5-4285-84c2-dc112ae2305e": "Appointment Scheduled",
+  "0e9a1bfc-5ccd-499f-8753-c581eee1afb6": "Hot Lead",
+  "4364eeb5-6c09-4ffd-a622-ac89f771e2a3": "DNP (Didn't Pick)",
+  "092dc9c3-a75f-466b-a8d6-bd5ccd0087b3": "DNR/SWO (Didn't Ring/Switched Off)",
+  "11539193-fd89-4f54-93a3-46294fc4690d": "Busy",
+  "d078bfbf-2bf6-45ab-9190-1693e98a6f35": "No Show",
+  "ee32422d-c2f2-4b97-a369-33277b8139f3": "Wrong Number",
+  "6d145b67-1ce4-474d-b2a0-3038d602945e": "Setter Call Done",
+  "d4b0d74c-f351-4099-9197-2d0bd80a88e5": "Qualified",
+  "fbf98931-8f29-4ab9-8654-a6642362619b": "Disqualified",
+  "421484a7-da8c-4fd9-a6ac-7810aae2b874": "Short-Term Nurture",
+  "46d46146-b9a2-4aa2-ad0c-b4a471ca5e10": "Long Term Nurture",
+  "cd3c1e4b-d393-40fb-895d-ef888b3252d5": "Closed - Won",
+  "24844515-62ed-4f3e-8fdd-d640dad65129": "Closed  - Lost",
+};
+
+function stripHtml(s) { return String(s || "").replace(/<[^>]+>/g, " ").replace(/&nbsp;/g, " ").replace(/\s+/g, " ").trim(); }
+function ghlNoteList(notes) {
+  if (!notes) return [];
+  var arr = Array.isArray(notes) ? notes : (notes.notes || []);
+  return arr.filter(function (n) { return n && !n.deleted; }).map(function (n) {
+    return { at: n.dateAdded || n.createdAt || "", text: stripHtml(n.bodyText || n.body || n.text || "") };
+  }).filter(function (n) { return n.text; }).sort(function (a, b) { return String(a.at).localeCompare(String(b.at)); });
+}
+function ghlNotesField(notes) {
+  var list = ghlNoteList(notes);
+  return { notes: list.map(function (n) { return n.text; }).join("\n\n"), last_note: list.length ? list[list.length - 1].text : "" };
+}
+function ghlStageName(opp, stagesById) {
+  var id = (opp && (opp.pipelineStageId || opp.pipelineStageUId)) || "";
+  if (stagesById && stagesById[id]) return stagesById[id];
+  if (GHL_HTS_STAGES[id]) return GHL_HTS_STAGES[id];
+  return (opp && (opp.stage || opp.pipelineStageName)) || "";
+}
+function ghlAssignedName(opp, usersById) {
+  var id = opp && opp.assignedTo;
+  if (!id) return "";
+  if (usersById && usersById[id]) return usersById[id];
+  return String(id);
+}
+function ghlContactBits(opp) {
+  var c = (opp && opp.contact) || {};
+  var rel = ((opp && opp.relations) || []).filter(function (r) { return r && r.objectKey === "contact"; })[0] || {};
+  var tags = c.tags || rel.tags || [];
+  return {
+    name: c.name || rel.fullName || rel.contactName || (opp && opp.name) || "",
+    phone: c.phone || rel.phone || "",
+    email: c.email || rel.email || "",
+    tags: Array.isArray(tags) ? tags.join(", ") : String(tags || ""),
+  };
+}
+function ghlDay(v) { return sheetSerialToDate(v) || (isDate(v) ? String(v).slice(0, 10) : ""); }
+function ghlIsClosingStage(stage, status) {
+  return /closed\s*-+\s*(won|lost)|qualified|disqualified|nurture|setter call done|no show/i.test(stage || "") || /^(won|lost)$/i.test(status || "");
+}
+function mapGhlOpportunities(opps, stagesById, usersById, pipelineName) {
+  var bookings = [], leads = [], sales = [];
+  (opps || []).forEach(function (opp) {
+    if (!opp || !opp.id) return;
+    var stage = ghlStageName(opp, stagesById);
+    var who = ghlAssignedName(opp, usersById);
+    var ct = ghlContactBits(opp);
+    var nt = ghlNotesField(opp.notes);
+    var created = ghlDay(opp.createdAt);
+    var updated = ghlDay(opp.updatedAt) || created;
+    bookings.push({
+      id: "ghlb_" + opp.id, opportunity: opp.name || ct.name, contact: ct.name, phone: ct.phone, email: ct.email,
+      pipeline: pipelineName || "HTS | ₹199 Strategy Call Booking Funnel", stage: stage, leadValue: opp.monetaryValue || 0,
+      source: opp.source || "", assigned: who, createdOn: created, updatedOn: updated, status: opp.status || "",
+      notes: nt.notes, last_note: nt.last_note, tags: ct.tags,
+    });
+    var booked = /appointment|hot lead|dnp|dnr|busy|no show|wrong number|setter call|qualified|nurture|closed/i.test(stage);
+    var contacted = !/^opt-in form filled$/i.test(stage);
+    var fit = /disqualified|closed\s*-+\s*lost/i.test(stage) ? "Unfit" : /qualified|closed\s*-+\s*won/i.test(stage) ? "Fit" : "";
+    leads.push({
+      id: "ghll_" + opp.id, submittedAt: created, name: ct.name || opp.name, phone: ct.phone, email: ct.email,
+      callBooked: booked ? "Yes" : "No", contacted: contacted ? "Yes" : "No", fit: fit, grade: "",
+      remarks: nt.last_note, notes: nt.notes, last_note: nt.last_note, challenge: "", recording: "",
+    });
+    if (ghlIsClosingStage(stage, opp.status)) {
+      var won = /closed\s*-+\s*won/i.test(stage) || opp.status === "won";
+      var lost = /closed\s*-+\s*lost/i.test(stage) || opp.status === "lost";
+      sales.push({
+        id: "ghls_" + opp.id, date: updated || created, outcome: won ? "Closed" : lost ? "Lost" : stage,
+        name: ct.name || opp.name, contact: ct.phone, email: ct.email, source: opp.source || "", closer: who || "Unassigned",
+        grading: "", salesNotes: nt.last_note, loopingNotes: nt.notes, last_note: nt.last_note, looping: "",
+        tShowed: /no show/i.test(stage) ? "No" : /setter call done|qualified|closed/i.test(stage) ? "Yes" : "",
+        sBooked: /qualified|closed/i.test(stage) ? "Yes" : "",
+        sShowed: /qualified|closed\s*-+\s*won|closed\s*-+\s*lost/i.test(stage) ? "Yes" : /no show/i.test(stage) ? "No" : "",
+        closed: won ? "Yes" : "No", quality: "", recording: "", comment: nt.last_note,
+      });
+    }
+  });
+  return { hts_bookings: bookings, hts_leads: leads, hts_sales: sales };
+}
+function preferGhlRows(rows, prefix) {
+  var all = rows || [];
+  var ghl = all.filter(function (r) { return String(r.id || "").indexOf(prefix) === 0; });
+  return ghl.length ? ghl : all;
+}
+function htsMetaAccountId(v) {
+  var id = String(v || HTS_META_ACCOUNT).replace(/^act_/, "");
+  if (id === "230070519735025") return "852524426835843";
+  return id || "852524426835843";
 }
 
 // Sample HTS Sales Tracker: December 2026 daily rollup from the live sheet totals, with anonymised call / lead / payment rows.
@@ -1574,9 +1729,9 @@ function sampleSalesTracker() {
       var closed = i < num(d.closes);
       sales.push({
         id: "htss_" + (++si), date: d.date, outcome: closed ? "Closed" : "Follow up", name: "Prospect " + si, contact: "", email: "",
-        source: "Strategy call", closer: closers[si % 3], grading: closed ? "A" : "B", salesNotes: closed ? "Offer accepted" : "Needs a second conversation",
+        source: "Strategy call", closer: closers[si % 3], grading: closed ? "A" : "B", salesNotes: closed ? "Offer accepted. Prospect asked for the VIP onboarding timeline and confirmed the first instalment." : "Needs a second conversation. Budget is there, spouse wants to join the next call.",
         loopingNotes: "", looping: "", tShowed: "Yes", sBooked: "Yes", sShowed: num(d.ssTaken) ? "Yes" : "No", closed: closed ? "Yes" : "No",
-        quality: closed ? "High" : "Medium", recording: "", comment: "",
+        quality: closed ? "High" : "Medium", recording: "", comment: "", last_note: closed ? "Offer accepted. Prospect asked for the VIP onboarding timeline and confirmed the first instalment." : "Needs a second conversation. Budget is there, spouse wants to join the next call.",
       });
     }
   });
@@ -1586,14 +1741,17 @@ function sampleSalesTracker() {
     leads.push({
       id: "htsl_" + li, submittedAt: day + " 11:00", name: "Lead " + li, phone: "", email: "",
       callBooked: li <= 37 ? "Yes" : "No", contacted: li <= 58 ? "Yes" : "No", fit: li % 7 === 0 ? "Unfit" : "Fit",
-      grade: li % 7 === 0 ? "C" : li % 3 === 0 ? "A" : "B", remarks: "", challenge: "Wants a predictable client pipeline", recording: "",
+      grade: li % 7 === 0 ? "C" : li % 3 === 0 ? "A" : "B", remarks: li <= 8 ? "Setter call done. Asked for evening slots and confirmed they run a coaching offer." : "",
+      notes: li <= 8 ? "Setter call done. Asked for evening slots and confirmed they run a coaching offer." : "",
+      last_note: li <= 8 ? "Setter call done. Asked for evening slots and confirmed they run a coaching offer." : "",
+      challenge: "Wants a predictable client pipeline", recording: "",
     });
   }
   var bookings = [
-    { id: "htsb_1", opportunity: "Strategy call", contact: "Prospect A", phone: "", email: "", pipeline: "HTS | Strategy Call", stage: "Opt-in form filled", leadValue: 0, source: "Form", assigned: "Anjali", createdOn: "2026-12-23", updatedOn: "2026-12-23", status: "open", notes: "", tags: "opt-in" },
-    { id: "htsb_2", opportunity: "Strategy call", contact: "Prospect B", phone: "", email: "", pipeline: "HTS | Strategy Call", stage: "Appointment Scheduled", leadValue: 0, source: "Form", assigned: "Suraj More", createdOn: "2026-12-22", updatedOn: "2026-12-23", status: "open", notes: "", tags: "hts_appt_booked" },
-    { id: "htsb_3", opportunity: "Strategy call", contact: "Prospect C", phone: "", email: "", pipeline: "HTS | Strategy Call", stage: "Triage done", leadValue: 0, source: "Form", assigned: "Anjali", createdOn: "2026-12-20", updatedOn: "2026-12-21", status: "open", notes: "", tags: "" },
-    { id: "htsb_4", opportunity: "VIP close", contact: "Prospect D", phone: "", email: "", pipeline: "HTS | Strategy Call", stage: "Closed won", leadValue: 149999, source: "Form", assigned: "Shivani", createdOn: "2026-12-18", updatedOn: "2026-12-19", status: "won", notes: "", tags: "" },
+    { id: "htsb_1", opportunity: "Strategy call", contact: "Prospect A", phone: "", email: "", pipeline: "HTS | Strategy Call", stage: "Opt-in form filled", leadValue: 0, source: "Form", assigned: "Anjali", createdOn: "2026-12-23", updatedOn: "2026-12-23", status: "open", notes: "", last_note: "", tags: "opt-in" },
+    { id: "htsb_2", opportunity: "Strategy call", contact: "Prospect B", phone: "", email: "", pipeline: "HTS | Strategy Call", stage: "Appointment Scheduled", leadValue: 0, source: "Form", assigned: "Suraj More", createdOn: "2026-12-22", updatedOn: "2026-12-23", status: "open", notes: "Booked for Thursday 6 PM. Confirmed WhatsApp reminder.", last_note: "Booked for Thursday 6 PM. Confirmed WhatsApp reminder.", tags: "hts_appt_booked" },
+    { id: "htsb_3", opportunity: "Strategy call", contact: "Prospect C", phone: "", email: "", pipeline: "HTS | Strategy Call", stage: "Setter Call Done", leadValue: 0, source: "Form", assigned: "Anjali", createdOn: "2026-12-20", updatedOn: "2026-12-21", status: "open", notes: "Setter call done. Qualified on budget, sending to closer.", last_note: "Setter call done. Qualified on budget, sending to closer.", tags: "" },
+    { id: "htsb_4", opportunity: "VIP close", contact: "Prospect D", phone: "", email: "", pipeline: "HTS | Strategy Call", stage: "Closed - Won", leadValue: 149999, source: "Form", assigned: "Shivani", createdOn: "2026-12-18", updatedOn: "2026-12-19", status: "won", notes: "Closed VIP. First instalment collected, onboarding form sent.", last_note: "Closed VIP. First instalment collected, onboarding form sent.", tags: "" },
   ];
   var cashfree = [
     { id: "htsc_1", time: "2026-12-23 10:12", orderId: "CF-opt-1", amount: 97, phone: "", mode: "UPI", status: "SUCCESS", failure: "", refunded: "false", txnAmount: 97, captured: 1 },
@@ -1613,7 +1771,7 @@ function sampleSalesTracker() {
   return { hts_daily: daily, hts_sales: sales, hts_leads: leads, hts_bookings: bookings, hts_cashfree: cashfree, hts_optins: optins };
 }
 
-if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch };
+if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, dailyRowBlank: dailyRowBlank, mapGhlOpportunities: mapGhlOpportunities, ghlNotesField: ghlNotesField, preferGhlRows: preferGhlRows, htsMetaAccountId: htsMetaAccountId, GHL_DEFAULT_LOCATION_ID: GHL_DEFAULT_LOCATION_ID, GHL_DEFAULT_PIPELINE_ID: GHL_DEFAULT_PIPELINE_ID, HTS_META_ACCOUNT: HTS_META_ACCOUNT };
 
 </script>
 <script>
@@ -1636,7 +1794,7 @@ let CONN = JSON.parse(localStorage.getItem("dt_conn") || "{}"); // {url, key}
 function needsLogin() { return !!(CONN.url && !CONN.key); }
 // Someone who opened the plain address (not the team link) on a fresh browser: show how to get in instead of an empty demo.
 function needsTeamLink() { return !CONN.url && !hasLocalDb() && !(DB.clients && DB.clients.length) && !localStorage.getItem("dt_local_ok"); }
-let META_TOKEN = false, ZOOM = false, CASHFREE = false;
+let META_TOKEN = false, ZOOM = false, CASHFREE = false, GHL = false, SCRIPT_VERSION = 0, LAST_SYNC = {}, SCRIPT_OUTDATED = false, SOURCE_META = {};
 const UI = { gran: "month", period: null, metaMetric: "spend", perfMetric: "revenue", payMetric: "cash", clientTab: "overview", filters: {}, htsGran: "month", htsView: "exec", htsPeriod: null };
 
 function emptyDb() { const d = {}; TABLE_NAMES.forEach((t) => (d[t] = [])); return d; }
@@ -1761,7 +1919,7 @@ async function loadAll() {
       const r = await fetch(CONN.url + "?key=" + encodeURIComponent(CONN.key));
       const j = await r.json();
       if (!j.ok) throw new Error(j.error);
-      DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom; CASHFREE = !!j.cashfree; applyTeamKeys(j.teamKeys);
+      DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom; CASHFREE = !!j.cashfree; GHL = !!j.ghl; SCRIPT_VERSION = num(j.scriptVersion); LAST_SYNC = j.lastSync || {}; SCRIPT_OUTDATED = isSheet() && !j.scriptVersion; SOURCE_META = { ghlLocationId: j.ghlLocationId, ghlPipelineId: j.ghlPipelineId, htsMetaAccount: j.htsMetaAccount }; applyTeamKeys(j.teamKeys);
       persistLocal();
     } catch (e) {
       if (/wrong passcode/i.test(e.message)) { CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); delLocal("dt_cache"); DB = emptyDb(); setTimeout(() => toast("The team password has changed. Enter the new one.", true), 300); return; }
@@ -3145,7 +3303,61 @@ function htsMetaBlock(c) {
   if (!daily.length) return head + note + (noAccess ? "" : `<div class="notice">No numbers yet for this ad account. ${metaToken() ? `<button class="sm" onclick="metaPull()">Pull now</button>` : `<a href="#/meta-connect">Connect Meta</a> to pull them.`}</div>`);
   return head + note + periodControls() + metricTiles(rows, META_METRICS, CC_KEYS).replace('class="tiles"', 'class="tiles cc-tiles"') + `<div style="margin-top:16px">${ccCharts(rows)}</div>`;
 }
-function htsDaily() { return (DB.hts_daily || []).map((r) => Object.assign({}, r, { date: sheetSerialToDate(r.date) || normDate(r.date) })); }
+function htsDaily() {
+  return (DB.hts_daily || []).map((r) => Object.assign({}, r, { date: sheetSerialToDate(r.date) || (isDate(normDate(r.date)) ? normDate(r.date) : "") })).filter((r) => r.date && !dailyRowBlank(r));
+}
+function htsBookings() { return preferGhlRows(DB.hts_bookings, "ghlb_"); }
+function htsLeads() { return preferGhlRows(DB.hts_leads, "ghll_"); }
+function htsSalesRows() { return preferGhlRows(DB.hts_sales, "ghls_"); }
+function noteText(r) { return String((r && (r.last_note || r.notes || r.salesNotes || r.remarks || r.comment)) || "").trim(); }
+function notesCell(kind, id, text) {
+  if (!text) return '<span class="muted">No notes yet</span>';
+  return `<div class="notes-preview">${h(text)}</div><button class="sm" style="margin-top:6px" onclick="openHtsNoteDrawer('${h(kind)}','${h(id)}')">Read full notes</button>`;
+}
+function openHtsNoteDrawer(kind, id) {
+  const rows = kind === "sale" ? htsSalesRows() : kind === "lead" ? htsLeads() : htsBookings();
+  const x = rows.find((r) => r.id === id); if (!x) return;
+  const title = x.name || x.contact || x.opportunity || "Notes";
+  const meta = [x.stage || x.outcome, x.assigned || x.closer, x.updatedOn || x.date || x.submittedAt].filter(Boolean).join(" · ");
+  const full = [x.notes, x.salesNotes, x.loopingNotes, x.remarks, x.last_note, x.comment].filter(Boolean).filter((v, i, a) => a.indexOf(v) === i).join("\n\n");
+  const bg = document.getElementById("drawer");
+  bg.hidden = false;
+  bg.innerHTML = `<div class="drawer"><button class="sm close" onclick="closeDrawer()">Close</button>
+    <p class="muted small">${h(meta)}</p>
+    <h2>${h(title)}</h2>
+    <div class="pre" style="margin-top:12px">${h(full || "No notes yet.")}</div></div>`;
+  bg.onclick = (e) => { if (e.target === bg) closeDrawer(); };
+}
+function fmtSyncAt(s) { return s ? h(s) : "never"; }
+function sourceChip(ok, label, detail) {
+  return `<div class="src-chip ${ok ? "ok" : "off"}"><b>${h(label)}</b><span>${detail}</span></div>`;
+}
+function htsSourceBar() {
+  const sheetOn = isSheet();
+  const salesN = (DB.hts_daily || []).length;
+  const cfN = (DB.hts_cashfree || []).length;
+  const ghlOk = sheetOn && GHL;
+  const metaOk = sheetOn && META_TOKEN;
+  const salesOk = sheetOn && salesN > 0;
+  const finOk = sheetOn && (CASHFREE || cfN > 0);
+  return `<div class="src-bar">
+    <div class="src-head"><div><b>Data Sources & Auto-Sync Status</b><div class="muted small">Hourly GHL, Meta Ads and HTS Sales Tracker sync once the Sheet script is deployed.</div></div>
+      <div class="row"><button class="primary sm" onclick="syncAllNow()">Sync All Now</button><a class="btn sm" href="#/settings" onclick="UI.filters.stab='connect'">Settings</a></div></div>
+    <div class="src-grid">
+      ${sourceChip(ghlOk, "GHL (Sales, Setting & Closing + Notes)", ghlOk ? `Connected · last sync ${fmtSyncAt(LAST_SYNC.ghl)}` : sheetOn ? "Add GHL_API_TOKEN in Settings" : "Connect the Google Sheet")}
+      ${sourceChip(metaOk, "Meta Ads (act_852524426835843)", metaOk ? `Connected · last sync ${fmtSyncAt(LAST_SYNC.meta)}` : sheetOn ? "Add META_TOKEN in Settings" : "Connect the Google Sheet")}
+      ${sourceChip(salesOk, "HTS Sales Tracker Sheet", salesOk ? `${salesN} daily rows · last sync ${fmtSyncAt(LAST_SYNC.sales)}` : sheetOn ? "Share the sales workbook and pull it" : "Connect the Google Sheet")}
+      ${sourceChip(finOk, "Finance / Cashfree & Bank Statements", finOk ? `${CASHFREE ? "Cashfree connected" : "Sheet rows loaded"} · last sync ${fmtSyncAt(LAST_SYNC.cashfree)}` : sheetOn ? "Add Cashfree keys in Script properties" : "Connect the Google Sheet")}
+    </div>
+  </div>`;
+}
+function outdatedScriptBanner() {
+  if (!SCRIPT_OUTDATED) return "";
+  return `<div class="notice warn script-banner"><b>The connected Apps Script is outdated.</b> The live HTS page needs the new Code.gs before GHL, Meta and date parsing work.
+    <ol><li>Open the Delivery Tracker Sheet → Extensions → Apps Script. Delete the old code and paste the new <code>delivery-tracker/apps-script/Code.gs</code>.</li>
+    <li>Deploy → Manage deployments → pencil → Version: <b>New version</b> → Deploy. The web app URL stays the same.</li>
+    <li>Run <b>setup</b> once (it keeps your data and passcode) so the hourly GHL + Meta + Sales Tracker jobs are scheduled.</li></ol></div>`;
+}
 function htsPeriodKey() {
   const g = UI.htsGran || "month";
   const curK = g === "day" ? TODAY : periodKey(TODAY, g);
@@ -3182,8 +3394,8 @@ function pageHTS() {
   const g = UI.htsGran || "month", sel = htsPeriodKey();
   const rows = dailyInPeriod(htsDaily(), sel, g);
   const f = funnelFromDaily(rows);
-  const sales = (DB.hts_sales || []).filter((r) => inPeriod(sheetSerialToDate(r.date) || r.date, sel, g) || g === "month" && String(r.date).slice(0, 7) === sel);
-  const leads = DB.hts_leads || [];
+  const sales = htsSalesRows().filter((r) => inPeriod(sheetSerialToDate(r.date) || r.date, sel, g) || g === "month" && String(r.date).slice(0, 7) === sel);
+  const leads = htsLeads();
   const ls = leadStats(leads);
   const cf = cashfreeStats(DB.hts_cashfree || []);
   const sla = teamMetrics(hydratedActions(), TODAY, "");
@@ -3210,13 +3422,18 @@ function pageHTS() {
     body = `${htsPeriodControls()}<p class="sub">Owner: ${h(ownerLine(["USR-007"]))}</p>
     <div class="tiles">${tile("Calls booked", f.callsBooked)}${tile("Cost / call", f.costPerCall === null ? "–" : fmtMoney(f.costPerCall))}${tile("Contacted", ls.contactedPct === null ? "–" : Math.round(ls.contactedPct * 100) + "%", ls.contacted + " of " + ls.leads)}${tile("Fit / unfit", ls.fit + " / " + ls.unfit)}${tile("TS taken", f.tsTaken)}${tile("Triage no-shows", f.triageNoShows)}${tile("Triage show rate", f.triageShow === null ? "–" : Math.round(f.triageShow * 100) + "%")}${tile("SS booked", f.ssBooked)}</div>
     <div class="section"><h2>Pipeline stages</h2></div>
-    <div class="tbl-wrap"><table class="t"><thead><tr><th>Stage</th><th class="n">Opportunities</th></tr></thead><tbody>${bookingStages(DB.hts_bookings).map((x) => `<tr><td>${h(x.name)}</td><td class="n">${x.n}</td></tr>`).join("") || '<tr><td colspan="2" class="empty">No booking rows yet.</td></tr>'}</tbody></table></div>`;
+    <div class="tbl-wrap"><table class="t"><thead><tr><th>Stage</th><th class="n">Opportunities</th></tr></thead><tbody>${bookingStages(htsBookings()).map((x) => `<tr><td>${h(x.name)}</td><td class="n">${x.n}</td></tr>`).join("") || '<tr><td colspan="2" class="empty">No booking rows yet.</td></tr>'}</tbody></table></div>
+    <div class="section"><h2>Setter notes</h2><span class="muted small">2-line preview · open the drawer for the full GHL note</span></div>
+    <div class="tbl-wrap"><table class="t"><thead><tr><th>Lead</th><th>Stage</th><th>Assigned</th><th>Notes</th></tr></thead><tbody>${htsBookings().slice(0, 40).map((x) => `<tr><td><b>${h(x.contact || x.opportunity)}</b><div class="muted small">${h(x.updatedOn || x.createdOn || "")}</div></td><td>${h(x.stage)}</td><td>${h(x.assigned || "–")}</td><td>${notesCell("booking", x.id, noteText(x))}</td></tr>`).join("") || '<tr><td colspan="4" class="empty">No setter rows yet.</td></tr>'}</tbody></table></div>`;
   } else if (view === "sales") {
-    const br = closerBreakdown(sales.length ? sales : DB.hts_sales);
+    const br = closerBreakdown(sales.length ? sales : htsSalesRows());
+    const saleRows = (sales.length ? sales : htsSalesRows()).slice(0, 40);
     body = `${htsPeriodControls()}<p class="sub">Owners: ${h(ownerLine(["USR-001", "USR-005", "USR-006"]))}</p>
     <div class="tiles">${tile("SS booked", f.ssBooked)}${tile("SS taken", f.ssTaken)}${tile("Sales show rate", f.salesShow === null ? "–" : Math.round(f.salesShow * 100) + "%")}${tile("Offered", f.offered)}${tile("Sales no-shows", f.salesNoShows)}${tile("Cancelled", f.cancelled)}${tile("Closes", f.closes)}${tile("Close rate", f.closeRate === null ? "–" : Math.round(f.closeRate * 100) + "%")}${tile("CPA", f.cpa === null ? "–" : fmtMoney(f.cpa))}${tile("Revenue booked", fmtMoney(f.revenue, true))}</div>
     <div class="section"><h2>Per closer</h2></div>
-    <div class="tbl-wrap"><table class="t"><thead><tr><th>Closer</th><th class="n">Calls</th><th class="n">Showed</th><th class="n">Closes</th><th class="n">Close rate</th></tr></thead><tbody>${br.map((x) => `<tr><td>${h(x.closer)}</td><td class="n">${x.calls}</td><td class="n">${x.showed}</td><td class="n">${x.closes}</td><td class="n">${x.closeRate === null ? "–" : Math.round(x.closeRate * 100) + "%"}</td></tr>`).join("") || '<tr><td colspan="5" class="empty">No sales-call rows yet.</td></tr>'}</tbody></table></div>`;
+    <div class="tbl-wrap"><table class="t"><thead><tr><th>Closer</th><th class="n">Calls</th><th class="n">Showed</th><th class="n">Closes</th><th class="n">Close rate</th></tr></thead><tbody>${br.map((x) => `<tr><td>${h(x.closer)}</td><td class="n">${x.calls}</td><td class="n">${x.showed}</td><td class="n">${x.closes}</td><td class="n">${x.closeRate === null ? "–" : Math.round(x.closeRate * 100) + "%"}</td></tr>`).join("") || '<tr><td colspan="5" class="empty">No sales-call rows yet.</td></tr>'}</tbody></table></div>
+    <div class="section"><h2>Closer notes</h2><span class="muted small">2-line preview · open the drawer for the full GHL note</span></div>
+    <div class="tbl-wrap"><table class="t"><thead><tr><th>Prospect</th><th>Closer</th><th>Outcome</th><th>Notes</th></tr></thead><tbody>${saleRows.map((x) => `<tr><td><b>${h(x.name)}</b><div class="muted small">${h(sheetSerialToDate(x.date) || x.date || "")}</div></td><td>${h(x.closer || "–")}</td><td>${h(x.outcome || (yesish(x.closed) ? "Closed" : "Open"))}</td><td>${notesCell("sale", x.id, noteText(x))}</td></tr>`).join("") || '<tr><td colspan="4" class="empty">No closer rows yet.</td></tr>'}</tbody></table></div>`;
   } else if (view === "finance") {
     body = `${htsPeriodControls()}<p class="sub">Owner: ${h(ownerLine(["USR-008"]))}</p>
     <div class="tiles">${tile("Revenue booked", fmtMoney(f.revenue, true))}${tile("New cash", fmtMoney(f.newCash, true))}${tile("Recurring cash", fmtMoney(f.recurring, true))}${tile("Collection %", f.collectionRate === null ? "–" : Math.round(f.collectionRate * 100) + "%")}${tile("ROAS", f.roas === null ? "–" : f.roas.toFixed(2) + "x")}${tile("Cash ROAS", f.cashRoas === null ? "–" : f.cashRoas.toFixed(2) + "x")}${tile("Cashfree success", cf.success, fmtMoney(cf.successAmt, true))}${tile("Failed / refunded", (cf.failed + cf.refunded), cf.failed + " failed · " + cf.refunded + " refunded")}</div>
@@ -3231,7 +3448,9 @@ function pageHTS() {
     ${metricTilesTeam(sla)}
     <div class="notice" style="margin-top:16px">Sales Tracker Sheet ID: <b>${h(S.salesSheetId || DEFAULT_SETTINGS.salesSheetId)}</b>. ${isSheet() ? `<button class="sm" onclick="syncSalesNow()">Pull HTS Sales Tracker now</button>` : "Connect the Google Sheet to sync Pawan's HTS Sales Tracker tabs."} Sample December numbers load with sample data so every view works offline.</div>`;
   }
-  return `<div class="head"><div><h1>HTSyndicate</h1><p class="sub">Company executive view across ads, setting, sales, cash, delivery and team SLA. Amounts in ₹.</p></div><div class="row">${c ? `<button onclick="editClient('${h(c.id)}')">Edit HT Syndicate entry</button>` : ""}${empty ? `<button class="primary" onclick="loadSalesSample()">Load sales sample</button>` : ""}</div></div>
+  return `<div class="head"><div><h1>HTSyndicate</h1><p class="sub">Company executive view across ads, setting, sales, cash, delivery and team SLA. Amounts in ₹.</p></div><div class="row"><button class="primary" onclick="syncAllNow()">Sync All Now</button>${c ? `<button onclick="editClient('${h(c.id)}')">Edit HT Syndicate entry</button>` : ""}${empty ? `<button class="primary" onclick="loadSalesSample()">Load sales sample</button>` : ""}<a class="btn" href="#/settings" onclick="UI.filters.stab='connect'">Settings</a></div></div>
+  ${outdatedScriptBanner()}
+  ${htsSourceBar()}
   ${empty ? `<div class="notice warn">No HTS Sales Tracker rows yet. Load sample data, or connect the Sheet and pull Pawan's tracker.</div>` : ""}
   <div class="chips">${views.map(([v, l]) => `<button class="${view === v ? "on" : ""}" onclick="UI.htsView='${v}';rerender()">${l}</button>`).join("")}</div>
   ${body}`;
@@ -3244,7 +3463,24 @@ async function loadSalesSample() {
 async function syncSalesNow() {
   toast("Pulling HTS Sales Tracker…");
   try { const r = await api({ action: "syncSales" }); await loadAll(); rerender(); toast(r.result.error || `Synced ${r.result.rows || 0} sales-tracker rows`, !!r.result.error); }
-  catch (e) { toast(/unknown action/i.test(e.message) ? "Paste the new Code.gs and deploy a new version, then run setup." : e.message, true); }
+  catch (e) { if (/unknown action/i.test(e.message)) SCRIPT_OUTDATED = true; toast(/unknown action/i.test(e.message) ? "Paste the new Code.gs and deploy a new version, then run setup." : e.message, true); rerender(); }
+}
+async function syncAllNow() {
+  if (!isSheet()) return toast("Connect the Google Sheet first, then Sync All Now can pull GHL, Meta and the Sales Tracker.", true);
+  toast("Syncing GHL, Meta Ads and the HTS Sales Tracker…");
+  try {
+    const r = await api({ action: "syncAllSources" });
+    await loadAll(); rerender();
+    const x = r.result || {};
+    const bits = [];
+    if (x.ghl) bits.push(x.ghl.error ? "GHL: " + x.ghl.error : `GHL ${x.ghl.opportunities || 0} opportunities`);
+    if (x.meta) bits.push(x.meta.error ? "Meta: " + x.meta.error : `Meta ${x.meta.rows || 0} days`);
+    if (x.sales) bits.push(x.sales.error ? "Sheet: " + x.sales.error : `Sheet ${x.sales.rows || 0} rows`);
+    toast((x.errors && x.errors.length ? x.errors.join(" · ") : bits.join(" · ")) || "Sync finished", !!(x.errors && x.errors.length));
+  } catch (e) {
+    if (/unknown action/i.test(e.message)) { SCRIPT_OUTDATED = true; rerender(); return toast("The Sheet is still running the old script. Paste the new Code.gs, deploy a New version, then run setup.", true); }
+    toast(e.message, true);
+  }
 }
 
 // ====================== Results (client business performance) ======================
@@ -3600,6 +3836,16 @@ function pageSettings() {
   <div class="panel"><h2 style="margin-top:0">Meta (live ad data)</h2>
     <p class="muted small">Status: ${metaToken() ? '<b class="ok">Connected</b> in this browser' : "<b>Not connected</b>"}. The Meta token and each client's ad account are set up on the Meta integration page.</p>
     <div class="row" style="margin-top:14px"><button class="primary" onclick="location.hash='#/meta-connect'">Open Meta integration</button></div></div>
+  <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">HTS data sources</h2>
+    <p class="muted small">Tokens stay in Apps Script Script properties, never in this repo or the Sheet. Leave a token blank to keep the one already saved. GHL location <b>SRJJM Creations PVT LTD</b> and pipeline <b>HTS | ₹199 Strategy Call Booking Funnel</b> are the defaults. Meta HTS sync is locked to <b>act_852524426835843</b>.</p>
+    <div class="kv">
+      <label><b>GHL API token</b><div class="help">${isSheet() ? (GHL ? "A token is already saved on the Sheet." : "Not saved yet.") : "Connect the Google Sheet first."} Private Integration token with opportunities.readonly.</div></label><input type="password" id="k_ghlToken" placeholder="${GHL ? "saved · paste a new token to replace" : "paste GHL token"}" autocomplete="off">
+      <label><b>GHL Location ID</b></label><input type="text" id="k_ghlLocationId" value="${h(SOURCE_META.ghlLocationId || S.ghlLocationId || DEFAULT_SETTINGS.ghlLocationId)}">
+      <label><b>GHL Pipeline ID</b></label><input type="text" id="k_ghlPipelineId" value="${h(SOURCE_META.ghlPipelineId || S.ghlPipelineId || DEFAULT_SETTINGS.ghlPipelineId)}">
+      <label><b>Meta token (Sheet sync)</b><div class="help">${META_TOKEN ? "A META_TOKEN is already saved on the Sheet." : "Needed for hourly HTS ads sync."}</div></label><input type="password" id="k_metaToken" placeholder="${META_TOKEN ? "saved · paste a new token to replace" : "paste Meta system-user token"}" autocomplete="off">
+      <label><b>HTS Sales Tracker Sheet ID</b></label><input type="text" id="k_salesSheetId" value="${h(S.salesSheetId || DEFAULT_SETTINGS.salesSheetId)}">
+    </div>
+    <div class="row" style="margin-top:14px">${isSheet() ? `<button class="primary" onclick="saveSourceKeys()">Save source keys</button><button onclick="syncAllNow()">Sync All Now</button>` : `<span class="muted small">Connect the Google Sheet to save these keys on the script.</span>`}</div></div>
   <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">Onboarding form → new clients</h2>
     <p class="muted small">${isSheet() ? "The Google Sheet's script checks the onboarding form every 15 minutes and adds each new response as a client, with the Onboarding form step ticked at the time they submitted. " : ""}This page also checks the form while it is open, using the same link as the Foundation Builder's Google Form sync. ${formSync().url ? `<b class="ok">Connected</b>. Last checked: ${h(localStorage.getItem("dt_form_checked") ? new Date(localStorage.getItem("dt_form_checked")).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "never")}.` : "<b>Not connected in this browser.</b>"}</p>
     <div class="kv"><label><b>Form sync web app URL</b></label><input type="url" id="f_url" value="${h(formSync().url)}" placeholder="https://script.google.com/macros/s/…/exec">
@@ -3726,6 +3972,26 @@ async function pushLocalToSheet() {
   toast("Copying…");
   for (const t of TABLE_NAMES) if ((local[t] || []).length) { DB[t] = DB[t].filter((r) => !local[t].some((x) => x.id === r.id)); await saveRecs(t, local[t]); }
   await synced(); await delLocal("dt_db"); await loadAll(); render(); toast("Copied to the Sheet");
+}
+async function saveSourceKeys() {
+  if (!isSheet()) return toast("Connect the Google Sheet first.", true);
+  const keys = {
+    ghlToken: (document.getElementById("k_ghlToken") || {}).value || "",
+    ghlLocationId: (document.getElementById("k_ghlLocationId") || {}).value || "",
+    ghlPipelineId: (document.getElementById("k_ghlPipelineId") || {}).value || "",
+    metaToken: (document.getElementById("k_metaToken") || {}).value || "",
+    salesSheetId: (document.getElementById("k_salesSheetId") || {}).value || "",
+  };
+  S.ghlLocationId = keys.ghlLocationId.trim(); S.ghlPipelineId = keys.ghlPipelineId.trim(); S.salesSheetId = keys.salesSheetId.trim();
+  await saveSettings();
+  try {
+    const r = await api({ action: "setSourceKeys", keys });
+    GHL = !!(r.result && r.result.ghl); META_TOKEN = !!(r.result && r.result.meta) || META_TOKEN;
+    toast("Source keys saved on the Sheet script"); rerender();
+  } catch (e) {
+    if (/unknown action/i.test(e.message)) { SCRIPT_OUTDATED = true; return toast("Paste the new Code.gs, deploy a New version, then run setup.", true); }
+    toast(e.message, true);
+  }
 }
 async function saveSettingsForm() {
   ["agencyName", "ownerEmail", "trackerUrl", "salesSheetId"].forEach((k) => { const el = document.getElementById("s_" + k); if (el) S[k] = el.value.trim(); });

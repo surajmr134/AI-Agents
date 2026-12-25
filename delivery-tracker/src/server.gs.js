@@ -9,12 +9,15 @@
 //   4. Deploy > New deployment > Web app. Execute as: Me. Who has access: Anyone. Copy the Web app URL.
 //   5. Open the tracker, go to Settings > Connection, paste the URL and the passcode.
 //   6. Optional, Meta ads: Project Settings > Script properties > add META_TOKEN = your Meta system-user token.
+//      HTSyndicate Marketing uses act_852524426835843 only (never GRYD CO act_230070519735025).
+//   6b. Optional, GoHighLevel: add GHL_API_TOKEN. Defaults: GHL_LOCATION_ID=jx2ii2eT5tFVIa9Hi8Lt, GHL_PIPELINE_ID=VSU3QJFyvf0qTEPZNZYw.
 //   7. Optional, Zoom attendance: add ZOOM_ACCOUNT_ID, ZOOM_CLIENT_ID, ZOOM_CLIENT_SECRET (a Server-to-Server OAuth app with the
 //      scopes user:read:list_users:admin, meeting:read:list_meetings:admin, meeting:read:list_past_instances:admin,
 //      meeting:read:past_meeting:admin, meeting:read:list_past_participants:admin; plus report:read:list_meetings:admin
 //      if your plan offers it, which also catches instant meetings).
 //   8. Onboarding form: new responses become clients on their own. FORM_ID (script property) defaults to the HT Syndicate form.
-// Jobs set up by "setup": Meta ~7 AM, Zoom every 3 hours, onboarding form every 15 minutes, reminders + daily team nudge ~9 AM.
+// Jobs set up by "setup": Meta ~7 AM, Zoom every 3 hours, onboarding form every 15 minutes, reminders + daily team nudge ~9 AM,
+// HTS Sales Tracker ~8 AM, and hourly GHL + Meta Ads + HTS Sales Tracker via syncAllSources.
 // After pasting a new version of this file, run "setup" once more (it keeps your data and passcode).
 // ===================================================================================
 
@@ -44,6 +47,8 @@ function onOpen() {
     .addItem("Pull onboarding form now", "syncForm")
     .addItem("Pull Cashfree payments now", "syncCashfreeNow")
     .addItem("Pull HTS Sales Tracker now", "syncSales")
+    .addItem("Pull GHL sales now", "syncGHL")
+    .addItem("Sync all HTS sources now", "syncAllSources")
     .addItem("Send due reminders now", "runReminders")
     .addItem("Show passcode", "showPasscode")
     .addToUi();
@@ -69,6 +74,10 @@ function setup() {
   ScriptApp.newTrigger("runReminders").timeBased().everyDays(1).atHour(9).create();
   ScriptApp.newTrigger("syncForm").timeBased().everyMinutes(15).create();
   ScriptApp.newTrigger("syncSales").timeBased().everyDays(1).atHour(8).create();
+  ScriptApp.newTrigger("syncAllSources").timeBased().everyHours(1).create();
+  if (!props().getProperty("GHL_LOCATION_ID")) props().setProperty("GHL_LOCATION_ID", GHL_DEFAULT_LOCATION_ID);
+  if (!props().getProperty("GHL_PIPELINE_ID")) props().setProperty("GHL_PIPELINE_ID", GHL_DEFAULT_PIPELINE_ID);
+  if (!props().getProperty("HTS_META_ACCOUNT")) props().setProperty("HTS_META_ACCOUNT", HTS_META_ACCOUNT);
   try { ScriptApp.newTrigger("onOpen").forSpreadsheet(book).onOpen().create(); } catch (e) { Logger.log("No Sheet menu (" + e.message + ")"); }
   Logger.log("Setup done. Passcode: " + props().getProperty("PASSCODE"));
   alertUi("Setup done.\n\nPasscode for the tracker: " + props().getProperty("PASSCODE") + "\n\nNext: Deploy > New deployment > Web app (Execute as Me, Anyone).");
@@ -164,7 +173,14 @@ function doGet(e) {
   try {
     var role = checkKey(e.parameter.key);
     var teamKeys = {}; try { teamKeys = role === "full" ? JSON.parse(props().getProperty("TEAM_KEYS") || "{}") : {}; } catch (e2) { teamKeys = {}; }
-    return json({ ok: true, data: readAll(), metaToken: !!props().getProperty("META_TOKEN"), cashfree: !!props().getProperty("CASHFREE_CLIENT_ID"), zoom: !!props().getProperty("ZOOM_CLIENT_ID"), teamKeys: teamKeys });
+    return json({
+      ok: true, data: readAll(), metaToken: !!props().getProperty("META_TOKEN"), cashfree: !!props().getProperty("CASHFREE_CLIENT_ID"),
+      zoom: !!props().getProperty("ZOOM_CLIENT_ID"), ghl: !!props().getProperty("GHL_API_TOKEN"), teamKeys: teamKeys,
+      scriptVersion: 3, lastSync: lastSyncStatus(),
+      ghlLocationId: props().getProperty("GHL_LOCATION_ID") || GHL_DEFAULT_LOCATION_ID,
+      ghlPipelineId: props().getProperty("GHL_PIPELINE_ID") || GHL_DEFAULT_PIPELINE_ID,
+      htsMetaAccount: "act_" + htsMetaAccountId(props().getProperty("HTS_META_ACCOUNT") || HTS_META_ACCOUNT),
+    });
   } catch (err) { return json({ ok: false, error: String(err.message || err) }); }
 }
 
@@ -206,6 +222,13 @@ function doPost(e) {
     if (b.action === "syncForm") { lock.releaseLock(); return json({ ok: true, result: syncForm() }); }
     if (b.action === "syncMeta") { lock.releaseLock(); return json({ ok: true, result: syncMeta(b.days) }); }
     if (b.action === "syncSales") { lock.releaseLock(); return json({ ok: true, result: syncSales() }); }
+    if (b.action === "syncGHL") { lock.releaseLock(); return json({ ok: true, result: syncGHL() }); }
+    if (b.action === "syncHtsMeta") { lock.releaseLock(); return json({ ok: true, result: syncHtsMeta(b.days) }); }
+    if (b.action === "syncAllSources") { lock.releaseLock(); return json({ ok: true, result: syncAllSources() }); }
+    if (b.action === "setSourceKeys") {
+      if (role !== "full") throw new Error("Not allowed");
+      return json({ ok: true, result: setSourceKeys(b.keys || {}) });
+    }
     throw new Error("Unknown action " + b.action);
   } catch (err) { return json({ ok: false, error: String(err.message || err) }); }
   finally { try { lock.releaseLock(); } catch (e2) {} }
@@ -290,7 +313,8 @@ function syncMeta(days) {
   });
   upsertMany("meta", rows);
   patchClients(funds);
-  return { rows: rows.length, errors: errors };
+  var hts = syncHtsMeta(back);
+  return { rows: rows.length, errors: errors.concat(hts.errors || []), hts: hts };
 }
 
 // ---------- Zoom attendance (every 3 hours) ----------
@@ -605,7 +629,9 @@ function syncSales() {
       tab.rows.forEach(function (r) {
         var date = sheetSerialToDate(salesCell(r, map, "date"));
         if (!date || /total/i.test(String(salesCell(r, map, "date")))) return;
-        recs.push({ id: "htsd_" + date, date: date, adSpend: salesCell(r, map, "adSpend"), leads: salesCell(r, map, "leads"), cpl: salesCell(r, map, "cpl"), impressions: salesCell(r, map, "impressions"), reach: salesCell(r, map, "reach"), clicks: salesCell(r, map, "clicks"), cpc: salesCell(r, map, "cpc"), lpConv: salesCell(r, map, "lpConv"), autoCalls: salesCell(r, map, "autoCalls"), costPerAuto: salesCell(r, map, "costPerAuto"), callsBooked: salesCell(r, map, "callsBooked"), costPerCall: salesCell(r, map, "costPerCall"), tsTaken: salesCell(r, map, "tsTaken"), ssBooked: salesCell(r, map, "ssBooked"), ssTaken: salesCell(r, map, "ssTaken"), offered: salesCell(r, map, "offered"), triageNoShows: salesCell(r, map, "triageNoShows"), salesNoShows: salesCell(r, map, "salesNoShows"), cancelled: salesCell(r, map, "cancelled"), closes: salesCell(r, map, "closes"), cpa: salesCell(r, map, "cpa"), revenue: salesCell(r, map, "revenue"), newCash: salesCell(r, map, "newCash"), recurring: salesCell(r, map, "recurring"), clients: salesCell(r, map, "clients") });
+        var rec = { id: "htsd_" + date, date: date, adSpend: salesCell(r, map, "adSpend"), leads: salesCell(r, map, "leads"), cpl: salesCell(r, map, "cpl"), impressions: salesCell(r, map, "impressions"), reach: salesCell(r, map, "reach"), clicks: salesCell(r, map, "clicks"), cpc: salesCell(r, map, "cpc"), lpConv: salesCell(r, map, "lpConv"), autoCalls: salesCell(r, map, "autoCalls"), costPerAuto: salesCell(r, map, "costPerAuto"), callsBooked: salesCell(r, map, "callsBooked"), costPerCall: salesCell(r, map, "costPerCall"), tsTaken: salesCell(r, map, "tsTaken"), ssBooked: salesCell(r, map, "ssBooked"), ssTaken: salesCell(r, map, "ssTaken"), offered: salesCell(r, map, "offered"), triageNoShows: salesCell(r, map, "triageNoShows"), salesNoShows: salesCell(r, map, "salesNoShows"), cancelled: salesCell(r, map, "cancelled"), closes: salesCell(r, map, "closes"), cpa: salesCell(r, map, "cpa"), revenue: salesCell(r, map, "revenue"), newCash: salesCell(r, map, "newCash"), recurring: salesCell(r, map, "recurring"), clients: salesCell(r, map, "clients") };
+        if (dailyRowBlank(rec)) return;
+        recs.push(rec);
       });
       if (recs.length) { upsertMany("hts_daily", recs); n += recs.length; }
     } else if (/^Sales\s*-/i.test(title) && !/old/i.test(title)) {
@@ -631,5 +657,163 @@ function syncSales() {
     }
   });
   notes.push("Opened " + book.getName());
+  markSync("sales");
   return { rows: n, sheetId: id, notes: notes };
+}
+
+// ---------- source keys, last-sync stamps, GHL, HTS Meta ----------
+var SCRIPT_VERSION = 3;
+function lastSyncStatus() {
+  var p = props();
+  return {
+    ghl: p.getProperty("LAST_SYNC_GHL") || "",
+    meta: p.getProperty("LAST_SYNC_META_HTS") || "",
+    sales: p.getProperty("LAST_SYNC_SALES") || "",
+    cashfree: p.getProperty("LAST_SYNC_CASHFREE") || p.getProperty("CF_LAST") || "",
+    all: p.getProperty("LAST_SYNC_ALL") || "",
+  };
+}
+function markSync(which) {
+  var now = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || "Asia/Kolkata", "yyyy-MM-dd HH:mm");
+  if (which === "ghl") props().setProperty("LAST_SYNC_GHL", now);
+  if (which === "meta") props().setProperty("LAST_SYNC_META_HTS", now);
+  if (which === "sales") props().setProperty("LAST_SYNC_SALES", now);
+  if (which === "cashfree") props().setProperty("LAST_SYNC_CASHFREE", now);
+  if (which === "all") props().setProperty("LAST_SYNC_ALL", now);
+  return now;
+}
+function setSourceKeys(keys) {
+  keys = keys || {};
+  if (keys.ghlToken) props().setProperty("GHL_API_TOKEN", String(keys.ghlToken).trim());
+  if (keys.ghlLocationId) props().setProperty("GHL_LOCATION_ID", String(keys.ghlLocationId).trim());
+  if (keys.ghlPipelineId) props().setProperty("GHL_PIPELINE_ID", String(keys.ghlPipelineId).trim());
+  if (keys.metaToken) props().setProperty("META_TOKEN", String(keys.metaToken).trim());
+  if (keys.salesSheetId) props().setProperty("SALES_SHEET_ID", String(keys.salesSheetId).trim());
+  props().setProperty("HTS_META_ACCOUNT", HTS_META_ACCOUNT);
+  return { ghl: !!props().getProperty("GHL_API_TOKEN"), meta: !!props().getProperty("META_TOKEN"), salesSheetId: salesSheetId() };
+}
+function ghlHeaders() {
+  return { Authorization: "Bearer " + props().getProperty("GHL_API_TOKEN"), Version: "2021-07-28", Accept: "application/json" };
+}
+function ghlGet(path) {
+  var res = UrlFetchApp.fetch("https://services.leadconnectorhq.com" + path, { headers: ghlHeaders(), muteHttpExceptions: true });
+  var body = JSON.parse(res.getContentText() || "{}");
+  if (res.getResponseCode() >= 300) throw new Error("GHL " + path.split("?")[0] + ": " + (body.message || body.error || res.getResponseCode()));
+  return body;
+}
+function ghlLocationId() { return props().getProperty("GHL_LOCATION_ID") || GHL_DEFAULT_LOCATION_ID; }
+function ghlPipelineId() { return props().getProperty("GHL_PIPELINE_ID") || GHL_DEFAULT_PIPELINE_ID; }
+function ghlStageMap() {
+  var map = {}, pipelineName = "HTS | ₹199 Strategy Call Booking Funnel";
+  try {
+    var body = ghlGet("/opportunities/pipelines?locationId=" + encodeURIComponent(ghlLocationId()));
+    (body.pipelines || []).forEach(function (p) {
+      if (p.id !== ghlPipelineId()) return;
+      pipelineName = p.name || pipelineName;
+      (p.stages || []).forEach(function (s) { map[s.id] = s.name; });
+    });
+  } catch (e) { Logger.log("GHL pipelines: " + e.message); }
+  Object.keys(GHL_HTS_STAGES).forEach(function (id) { if (!map[id]) map[id] = GHL_HTS_STAGES[id]; });
+  return { map: map, name: pipelineName };
+}
+function ghlUserMap() {
+  var map = {};
+  try {
+    var body = ghlGet("/users/?locationId=" + encodeURIComponent(ghlLocationId()));
+    (body.users || []).forEach(function (u) { map[u.id] = u.name || [u.firstName, u.lastName].filter(String).join(" ") || u.email || u.id; });
+  } catch (e) { Logger.log("GHL users: " + e.message); }
+  return map;
+}
+function ghlFetchOpportunities() {
+  var out = [], startAfter = "", startAfterId = "", guard = 0;
+  do {
+    var q = "/opportunities/search?locationId=" + encodeURIComponent(ghlLocationId()) +
+      "&pipelineId=" + encodeURIComponent(ghlPipelineId()) +
+      "&getNotes=true&limit=100&status=all";
+    if (startAfter && startAfterId) q += "&startAfter=" + encodeURIComponent(startAfter) + "&startAfterId=" + encodeURIComponent(startAfterId);
+    var body = ghlGet(q);
+    out = out.concat(body.opportunities || []);
+    var meta = body.meta || {};
+    startAfter = meta.startAfter || "";
+    startAfterId = meta.startAfterId || "";
+    guard++;
+  } while (startAfter && startAfterId && (body.opportunities || []).length && guard < 50);
+  return out;
+}
+function replacePrefixed(table, prefix, recs) {
+  var keep = {};
+  recs.forEach(function (r) { keep[r.id] = 1; });
+  deleteRowsWhere(table, function (r) { return String(r.id || "").indexOf(prefix) !== 0 || keep[r.id]; });
+  if (recs.length) upsertMany(table, recs);
+}
+function syncGHL() {
+  if (!props().getProperty("GHL_API_TOKEN")) return { error: "No GHL_API_TOKEN script property set. Add it in Settings or Apps Script → Script properties." };
+  try {
+    var stages = ghlStageMap();
+    var users = ghlUserMap();
+    var opps = ghlFetchOpportunities();
+    var mapped = mapGhlOpportunities(opps, stages.map, users, stages.name);
+    replacePrefixed("hts_bookings", "ghlb_", mapped.hts_bookings);
+    replacePrefixed("hts_leads", "ghll_", mapped.hts_leads);
+    replacePrefixed("hts_sales", "ghls_", mapped.hts_sales);
+    markSync("ghl");
+    return { opportunities: opps.length, bookings: mapped.hts_bookings.length, leads: mapped.hts_leads.length, sales: mapped.hts_sales.length, pipelineId: ghlPipelineId(), locationId: ghlLocationId() };
+  } catch (e) { return { error: String(e.message || e) }; }
+}
+function mergeHtsDailyMeta(existing, patch) {
+  var o = {};
+  SCHEMA.hts_daily.forEach(function (k) { o[k] = existing && existing[k] !== undefined ? existing[k] : ""; });
+  ["adSpend", "impressions", "reach", "clicks", "cpc", "leads", "cpl", "lpConv"].forEach(function (k) {
+    if (patch[k] !== undefined && patch[k] !== "") o[k] = patch[k];
+  });
+  o.id = patch.id; o.date = patch.date;
+  return o;
+}
+function syncHtsMeta(days) {
+  var token = props().getProperty("META_TOKEN");
+  if (!token) return { error: "No META_TOKEN script property set", rows: 0, errors: [] };
+  var db = readAll();
+  var S = settingsFrom(db);
+  var today = todayStr(S);
+  var back = num(days) || 35;
+  var since = addDays(today, -back), until = today;
+  var acct = htsMetaAccountId(props().getProperty("HTS_META_ACCOUNT") || HTS_META_ACCOUNT);
+  if (acct === "230070519735025") return { error: "HTS Meta sync is restricted to act_852524426835843", rows: 0, errors: [] };
+  var byDate = {};
+  (db.hts_daily || []).forEach(function (r) { var d = sheetSerialToDate(r.date) || r.date; if (d) byDate[d] = r; });
+  var recs = [], errors = [];
+  var url = "https://graph.facebook.com/" + (S.metaApiVersion || "v26.0") + "/act_" + acct + "/insights" +
+    "?level=account&time_increment=1&fields=spend,impressions,reach,clicks,cpc,actions" +
+    "&time_range=" + encodeURIComponent(JSON.stringify({ since: since, until: until })) +
+    "&limit=500&access_token=" + encodeURIComponent(token);
+  try {
+    while (url) {
+      var res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+      var body = JSON.parse(res.getContentText());
+      if (body.error) throw new Error(body.error.message);
+      (body.data || []).forEach(function (d) {
+        var date = d.date_start;
+        var spend = num(d.spend), clicks = num(d.clicks), leads = pickAction(d.actions, LEAD_TYPES);
+        var patch = {
+          id: "htsd_" + date, date: date, adSpend: spend, impressions: num(d.impressions), reach: num(d.reach), clicks: clicks,
+          cpc: d.cpc !== undefined ? num(d.cpc) : (clicks ? spend / clicks : ""),
+          leads: leads, cpl: leads ? spend / leads : "", lpConv: clicks ? leads / clicks : "",
+        };
+        recs.push(mergeHtsDailyMeta(byDate[date], patch));
+      });
+      url = body.paging && body.paging.next ? body.paging.next : null;
+    }
+  } catch (e) { errors.push(e.message); }
+  if (recs.length) upsertMany("hts_daily", recs);
+  if (!errors.length) markSync("meta");
+  return { rows: recs.length, account: "act_" + acct, errors: errors };
+}
+function syncAllSources() {
+  var out = { sales: null, meta: null, ghl: null, cashfree: null, errors: [] };
+  try { out.sales = syncSales(); if (out.sales && out.sales.error) out.errors.push("Sales: " + out.sales.error); } catch (e) { out.errors.push("Sales: " + e.message); }
+  try { out.meta = syncHtsMeta(35); if (out.meta && out.meta.error) out.errors.push("Meta: " + out.meta.error); } catch (e) { out.errors.push("Meta: " + e.message); }
+  try { out.ghl = syncGHL(); if (out.ghl && out.ghl.error) out.errors.push("GHL: " + out.ghl.error); } catch (e) { out.errors.push("GHL: " + e.message); }
+  try { if (props().getProperty("CASHFREE_CLIENT_ID")) { out.cashfree = syncCashfree(false); markSync("cashfree"); } } catch (e) { out.errors.push("Cashfree: " + e.message); }
+  markSync("all");
+  return out;
 }
