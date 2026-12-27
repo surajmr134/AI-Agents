@@ -1723,57 +1723,61 @@ function htsMetaBlock(c) {
   if (!daily.length) return head + note + (noAccess ? "" : `<div class="notice">No numbers yet for this ad account. ${metaToken() ? `<button class="sm" onclick="metaPull()">Pull now</button>` : `<a href="#/meta-connect">Connect Meta</a> to pull them.`}</div>`);
   return head + note + periodControls() + metricTiles(rows, META_METRICS, CC_KEYS).replace('class="tiles"', 'class="tiles cc-tiles"') + `<div style="margin-top:16px">${ccCharts(rows)}</div>`;
 }
-function htsDaily() {
-  const base = (DB.hts_daily || []).map((r) => Object.assign({}, r, { date: sheetSerialToDate(r.date) || (isDate(normDate(r.date)) ? normDate(r.date) : "") })).filter((r) => r.date);
-  return htsLiveFill(base).filter((r) => !dailyRowBlank(r)).sort((a, b) => (a.date < b.date ? -1 : 1));
-}
-// IST calendar day of a Cashfree row's time (sheet exports wrap it in quotes).
+// HTS company numbers come only from the live systems (Suraj, 27 Dec: the HTS Sales Tracker sheet is no longer kept):
+// marketing from Meta Ads Manager (the HT Syndicate entry's ad account), sales from GHL, cash from Cashfree.
+// A deal marked Closed - Won in GHL with no Cashfree payment from that contact was paid into the bank account.
 function cfDay(r) {
   const t = String((r && r.time) || "").replace(/"/g, "").trim(); if (!t) return "";
   const d = new Date(t); if (isNaN(d.getTime())) return normDate(t.slice(0, 10));
   return new Date(d.getTime() + 330 * 60e3).toISOString().slice(0, 10);
 }
-// The HTS Sales Tracker sheet is filled in by hand and lags. For every day after its last filled row, build the day
-// straight from the live sources: Meta (spend, leads), GHL (closes and deal value) and Cashfree (cash from fee-sized payments).
-const SHEET_FIELDS = ["autoCalls", "callsBooked", "tsTaken", "ssBooked", "closes", "revenue", "newCash", "recurring"];
-function htsSheetLast(rows) {
-  return rows.filter((r) => SHEET_FIELDS.some((k) => r[k] !== "" && r[k] !== undefined && r[k] !== null)).map((r) => r.date).sort().pop() || "";
-}
-function htsLiveFill(rows) {
-  const last = htsSheetLast(rows);
-  if (!last || last >= TODAY) return rows;
-  const byDate = {}; rows.forEach((r) => (byDate[r.date] = r));
-  const c = htsClient(), meta = c ? byClient(DB, "meta", c.id) : [];
-  const min = S.cashfreeMinAmount !== undefined && S.cashfreeMinAmount !== "" ? num(S.cashfreeMinAmount) : 5000;
-  const val = {}; (DB.hts_bookings || []).forEach((b) => { if (/^ghlb_/.test(b.id)) val[String(b.id).slice(5)] = num(b.leadValue); });
-  const wins = (DB.hts_sales || []).filter((r) => /^ghls_/.test(r.id) && yesish(r.closed));
-  // Cashfree cash per day: the API rows in hts_cashfree when that day has them; otherwise what the tracker already
-  // pulled from Cashfree into client payments (fee-line slots marked Cashfree, plus payments not yet matched to a client).
-  const cfRows = cashfreeUnique(DB.hts_cashfree || []).filter((r) => String(r.status || "").toUpperCase() === "SUCCESS" && num(r.txnAmount || r.amount) >= min);
-  const apiDays = {}; cfRows.forEach((r) => { if (/^cfapi_/.test(r.id)) apiDays[cfDay(r)] = 1; });
-  const payCash = {};
+function cfMin() { return S.cashfreeMinAmount !== undefined && S.cashfreeMinAmount !== "" ? num(S.cashfreeMinAmount) : 5000; }
+// Successful Cashfree payments: the API rows the script writes (cfapi_), plus any payment the tracker pulled into client
+// payments before that table existed (same Cashfree payment id is counted once).
+function cfPayments() {
+  const api = (DB.hts_cashfree || []).filter((r) => /^cfapi_/.test(r.id) && String(r.status || "").toUpperCase() === "SUCCESS")
+    .map((r) => ({ id: String(r.id).slice(6), date: cfDay(r), amount: num(r.txnAmount || r.amount), phone: phone10(r.phone), email: "", mode: r.mode || "" }));
+  const seen = {}; api.forEach((x) => (seen[x.id] = 1));
+  const fromPays = [];
   (DB.payments || []).forEach((p) => {
-    if (p.kind === "ignored") return;
-    if (/^p_cf_/.test(String(p.id)) && !p.clientId) { const d = normDate(p.paidDate); if (d) payCash[d] = (payCash[d] || 0) + num(p.paidAmount || p.amount); return; }
-    paymentSlots(p).forEach((sl) => { if (/cashfree/i.test(sl.method || "")) { const d = normDate(sl.date); if (d) payCash[d] = (payCash[d] || 0) + num(sl.amount); } });
+    const m = String(p.notes || "").match(/payment (\d+)/g) || [];
+    if (/^p_cf_/.test(String(p.id)) && p.kind !== "ignored" && !seen[String(p.id).slice(5)]) {
+      const bits = String(p.description || "").split(" · ");
+      fromPays.push({ id: String(p.id).slice(5), date: normDate(p.paidDate), amount: num(p.paidAmount || p.amount), phone: phone10(bits.find((b) => phone10(b)) || ""), email: (bits.find((b) => /@/.test(b)) || "").trim().toLowerCase(), cid: p.clientId });
+    }
+    paymentSlots(p).forEach((sl) => { if (/cashfree/i.test(sl.method || "") && !/^p_cf_/.test(String(p.id))) { const tag = (String(p.notes || "").match(/payment (\d+)/) || [])[1]; if (tag && seen[tag]) return; fromPays.push({ id: "slot_" + p.id + "_" + sl.date, date: normDate(sl.date), amount: num(sl.amount), cid: p.clientId }); } });
   });
-  const out = rows.filter((r) => r.date <= last);
-  for (let d = addDays(last, 1); d <= TODAY; d = addDays(d, 1)) {
-    const r = Object.assign({ id: "live_" + d, date: d }, byDate[d] || {}, { _live: true });
-    const m = meta.filter((x) => normDate(x.date) === d);
-    if (!num(r.adSpend) && m.length) { r.adSpend = sum(m, "spend"); r.impressions = sum(m, "impressions"); r.reach = sum(m, "reach"); r.clicks = sum(m, "clicks"); r.leads = sum(m, "leads"); }
-    const w = wins.filter((x) => normDate(x.date) === d);
-    r.closes = w.length; r.revenue = sum(w, (x) => val[String(x.id).slice(5)] || 0);
-    r.newCash = apiDays[d] ? sum(cfRows.filter((x) => cfDay(x) === d), (x) => num(x.txnAmount || x.amount)) : num(payCash[d]);
-    r.clients = w.map((x) => x.name).filter(Boolean).join(" | ");
-    out.push(r);
-  }
-  return out;
+  return api.concat(fromPays).filter((x) => x.date);
+}
+function htsWins() {
+  const val = {}, contact = {};
+  (DB.hts_bookings || []).forEach((b) => { if (/^ghlb_/.test(b.id)) { const k = String(b.id).slice(5); val[k] = num(b.leadValue); contact[k] = b; } });
+  const pays = cfPayments().filter((x) => x.amount >= 1000);
+  return (DB.hts_sales || []).filter((r) => /^ghls_/.test(r.id) && yesish(r.closed)).map((r) => {
+    const k = String(r.id).slice(5), b = contact[k] || {};
+    const ph = phone10(r.contact || b.phone), em = String(r.email || b.email || "").trim().toLowerCase();
+    const cid = (clientMatcher(DB))(r.name, em);
+    const cf = pays.filter((x) => (ph && x.phone === ph) || (em && x.email === em) || (cid && x.cid === cid));
+    return { id: k, date: normDate(r.date), name: r.name, value: val[k] || 0, cashfree: sum(cf, "amount"), bank: !cf.length, closer: r.closer };
+  });
+}
+function htsDaily() {
+  const days = {};
+  const day = (d) => days[d] || (days[d] = { id: "live_" + d, date: d, adSpend: 0, impressions: 0, reach: 0, clicks: 0, leads: 0, autoCalls: 0, callsBooked: 0, tsTaken: 0, ssBooked: 0, ssTaken: 0, offered: 0, triageNoShows: 0, salesNoShows: 0, cancelled: 0, closes: 0, revenue: 0, newCash: 0, recurring: 0, bankDeals: 0, clients: "" });
+  const c = htsClient();
+  (c ? byClient(DB, "meta", c.id) : []).forEach((m) => { const d = normDate(m.date); if (!isDate(d)) return; const r = day(d); r.adSpend += num(m.spend); r.impressions += num(m.impressions); r.reach += num(m.reach); r.clicks += num(m.clicks); r.leads += num(m.leads); });
+  (DB.hts_bookings || []).filter((b) => /^ghlb_/.test(b.id)).forEach((b) => { const d = normDate(b.createdOn); if (isDate(d) && /appointment|hot lead|dnp|dnr|busy|no show|wrong number|setter call|qualified|nurture|closed/i.test(b.stage)) { day(d).callsBooked++; day(d).autoCalls++; } });
+  (DB.hts_sales || []).filter((r) => /^ghls_/.test(r.id)).forEach((x) => { const d = normDate(x.date); if (!isDate(d)) return; const r = day(d);
+    if (yesish(x.tShowed)) r.tsTaken++; else if (/^no$/i.test(x.tShowed)) r.triageNoShows++;
+    if (yesish(x.sBooked)) r.ssBooked++; if (yesish(x.sShowed)) { r.ssTaken++; r.offered++; } else if (/^no$/i.test(x.sShowed)) r.salesNoShows++; });
+  const min = cfMin();
+  cfPayments().filter((x) => x.amount >= min).forEach((x) => { day(x.date).newCash += x.amount; });
+  htsWins().forEach((w) => { if (!isDate(w.date)) return; const r = day(w.date); r.closes++; r.revenue += w.value; if (w.bank) r.bankDeals++; r.clients += (r.clients ? " | " : "") + w.name + (w.bank ? " (bank)" : ""); });
+  return Object.values(days).filter((r) => r.date <= TODAY && !dailyRowBlank(r)).sort((a, b) => (a.date < b.date ? -1 : 1));
 }
 function htsLiveNote() {
-  const last = htsSheetLast((DB.hts_daily || []).map((r) => Object.assign({}, r, { date: sheetSerialToDate(r.date) || normDate(r.date) })));
-  if (!last || last >= TODAY) return "";
-  return `<div class="notice">The HTS Sales Tracker sheet is filled up to <b>${fmtDate(last)}</b>. Days after that come straight from the live sources: ad spend and leads from Meta, closes and deal value from GHL (Closed - Won), and new cash from Cashfree payments of ${fmtMoney(S.cashfreeMinAmount !== undefined && S.cashfreeMinAmount !== "" ? num(S.cashfreeMinAmount) : 5000)} or more. UPI or bank transfers outside Cashfree only show once they're added to the sheet.</div>`;
+  const wins = htsWins().filter((w) => w.bank && inPeriod(w.date, htsPeriodKey(), UI.htsGran || "month"));
+  return `<div class="notice">Live from the source systems only: marketing from Meta Ads Manager, sales from GHL, cash from Cashfree (payments of ${fmtMoney(cfMin())} or more count as new cash).${wins.length ? ` <b>${wins.length} deal${wins.length > 1 ? "s" : ""}</b> marked Won in GHL this period have no Cashfree payment, so they were paid to the bank account: ${wins.map((w) => h(w.name) + " (" + fmtMoney(w.value, true) + ")").join(", ")}. Log those amounts on the client's Payments tab to count them as cash.` : ""}</div>`;
 }
 function htsBookings() { return preferGhlRows(DB.hts_bookings, "ghlb_"); }
 function htsLeads() { return preferGhlRows(DB.hts_leads, "ghll_"); }
@@ -1803,20 +1807,14 @@ function sourceChip(ok, label, detail) {
 }
 function htsSourceBar() {
   const sheetOn = isSheet();
-  const salesN = (DB.hts_daily || []).length;
-  const cfN = (DB.hts_cashfree || []).length;
   const ghlOk = sheetOn && GHL;
-  const metaOk = sheetOn && META_TOKEN;
-  const salesOk = sheetOn && salesN > 0;
-  const finOk = sheetOn && (CASHFREE || cfN > 0);
   return `<div class="src-bar">
-    <div class="src-head"><div><b>Data Sources & Auto-Sync Status</b><div class="muted small">Hourly GHL, Meta Ads, Cashfree and HTS Sales Tracker sync once the Sheet script is deployed.</div>${((LAST_SYNC.errors || {}).errors || []).length ? `<div class="small down" style="margin-top:4px">Last automatic run (${h(fmtSyncAt(LAST_SYNC.errors.at))}) reported: ${LAST_SYNC.errors.errors.map(h).join(" · ")}</div>` : ""}</div>
+    <div class="src-head"><div><b>Data Sources & Auto-Sync Status</b><div class="muted small">Sales from GHL, cash from Cashfree, marketing from Meta Ads Manager. Synced automatically every hour.</div>${((LAST_SYNC.errors || {}).errors || []).length ? `<div class="small down" style="margin-top:4px">Last automatic run (${h(fmtSyncAt(LAST_SYNC.errors.at))}) reported: ${LAST_SYNC.errors.errors.map(h).join(" · ")}</div>` : ""}</div>
       <div class="row"><button class="primary sm" onclick="syncAllNow()">Sync All Now</button><a class="btn sm" href="#/settings" onclick="UI.filters.stab='connect'">Settings</a></div></div>
     <div class="src-grid">
       ${sourceChip(ghlOk, "GHL (Sales, Setting & Closing + Notes)", ghlOk ? `Connected · last sync ${fmtSyncAt(LAST_SYNC.ghl)}` : sheetOn ? "Add GHL_API_TOKEN in Settings" : "Connect the Google Sheet")}
-      ${sourceChip(metaOk, "Meta Ads (act_852524426835843)", metaOk ? `Connected · last sync ${fmtSyncAt(LAST_SYNC.meta)}` : sheetOn ? "Add META_TOKEN in Settings" : "Connect the Google Sheet")}
-      ${sourceChip(salesOk, "HTS Sales Tracker Sheet", salesOk ? `${salesN} daily rows · last sync ${fmtSyncAt(LAST_SYNC.sales)}` : sheetOn ? "Share the sales workbook and pull it" : "Connect the Google Sheet")}
-      ${sourceChip(finOk, "Finance / Cashfree & Bank Statements", finOk ? `${CASHFREE ? "Cashfree connected" : "Sheet rows loaded"} · last sync ${fmtSyncAt(LAST_SYNC.cashfree)}` : sheetOn ? "Add Cashfree keys in Script properties" : "Connect the Google Sheet")}
+      ${(() => { const c = htsClient(), last = c ? byClient(DB, "meta", c.id).map((r) => normDate(r.date)).sort().pop() : ""; const ok = !!(c && c.adAccountId); return sourceChip(ok && !!last, "Meta Ads Manager" + (c && c.adAccountId ? " (" + c.adAccountId + ")" : ""), ok ? (last ? `Spend and leads up to ${fmtDate(last)} · <a href="#/meta">Meta Command Centre</a>` : `No numbers yet · <a href="#/meta">pull on Meta Command Centre</a>`) : `<a href="#/meta-connect">Link HT Syndicate's ad account</a>`); })()}
+      ${sourceChip(sheetOn && CASHFREE, "Cashfree", sheetOn && CASHFREE ? `Connected · last sync ${fmtSyncAt(LAST_SYNC.cashfree)}` : sheetOn ? "Add Cashfree keys in Script properties" : "Connect the Google Sheet")}
     </div>
   </div>`;
 }
@@ -1845,7 +1843,7 @@ function ownerLine(ids) { return ids.map((id) => userLabel(S.users, id)).join(" 
 function funnelBlock(f) {
   const steps = [
     ["Ad spend", f.adSpend, "money"], ["Impressions", f.impressions, "int"], ["Clicks", f.clicks, "int"], ["Leads", f.leads, "int"],
-    ["Opt-ins", (DB.hts_optins || []).length, "int"], ["Auto T calls", f.autoCalls, "int"], ["Total calls booked", f.callsBooked, "int"],
+    ["GHL opt-ins", htsLeads().filter((r) => /^ghll_/.test(r.id) && inPeriod(normDate(r.submittedAt), htsPeriodKey(), UI.htsGran || "month")).length, "int"], ["Auto T calls", f.autoCalls, "int"], ["Total calls booked", f.callsBooked, "int"],
     ["TS taken", f.tsTaken, "int"], ["SS booked", f.ssBooked, "int"], ["SS taken", f.ssTaken, "int"], ["Offered", f.offered, "int"],
     ["Closes", f.closes, "int"], ["Revenue booked", f.revenue, "money"], ["New cash", f.newCash, "money"], ["Recurring cash", f.recurring, "money"],
   ];
@@ -1866,14 +1864,14 @@ function pageHTS() {
   const sales = htsSalesRows().filter((r) => inPeriod(sheetSerialToDate(r.date) || r.date, sel, g) || g === "month" && String(r.date).slice(0, 7) === sel);
   const leads = htsLeads();
   const ls = leadStats(leads);
-  const cf = cashfreeStats((DB.hts_cashfree || []).filter((r) => { const d = cfDay(r); return d && inPeriod(d, sel, g); }));
+  const cf = cashfreeStats((DB.hts_cashfree || []).filter((r) => /^cfapi_/.test(r.id)).filter((r) => { const d = cfDay(r); return d && inPeriod(d, sel, g); }));
   const sla = teamMetrics(hydratedActions(), TODAY, "");
   const live = liveClients();
   const stalled = live.filter((c) => launchInfo(DB, c, TODAY, S).stalled);
   const held = DB.calls.filter((c) => c.status === "held").length;
   const views = [["exec", "Executive"], ["marketing", "Marketing & Ads"], ["setting", "Setting & Triage"], ["sales", "Sales & Closing"], ["finance", "Finance & Collections"], ["delivery", "Delivery & Coaching"], ["practice", "Call Analyser"], ["ops", "Ops & Tech"]];
   const c = htsClient();
-  const empty = !(DB.hts_daily || []).length;
+  const empty = false;
   let body = "";
   if (view === "exec") {
     body = `${htsPeriodControls()}
@@ -1884,8 +1882,6 @@ function pageHTS() {
   } else if (view === "marketing") {
     body = `${htsPeriodControls()}<p class="sub">Owner: ${h(ownerLine(["USR-003"]))}</p>
     <div class="tiles">${tile("Ad spend", fmtMoney(f.adSpend, true))}${tile("Impressions", fmtVal(f.impressions, "int"))}${tile("Reach", fmtVal(f.reach, "int"))}${tile("Clicks", fmtVal(f.clicks, "int"))}${tile("CPC", f.cpc === null ? "–" : fmtMoney(f.cpc))}${tile("Leads", f.leads)}${tile("CPL", f.cpl === null ? "–" : fmtMoney(f.cpl))}${tile("LP conversion", f.lpConv === null ? "–" : (f.lpConv * 100).toFixed(1) + "%")}${tile("Auto T calls", f.autoCalls)}${tile("Cost / auto call", f.costPerAuto === null ? "–" : fmtMoney(f.costPerAuto))}</div>
-    <div class="cols2" style="margin-top:16px"><div class="card"><h3>Top campaigns</h3>${topUtms(DB.hts_optins, "utmCampaign", 6).map((x) => `<div class="hbar"><span>${h(x.name)}</span><div class="track"><div class="fill" style="width:${Math.min(100, x.n * 18)}%"></div></div><b>${x.n}</b></div>`).join("") || '<p class="muted">No opt-in rows yet.</p>'}</div>
-    <div class="card"><h3>Top creatives</h3>${topUtms(DB.hts_optins, "utmContent", 6).map((x) => `<div class="hbar"><span>${h(x.name)}</span><div class="track"><div class="fill" style="width:${Math.min(100, x.n * 18)}%"></div></div><b>${x.n}</b></div>`).join("") || '<p class="muted">No creatives yet.</p>'}</div></div>
     ${htsMetaBlock(c)}`;
   } else if (view === "setting") {
     body = `${htsPeriodControls()}<p class="sub">Owner: ${h(ownerLine(["USR-007"]))}</p>
@@ -1919,7 +1915,7 @@ function pageHTS() {
   } else {
     body = `<p class="sub">Owner: ${h(ownerLine(["USR-004"]))}</p>
     ${metricTilesTeam(sla)}
-    <div class="notice" style="margin-top:16px">Sales Tracker Sheet ID: <b>${h(S.salesSheetId || DEFAULT_SETTINGS.salesSheetId)}</b>. ${isSheet() ? `<button class="sm" onclick="syncSalesNow()">Pull HTS Sales Tracker now</button>` : "Connect the Google Sheet to sync Pawan's HTS Sales Tracker tabs."} Sample December numbers load with sample data so every view works offline.</div>
+
     <div class="notice" style="margin-top:12px"><b>Call Analyser access.</b> Each client signs in with their own email and unique access code from their Sales Practice card. The Call Analyser checks <code>checkClientAccess</code> on this Sheet's web app (no team password). When a client is paused, cancelled or churned, the next check returns <code>allowed: false</code> and access drops with no extra work. Practice rows land in <code>call_analyser_logs</code> through <code>logCallAnalyser</code>.</div>`;
   }
   return `<div class="head"><div><h1>HTSyndicate</h1><p class="sub">Company executive view across ads, setting, sales, cash, delivery and team SLA. Amounts in ₹.</p></div><div class="row"><button class="primary" onclick="syncAllNow()">Sync All Now</button>${c ? `<button onclick="editClient('${h(c.id)}')">Edit HT Syndicate entry</button>` : ""}${empty ? `<button class="primary" onclick="loadSalesSample()">Load sales sample</button>` : ""}<a class="btn" href="#/settings" onclick="UI.filters.stab='connect'">Settings</a></div></div>${htsLiveNote()}

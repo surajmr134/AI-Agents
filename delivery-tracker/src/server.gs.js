@@ -792,7 +792,6 @@ function installTriggers() {
   ScriptApp.newTrigger("syncZoom").timeBased().everyHours(3).create();
   ScriptApp.newTrigger("runReminders").timeBased().everyDays(1).atHour(9).create();
   ScriptApp.newTrigger("syncForm").timeBased().everyMinutes(15).create();
-  ScriptApp.newTrigger("syncSales").timeBased().everyDays(1).atHour(8).create();
   ScriptApp.newTrigger("syncAllSources").timeBased().everyHours(1).create();
   return triggerNames();
 }
@@ -919,7 +918,7 @@ function syncHtsMeta(days) {
   var db = readAll();
   var S = settingsFrom(db);
   var today = todayStr(S);
-  var back = (days && typeof days === "object" ? num(days.n) : num(days)) || 35;
+  var back = num(days) || 35;
   var since = addDays(today, -back), until = today;
   var acct = htsMetaAccountId(props().getProperty("HTS_META_ACCOUNT") || HTS_META_ACCOUNT);
   if (acct === "230070519735025") return { error: "HTS Meta sync is restricted to act_852524426835843", rows: 0, errors: [] };
@@ -948,27 +947,13 @@ function syncHtsMeta(days) {
       url = body.paging && body.paging.next ? body.paging.next : null;
     }
   } catch (e) { errors.push(e.message); }
-  // The configured HTS account returned nothing (e.g. it isn't the one running ads): try the ad account linked to the
-  // HT Syndicate entry in the client list once before giving up, and say so instead of reporting a silent success.
-  if (!recs.length && !num(days && days.retry)) {
-    var own = (db.clients || []).filter(function (c) { return /internal/i.test(c.plan || "") || /^ht ?syndicate$/i.test(String(c.name || "").trim()); })[0];
-    var alt = own ? String(own.adAccountId || "").replace(/^act_/, "") : "";
-    if (alt && alt !== acct && alt !== "230070519735025") {
-      var keep = props().getProperty("HTS_META_ACCOUNT");
-      props().setProperty("HTS_META_ACCOUNT", alt);
-      var r2 = syncHtsMeta({ retry: 1, n: back });
-      if (r2.rows) return r2;
-      if (keep) props().setProperty("HTS_META_ACCOUNT", keep); else props().deleteProperty("HTS_META_ACCOUNT");
-    }
-    if (!errors.length) errors.push("Meta returned no ad spend for act_" + acct + " in the last " + back + " days. Check the HTS ad account id.");
-  }
   if (recs.length) upsertMany("hts_daily", recs);
   if (!errors.length) markSync("meta");
   return { rows: recs.length, account: "act_" + acct, errors: errors };
 }
 function syncAllSources() {
   var out = { sales: null, meta: null, ghl: null, cashfree: null, errors: [] };
-  try { out.sales = syncSales(); if (out.sales && out.sales.error) out.errors.push("Sales: " + out.sales.error); } catch (e) { out.errors.push("Sales: " + e.message); }
+  // The HTS Sales Tracker sheet is no longer kept (Suraj, 27 Dec): sales come from GHL, cash from Cashfree, ads from Meta.
   try { out.meta = syncHtsMeta(35); if (out.meta && out.meta.error) out.errors.push("Meta: " + out.meta.error); } catch (e) { out.errors.push("Meta: " + e.message); }
   try { out.ghl = syncGHL(); if (out.ghl && out.ghl.error) out.errors.push("GHL: " + out.ghl.error); } catch (e) { out.errors.push("GHL: " + e.message); }
   try { if (props().getProperty("CASHFREE_CLIENT_ID")) { out.cashfree = syncCashfree(false); markSync("cashfree"); } } catch (e) { out.errors.push("Cashfree: " + e.message); }
