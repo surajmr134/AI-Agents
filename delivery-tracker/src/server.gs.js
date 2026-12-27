@@ -642,7 +642,7 @@ function syncCashfree(force) {
     var pid = String(pick(f, ["cf_payment_id", "payment_id", "event_id", "cf_order_id"])); if (!pid || seen[pid]) return; seen[pid] = 1;
     var when = new Date(pick(f, ["payment_time", "event_time", "transaction_time", "order_time"]) || to);
     if (isNaN(when.getTime())) when = to;
-    txns.push({ id: pid, amount: num(pick(f, ["payment_amount", "event_amount", "transaction_amount", "order_amount", "amount"])), date: Utilities.formatDate(when, "Asia/Kolkata", "yyyy-MM-dd"),
+    txns.push({ id: pid, at: when.toISOString(), amount: num(pick(f, ["payment_amount", "event_amount", "transaction_amount", "order_amount", "amount"])), date: Utilities.formatDate(when, "Asia/Kolkata", "yyyy-MM-dd"),
       name: pick(f, ["customer_name"]), email: pick(f, ["customer_email"]), phone: String(pick(f, ["customer_phone"])), orderId: pick(f, ["order_id"]), mode: pick(f, ["payment_group", "payment_method"]) });
   };
   // 1) PG reconciliation (all payments). 2) If that returns nothing, settlement reconciliation (payments already
@@ -673,6 +673,10 @@ function syncCashfree(force) {
   if (cleared) db0 = readAll();
   var r2 = cashfreeApply(db0, txns, S0);
   if (r2.payments.length) upsertMany("payments", r2.payments);
+  // Every successful payment (₹47 lead purchases included) also goes to hts_cashfree, so the HTS dashboard's
+  // Finance numbers stay live without anyone exporting Cashfree into the Sales Tracker sheet.
+  var hc = cashfreeHtsRows(db0.hts_cashfree, txns);
+  if (hc.length) upsertMany("hts_cashfree", hc);
   props().setProperty("CF_LAST", to.toISOString());
   return { payments: txns.length, matched: r2.matched, unmatched: r2.unmatched, updated: r2.payments.length, rows: raw, cleared: cleared, min: min, kinds: kinds, sources: used, from: iso(from).slice(0, 10), lastError: lastErr, sample: txns.length ? "" : sample };
 }
@@ -809,6 +813,7 @@ function lastSyncStatus() {
     sales: p.getProperty("LAST_SYNC_SALES") || "",
     cashfree: p.getProperty("LAST_SYNC_CASHFREE") || p.getProperty("CF_LAST") || "",
     all: p.getProperty("LAST_SYNC_ALL") || "",
+    errors: (function () { try { return JSON.parse(p.getProperty("LAST_SYNC_ERRORS") || "{}"); } catch (e) { return {}; } })(),
   };
 }
 function markSync(which) {
@@ -914,7 +919,7 @@ function syncHtsMeta(days) {
   var db = readAll();
   var S = settingsFrom(db);
   var today = todayStr(S);
-  var back = num(days) || 35;
+  var back = (days && typeof days === "object" ? num(days.n) : num(days)) || 35;
   var since = addDays(today, -back), until = today;
   var acct = htsMetaAccountId(props().getProperty("HTS_META_ACCOUNT") || HTS_META_ACCOUNT);
   if (acct === "230070519735025") return { error: "HTS Meta sync is restricted to act_852524426835843", rows: 0, errors: [] };
@@ -943,6 +948,20 @@ function syncHtsMeta(days) {
       url = body.paging && body.paging.next ? body.paging.next : null;
     }
   } catch (e) { errors.push(e.message); }
+  // The configured HTS account returned nothing (e.g. it isn't the one running ads): try the ad account linked to the
+  // HT Syndicate entry in the client list once before giving up, and say so instead of reporting a silent success.
+  if (!recs.length && !num(days && days.retry)) {
+    var own = (db.clients || []).filter(function (c) { return /internal/i.test(c.plan || "") || /^ht ?syndicate$/i.test(String(c.name || "").trim()); })[0];
+    var alt = own ? String(own.adAccountId || "").replace(/^act_/, "") : "";
+    if (alt && alt !== acct && alt !== "230070519735025") {
+      var keep = props().getProperty("HTS_META_ACCOUNT");
+      props().setProperty("HTS_META_ACCOUNT", alt);
+      var r2 = syncHtsMeta({ retry: 1, n: back });
+      if (r2.rows) return r2;
+      if (keep) props().setProperty("HTS_META_ACCOUNT", keep); else props().deleteProperty("HTS_META_ACCOUNT");
+    }
+    if (!errors.length) errors.push("Meta returned no ad spend for act_" + acct + " in the last " + back + " days. Check the HTS ad account id.");
+  }
   if (recs.length) upsertMany("hts_daily", recs);
   if (!errors.length) markSync("meta");
   return { rows: recs.length, account: "act_" + acct, errors: errors };
@@ -954,6 +973,7 @@ function syncAllSources() {
   try { out.ghl = syncGHL(); if (out.ghl && out.ghl.error) out.errors.push("GHL: " + out.ghl.error); } catch (e) { out.errors.push("GHL: " + e.message); }
   try { if (props().getProperty("CASHFREE_CLIENT_ID")) { out.cashfree = syncCashfree(false); markSync("cashfree"); } } catch (e) { out.errors.push("Cashfree: " + e.message); }
   markSync("all");
+  try { props().setProperty("LAST_SYNC_ERRORS", JSON.stringify({ at: markSync("none"), errors: out.errors.slice(0, 6) })); } catch (e) {}
   return out;
 }
 

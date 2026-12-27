@@ -841,7 +841,7 @@ function pageClients() {
   </tbody></table></div>${pager}`;
 }
 
-function editClient(id) {
+function editClient(id, prefill, after) {
   const c = id ? clientById(id) : null;
   if (isInternal(c)) return openForm("Edit " + c.name, [
     { k: "name", label: "Name", req: 1 }, { k: "business", label: "Description" },
@@ -868,7 +868,7 @@ function editClient(id) {
   ];
   if (isNew) fields.push({ k: "invoice", label: "Add the contract value as a payment due on the start date", type: "checkbox", def: true, full: 1 });
   fields.push({ k: "notes", label: "Notes", type: "textarea", rows: 3 });
-  openForm(isNew ? "Add client" : "Edit " + c.name, fields, c || {}, async (v) => {
+  openForm(isNew ? "Add client" : "Edit " + c.name, fields, c || prefill || {}, async (v) => {
     const plan = planOf(S, v.plan);
     const rec = Object.assign({}, c || { id: uid("c"), createdAt: TODAY }, v);
     delete rec.invoice;
@@ -881,6 +881,7 @@ function editClient(id) {
     if (isNew) {
       await saveRecs("milestones", buildMilestones(rec));
       if (v.invoice && num(rec.contractValue) > 0) await save("payments", { id: uid("p"), clientId: rec.id, kind: "new", description: rec.plan + " plan fee", amount: num(rec.contractValue), dueDate: rec.startDate, paidAmount: "", paidDate: "", method: "", notes: "" });
+      if (after) await after(rec);
       setTimeout(() => (location.hash = "#/client/" + rec.id), 0);
     }
     toast("Saved");
@@ -1685,7 +1686,9 @@ function htsCashBlock() {
   const pays = clientPays().filter((p) => !isInternal(clientById(p.clientId)));
   const outstanding = sum(pays, (p) => paymentOutstanding(p));
   const overdue = pays.filter((p) => paymentOutstanding(p) > 0 && p.dueDate && normDate(p.dueDate) < TODAY);
-  const unmatched = DB.payments.filter((p) => !p.clientId && !/ignored/i.test(p.notes || "")).length;
+  const minCf = num(S.cashfreeMinAmount === undefined || S.cashfreeMinAmount === "" ? 5000 : S.cashfreeMinAmount);
+  // Same rule as the Payments page list, so both pages show the same number.
+  const unmatched = DB.payments.filter((p) => !p.clientId && /^p_cf_/.test(p.id) && p.kind !== "ignored" && num(p.amount) >= minCf).length;
   const weekKeys = lastKeys("week", 12, wk), monthKeys = lastKeys("month", 12, mo);
   const cfLine = isSheet() ? (CASHFREE ? `Cashfree is connected: the Google Sheet pulls every successful payment each hour and marks it against the client's fees.` : `Cashfree isn't connected yet. It needs CASHFREE_CLIENT_ID and CASHFREE_CLIENT_SECRET in Apps Script → Project settings → Script properties (never in this site).`) : `Connect the Google Sheet in Settings to pull Cashfree payments.`;
   return `<div class="section"><h2>Cash collected</h2><span class="muted small">all client payments: Cashfree and the ones added by hand</span></div>
@@ -1721,7 +1724,56 @@ function htsMetaBlock(c) {
   return head + note + periodControls() + metricTiles(rows, META_METRICS, CC_KEYS).replace('class="tiles"', 'class="tiles cc-tiles"') + `<div style="margin-top:16px">${ccCharts(rows)}</div>`;
 }
 function htsDaily() {
-  return (DB.hts_daily || []).map((r) => Object.assign({}, r, { date: sheetSerialToDate(r.date) || (isDate(normDate(r.date)) ? normDate(r.date) : "") })).filter((r) => r.date && !dailyRowBlank(r));
+  const base = (DB.hts_daily || []).map((r) => Object.assign({}, r, { date: sheetSerialToDate(r.date) || (isDate(normDate(r.date)) ? normDate(r.date) : "") })).filter((r) => r.date);
+  return htsLiveFill(base).filter((r) => !dailyRowBlank(r)).sort((a, b) => (a.date < b.date ? -1 : 1));
+}
+// IST calendar day of a Cashfree row's time (sheet exports wrap it in quotes).
+function cfDay(r) {
+  const t = String((r && r.time) || "").replace(/"/g, "").trim(); if (!t) return "";
+  const d = new Date(t); if (isNaN(d.getTime())) return normDate(t.slice(0, 10));
+  return new Date(d.getTime() + 330 * 60e3).toISOString().slice(0, 10);
+}
+// The HTS Sales Tracker sheet is filled in by hand and lags. For every day after its last filled row, build the day
+// straight from the live sources: Meta (spend, leads), GHL (closes and deal value) and Cashfree (cash from fee-sized payments).
+const SHEET_FIELDS = ["autoCalls", "callsBooked", "tsTaken", "ssBooked", "closes", "revenue", "newCash", "recurring"];
+function htsSheetLast(rows) {
+  return rows.filter((r) => SHEET_FIELDS.some((k) => r[k] !== "" && r[k] !== undefined && r[k] !== null)).map((r) => r.date).sort().pop() || "";
+}
+function htsLiveFill(rows) {
+  const last = htsSheetLast(rows);
+  if (!last || last >= TODAY) return rows;
+  const byDate = {}; rows.forEach((r) => (byDate[r.date] = r));
+  const c = htsClient(), meta = c ? byClient(DB, "meta", c.id) : [];
+  const min = S.cashfreeMinAmount !== undefined && S.cashfreeMinAmount !== "" ? num(S.cashfreeMinAmount) : 5000;
+  const val = {}; (DB.hts_bookings || []).forEach((b) => { if (/^ghlb_/.test(b.id)) val[String(b.id).slice(5)] = num(b.leadValue); });
+  const wins = (DB.hts_sales || []).filter((r) => /^ghls_/.test(r.id) && yesish(r.closed));
+  // Cashfree cash per day: the API rows in hts_cashfree when that day has them; otherwise what the tracker already
+  // pulled from Cashfree into client payments (fee-line slots marked Cashfree, plus payments not yet matched to a client).
+  const cfRows = cashfreeUnique(DB.hts_cashfree || []).filter((r) => String(r.status || "").toUpperCase() === "SUCCESS" && num(r.txnAmount || r.amount) >= min);
+  const apiDays = {}; cfRows.forEach((r) => { if (/^cfapi_/.test(r.id)) apiDays[cfDay(r)] = 1; });
+  const payCash = {};
+  (DB.payments || []).forEach((p) => {
+    if (p.kind === "ignored") return;
+    if (/^p_cf_/.test(String(p.id)) && !p.clientId) { const d = normDate(p.paidDate); if (d) payCash[d] = (payCash[d] || 0) + num(p.paidAmount || p.amount); return; }
+    paymentSlots(p).forEach((sl) => { if (/cashfree/i.test(sl.method || "")) { const d = normDate(sl.date); if (d) payCash[d] = (payCash[d] || 0) + num(sl.amount); } });
+  });
+  const out = rows.filter((r) => r.date <= last);
+  for (let d = addDays(last, 1); d <= TODAY; d = addDays(d, 1)) {
+    const r = Object.assign({ id: "live_" + d, date: d }, byDate[d] || {}, { _live: true });
+    const m = meta.filter((x) => normDate(x.date) === d);
+    if (!num(r.adSpend) && m.length) { r.adSpend = sum(m, "spend"); r.impressions = sum(m, "impressions"); r.reach = sum(m, "reach"); r.clicks = sum(m, "clicks"); r.leads = sum(m, "leads"); }
+    const w = wins.filter((x) => normDate(x.date) === d);
+    r.closes = w.length; r.revenue = sum(w, (x) => val[String(x.id).slice(5)] || 0);
+    r.newCash = apiDays[d] ? sum(cfRows.filter((x) => cfDay(x) === d), (x) => num(x.txnAmount || x.amount)) : num(payCash[d]);
+    r.clients = w.map((x) => x.name).filter(Boolean).join(" | ");
+    out.push(r);
+  }
+  return out;
+}
+function htsLiveNote() {
+  const last = htsSheetLast((DB.hts_daily || []).map((r) => Object.assign({}, r, { date: sheetSerialToDate(r.date) || normDate(r.date) })));
+  if (!last || last >= TODAY) return "";
+  return `<div class="notice">The HTS Sales Tracker sheet is filled up to <b>${fmtDate(last)}</b>. Days after that come straight from the live sources: ad spend and leads from Meta, closes and deal value from GHL (Closed - Won), and new cash from Cashfree payments of ${fmtMoney(S.cashfreeMinAmount !== undefined && S.cashfreeMinAmount !== "" ? num(S.cashfreeMinAmount) : 5000)} or more. UPI or bank transfers outside Cashfree only show once they're added to the sheet.</div>`;
 }
 function htsBookings() { return preferGhlRows(DB.hts_bookings, "ghlb_"); }
 function htsLeads() { return preferGhlRows(DB.hts_leads, "ghll_"); }
@@ -1758,7 +1810,7 @@ function htsSourceBar() {
   const salesOk = sheetOn && salesN > 0;
   const finOk = sheetOn && (CASHFREE || cfN > 0);
   return `<div class="src-bar">
-    <div class="src-head"><div><b>Data Sources & Auto-Sync Status</b><div class="muted small">Hourly GHL, Meta Ads and HTS Sales Tracker sync once the Sheet script is deployed.</div></div>
+    <div class="src-head"><div><b>Data Sources & Auto-Sync Status</b><div class="muted small">Hourly GHL, Meta Ads, Cashfree and HTS Sales Tracker sync once the Sheet script is deployed.</div>${((LAST_SYNC.errors || {}).errors || []).length ? `<div class="small down" style="margin-top:4px">Last automatic run (${h(fmtSyncAt(LAST_SYNC.errors.at))}) reported: ${LAST_SYNC.errors.errors.map(h).join(" · ")}</div>` : ""}</div>
       <div class="row"><button class="primary sm" onclick="syncAllNow()">Sync All Now</button><a class="btn sm" href="#/settings" onclick="UI.filters.stab='connect'">Settings</a></div></div>
     <div class="src-grid">
       ${sourceChip(ghlOk, "GHL (Sales, Setting & Closing + Notes)", ghlOk ? `Connected · last sync ${fmtSyncAt(LAST_SYNC.ghl)}` : sheetOn ? "Add GHL_API_TOKEN in Settings" : "Connect the Google Sheet")}
@@ -1814,7 +1866,7 @@ function pageHTS() {
   const sales = htsSalesRows().filter((r) => inPeriod(sheetSerialToDate(r.date) || r.date, sel, g) || g === "month" && String(r.date).slice(0, 7) === sel);
   const leads = htsLeads();
   const ls = leadStats(leads);
-  const cf = cashfreeStats(DB.hts_cashfree || []);
+  const cf = cashfreeStats((DB.hts_cashfree || []).filter((r) => { const d = cfDay(r); return d && inPeriod(d, sel, g); }));
   const sla = teamMetrics(hydratedActions(), TODAY, "");
   const live = liveClients();
   const stalled = live.filter((c) => launchInfo(DB, c, TODAY, S).stalled);
@@ -1870,7 +1922,7 @@ function pageHTS() {
     <div class="notice" style="margin-top:16px">Sales Tracker Sheet ID: <b>${h(S.salesSheetId || DEFAULT_SETTINGS.salesSheetId)}</b>. ${isSheet() ? `<button class="sm" onclick="syncSalesNow()">Pull HTS Sales Tracker now</button>` : "Connect the Google Sheet to sync Pawan's HTS Sales Tracker tabs."} Sample December numbers load with sample data so every view works offline.</div>
     <div class="notice" style="margin-top:12px"><b>Call Analyser access.</b> Each client signs in with their own email and unique access code from their Sales Practice card. The Call Analyser checks <code>checkClientAccess</code> on this Sheet's web app (no team password). When a client is paused, cancelled or churned, the next check returns <code>allowed: false</code> and access drops with no extra work. Practice rows land in <code>call_analyser_logs</code> through <code>logCallAnalyser</code>.</div>`;
   }
-  return `<div class="head"><div><h1>HTSyndicate</h1><p class="sub">Company executive view across ads, setting, sales, cash, delivery and team SLA. Amounts in ₹.</p></div><div class="row"><button class="primary" onclick="syncAllNow()">Sync All Now</button>${c ? `<button onclick="editClient('${h(c.id)}')">Edit HT Syndicate entry</button>` : ""}${empty ? `<button class="primary" onclick="loadSalesSample()">Load sales sample</button>` : ""}<a class="btn" href="#/settings" onclick="UI.filters.stab='connect'">Settings</a></div></div>
+  return `<div class="head"><div><h1>HTSyndicate</h1><p class="sub">Company executive view across ads, setting, sales, cash, delivery and team SLA. Amounts in ₹.</p></div><div class="row"><button class="primary" onclick="syncAllNow()">Sync All Now</button>${c ? `<button onclick="editClient('${h(c.id)}')">Edit HT Syndicate entry</button>` : ""}${empty ? `<button class="primary" onclick="loadSalesSample()">Load sales sample</button>` : ""}<a class="btn" href="#/settings" onclick="UI.filters.stab='connect'">Settings</a></div></div>${htsLiveNote()}
   ${outdatedScriptBanner()}
   ${htsSourceBar()}
   ${empty ? `<div class="notice warn">No HTS Sales Tracker rows yet. Load sample data, or connect the Sheet and pull Pawan's tracker.</div>` : ""}
@@ -2138,9 +2190,16 @@ function cashfreePanel() {
   if (!un.length) return note ? `<p class="small muted" style="margin:6px 0 14px">${note}</p>` : "";
   const opts = clientOptions().map(([id, n]) => `<option value="${h(id)}">${h(n)}</option>`).join("");
   return `<p class="small muted" style="margin:6px 0 10px">${note}</p><div class="panel" style="margin:0 0 18px"><h2 style="margin-top:0">Cashfree payments to match (${un.length})</h2><p class="help">These came in through Cashfree but the email/phone isn't on any client. Pick the client: the money is marked against their unpaid charges, and next time their email/phone is saved so it matches on its own. Payments under ${fmtMoney(minCf)} are skipped (change it in Settings); pick "Ignore" for anything else that isn't a client fee.</p>
-  <div class="tbl-wrap"><table class="t"><thead><tr><th>Date</th><th>Paid by</th><th class="n">Amount</th><th>Client</th></tr></thead><tbody>${un.map((p) => `<tr><td>${fmtDate(p.paidDate)}</td><td>${h(p.description.replace(/^Cashfree payment from /, ""))}</td><td class="n">${fmtMoney(num(p.amount))}</td><td><select style="width:auto;max-width:320px" onchange="assignCashfree('${h(p.id)}',this.value)"><option value="">Choose…</option><option value="__ignore">Ignore (not a client payment)</option>${opts}</select></td></tr>`).join("")}</tbody></table></div></div>`;
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Date</th><th>Paid by</th><th class="n">Amount</th><th>Client</th></tr></thead><tbody>${un.map((p) => `<tr><td>${fmtDate(p.paidDate)}</td><td>${h(p.description.replace(/^Cashfree payment from /, ""))}</td><td class="n">${fmtMoney(num(p.amount))}</td><td><select style="width:auto;max-width:320px" onchange="assignCashfree('${h(p.id)}',this.value)"><option value="">Choose…</option><option value="__new">+ New client (fills in their details)</option><option value="__ignore">Ignore (not a client payment)</option>${opts}</select></td></tr>`).join("")}</tbody></table></div></div>`;
 }
 async function assignCashfree(pid, cid) {
+  if (cid === "__new") {
+    const p = DB.payments.find((x) => x.id === pid); if (!p) return;
+    const who = p.description.replace(/^Cashfree payment from /, "").split(" · ").map((x) => x.trim());
+    const g = (DB.hts_bookings || []).find((b) => /^ghlb_/.test(b.id) && ((who[1] && String(b.email).toLowerCase() === who.find((x) => /@/.test(x)).toLowerCase()) || phone10(b.phone) === phone10(who.find((x) => /\d{10}/.test(x.replace(/\D/g, ""))) || "")));
+    const plan = (S.plans || []).find((pl) => Math.abs(num(pl.price) * 1.18 - num(p.amount)) < 10 || Math.abs(num(pl.price) - num(p.amount)) < 10);
+    return editClient("", { name: who[0], email: who.find((x) => /@/.test(x)) || "", phone: who.find((x) => /\d{10}/.test(x.replace(/\D/g, ""))) || "", startDate: normDate(p.paidDate), plan: plan ? plan.name : "", contractValue: g && num(g.leadValue) ? num(g.leadValue) : "", status: "active" }, async (rec) => { await assignCashfree(pid, rec.id); });
+  }
   if (cid === "__ignore") { const p = DB.payments.find((x) => x.id === pid); if (!p) return; await save("payments", Object.assign({}, p, { kind: "ignored" })); toast("Ignored: it won't be listed or counted."); return rerender(); }
   const p = DB.payments.find((x) => x.id === pid), c = clientById(cid); if (!p || !c) return;
   const who = p.description.replace(/^Cashfree payment from /, "").split(" · ");
