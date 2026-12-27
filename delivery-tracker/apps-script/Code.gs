@@ -428,6 +428,16 @@ function phone10(v) { var d = String(v || "").replace(/\D/g, ""); return d.lengt
 function cashfreeApply(db, txns, S) {
   var byName = clientMatcher(db), byEmail = {}, byPhone = {};
   (db.clients || []).forEach(function (c) { if (c.email) byEmail[String(c.email).trim().toLowerCase()] = c.id; var p = phone10(c.phone); if (p) byPhone[p] = c.id; });
+  // GHL knows who paid: its contacts carry the phone / email used at checkout, so a payer whose details differ from the
+  // client record is still found through the GHL contact's name.
+  var ghlName = {};
+  (db.hts_bookings || []).concat(db.hts_leads || []).forEach(function (r) {
+    var nm = r.contact || r.name || r.opportunity; if (!nm) return;
+    var p = phone10(r.phone); if (p && !ghlName["p" + p]) ghlName["p" + p] = nm;
+    var e = String(r.email || "").trim().toLowerCase(); if (e && !ghlName["e" + e]) ghlName["e" + e] = nm;
+  });
+  var viaGhl = function (t) { var nm = ghlName["e" + String(t.email || "").trim().toLowerCase()] || ghlName["p" + phone10(t.phone)]; return nm ? byName(nm, "") : ""; };
+  var findClient = function (t) { return t.clientId || byEmail[String(t.email || "").trim().toLowerCase()] || byPhone[phone10(t.phone)] || byName(t.name, "") || viaGhl(t); };
   var pays = (db.payments || []).map(function (p) { var o = {}; for (var k in p) o[k] = p[k]; return o; });
   var touched = {}, out = [], matched = 0, unmatched = 0;
   var label = function (t) { return "Cashfree " + (t.mode ? t.mode + " " : "") + "₹" + num(t.amount) + " on " + t.date + " (payment " + t.id + (t.orderId ? ", order " + t.orderId : "") + ")"; };
@@ -452,7 +462,6 @@ function cashfreeApply(db, txns, S) {
   (txns || []).forEach(function (t) {
     var tag = "payment " + t.id;
     if (pays.some(function (p) { var n = String(p.notes || ""), i = n.indexOf(tag); return p.id === "p_cf_" + t.id || (i >= 0 && /[,)]/.test(n.charAt(i + tag.length))); })) return; // already applied
-    var cid = t.clientId || byEmail[String(t.email || "").trim().toLowerCase()] || byPhone[phone10(t.phone)] || byName(t.name, "");
     if (!cid && num(t.amount) < min) return; // small Cashfree payments (workshop / lead purchases, tests) aren't client fees
     if (cid && !t.clientId && num(t.amount) < clientMin) return; // a client's ₹47 / ₹97 purchase isn't a fee payment
     if (!cid) {
@@ -472,11 +481,11 @@ function cashfreeApply(db, txns, S) {
   pays.filter(function (p) { return /^p_cf_/.test(String(p.id)) && !p.clientId && p.kind === "other" && !touched[p.id]; }).forEach(function (p) {
     var bits = String(p.description || "").split(" · ").slice(1), email = "", ph = "";
     bits.forEach(function (b) { if (b.indexOf("@") > 0) email = b.trim().toLowerCase(); else if (phone10(b)) ph = phone10(b); });
-    var cid = (email && byEmail[email]) || (ph && byPhone[ph]);
+    var payer = String(p.description || "").replace(/^Cashfree payment from /, "").split(" · ")[0];
+    var cid = (email && byEmail[email]) || (ph && byPhone[ph]) || (payer && payer !== "?" && byName(payer, "")) || viaGhl({ email: email, phone: ph });
     if (!cid) return;
     var t = { id: String(p.id).slice(5), amount: num(p.amount), date: normDate(p.paidDate) || normDate(p.dueDate), mode: "" };
     var left = applyTo(cid, t);
-    if (left >= num(p.amount)) return; // nothing owed yet: leave it waiting
     matched++;
     p.notes = "Counted in " + nameOf(cid) + "'s fee line (matched after the client was added); " + (p.notes || "");
     if (left > 0) { p.clientId = cid; p.amount = left; p.paidAmount = left; p.description = "Cashfree payment"; } else p.kind = "ignored";
@@ -1182,9 +1191,25 @@ function leadStats(leads) {
   });
   return { leads: n, contacted: contacted, contactedPct: n ? contacted / n : null, fit: fit, unfit: unfit, booked: booked };
 }
+// One row per Cashfree order: the same payment can arrive both from the API and from a sheet export.
+function cashfreeUnique(rows) {
+  var seen = {};
+  return (rows || []).filter(function (r) { var k = String(r.orderId || r.id || ""); if (!k) return true; if (seen[k]) return false; seen[k] = 1; return true; });
+}
+// Cashfree API payments as hts_cashfree rows; skips any order already in the table (e.g. pasted from the Sales Tracker).
+function cashfreeHtsRows(existing, txns) {
+  var have = {};
+  (existing || []).forEach(function (r) { if (r.orderId) have[String(r.orderId)] = 1; if (r.id) have["#" + r.id] = 1; });
+  var out = [];
+  (txns || []).forEach(function (t) {
+    if (!t || !t.id || (t.orderId && have[String(t.orderId)] && !have["#cfapi_" + t.id])) return;
+    out.push({ id: "cfapi_" + t.id, time: t.at || t.date, orderId: t.orderId || "", amount: num(t.amount), phone: String(t.phone || ""), mode: t.mode || "", status: "SUCCESS", failure: "", refunded: "false", txnAmount: num(t.amount), captured: 1 });
+  });
+  return out;
+}
 function cashfreeStats(rows) {
   var o = { total: 0, success: 0, failed: 0, refunded: 0, successAmt: 0, failAmt: 0, modes: {} };
-  (rows || []).forEach(function (r) {
+  cashfreeUnique(rows).forEach(function (r) {
     o.total++;
     var st = String(r.status || "").toUpperCase();
     var amt = num(r.txnAmount || r.amount);
@@ -2272,7 +2297,7 @@ function syncCashfree(force) {
     var pid = String(pick(f, ["cf_payment_id", "payment_id", "event_id", "cf_order_id"])); if (!pid || seen[pid]) return; seen[pid] = 1;
     var when = new Date(pick(f, ["payment_time", "event_time", "transaction_time", "order_time"]) || to);
     if (isNaN(when.getTime())) when = to;
-    txns.push({ id: pid, amount: num(pick(f, ["payment_amount", "event_amount", "transaction_amount", "order_amount", "amount"])), date: Utilities.formatDate(when, "Asia/Kolkata", "yyyy-MM-dd"),
+    txns.push({ id: pid, at: when.toISOString(), amount: num(pick(f, ["payment_amount", "event_amount", "transaction_amount", "order_amount", "amount"])), date: Utilities.formatDate(when, "Asia/Kolkata", "yyyy-MM-dd"),
       name: pick(f, ["customer_name"]), email: pick(f, ["customer_email"]), phone: String(pick(f, ["customer_phone"])), orderId: pick(f, ["order_id"]), mode: pick(f, ["payment_group", "payment_method"]) });
   };
   // 1) PG reconciliation (all payments). 2) If that returns nothing, settlement reconciliation (payments already
@@ -2303,6 +2328,10 @@ function syncCashfree(force) {
   if (cleared) db0 = readAll();
   var r2 = cashfreeApply(db0, txns, S0);
   if (r2.payments.length) upsertMany("payments", r2.payments);
+  // Every successful payment (₹47 lead purchases included) also goes to hts_cashfree, so the HTS dashboard's
+  // Finance numbers stay live without anyone exporting Cashfree into the Sales Tracker sheet.
+  var hc = cashfreeHtsRows(db0.hts_cashfree, txns);
+  if (hc.length) upsertMany("hts_cashfree", hc);
   props().setProperty("CF_LAST", to.toISOString());
   return { payments: txns.length, matched: r2.matched, unmatched: r2.unmatched, updated: r2.payments.length, rows: raw, cleared: cleared, min: min, kinds: kinds, sources: used, from: iso(from).slice(0, 10), lastError: lastErr, sample: txns.length ? "" : sample };
 }
@@ -2418,7 +2447,6 @@ function installTriggers() {
   ScriptApp.newTrigger("syncZoom").timeBased().everyHours(3).create();
   ScriptApp.newTrigger("runReminders").timeBased().everyDays(1).atHour(9).create();
   ScriptApp.newTrigger("syncForm").timeBased().everyMinutes(15).create();
-  ScriptApp.newTrigger("syncSales").timeBased().everyDays(1).atHour(8).create();
   ScriptApp.newTrigger("syncAllSources").timeBased().everyHours(1).create();
   return triggerNames();
 }
@@ -2439,6 +2467,7 @@ function lastSyncStatus() {
     sales: p.getProperty("LAST_SYNC_SALES") || "",
     cashfree: p.getProperty("LAST_SYNC_CASHFREE") || p.getProperty("CF_LAST") || "",
     all: p.getProperty("LAST_SYNC_ALL") || "",
+    errors: (function () { try { return JSON.parse(p.getProperty("LAST_SYNC_ERRORS") || "{}"); } catch (e) { return {}; } })(),
   };
 }
 function markSync(which) {
@@ -2579,11 +2608,12 @@ function syncHtsMeta(days) {
 }
 function syncAllSources() {
   var out = { sales: null, meta: null, ghl: null, cashfree: null, errors: [] };
-  try { out.sales = syncSales(); if (out.sales && out.sales.error) out.errors.push("Sales: " + out.sales.error); } catch (e) { out.errors.push("Sales: " + e.message); }
+  // The HTS Sales Tracker sheet is no longer kept (Suraj, 27 Dec): sales come from GHL, cash from Cashfree, ads from Meta.
   try { out.meta = syncHtsMeta(35); if (out.meta && out.meta.error) out.errors.push("Meta: " + out.meta.error); } catch (e) { out.errors.push("Meta: " + e.message); }
   try { out.ghl = syncGHL(); if (out.ghl && out.ghl.error) out.errors.push("GHL: " + out.ghl.error); } catch (e) { out.errors.push("GHL: " + e.message); }
   try { if (props().getProperty("CASHFREE_CLIENT_ID")) { out.cashfree = syncCashfree(false); markSync("cashfree"); } } catch (e) { out.errors.push("Cashfree: " + e.message); }
   markSync("all");
+  try { props().setProperty("LAST_SYNC_ERRORS", JSON.stringify({ at: markSync("none"), errors: out.errors.slice(0, 6) })); } catch (e) {}
   return out;
 }
 
