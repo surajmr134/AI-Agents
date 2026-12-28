@@ -222,9 +222,15 @@ function render() {
   navVisible(true);
   applyNavGroups();
   DREG = {};
-  try { $app.innerHTML = (ROUTES[r.name] || pageDashboard)(r.arg); }
-  catch (e) { console.error(e); $app.innerHTML = `<div class="error">Something went wrong on this page: ${h(e.message)}</div>`; }
-  if (render.keepScroll) scrollTo(0, y); else scrollTo(0, 0);
+  // Build foundation: the Foundation Builder runs inside an iframe. Redrawing the page would reload the iframe, which
+  // sends it back to its client list and stops any step it is generating ("Interrupted"). The Sheet refresh every
+  // 2 minutes (and form/Meta updates) redraws the current page, so keep the iframe that is already open.
+  const keepFoundation = r.name === "foundation" && !!$app.querySelector("iframe[data-fb]");
+  if (!keepFoundation) {
+    try { $app.innerHTML = (ROUTES[r.name] || pageDashboard)(r.arg); }
+    catch (e) { console.error(e); $app.innerHTML = `<div class="error">Something went wrong on this page: ${h(e.message)}</div>`; }
+  }
+  if (render.keepScroll || keepFoundation) scrollTo(0, y); else scrollTo(0, 0);
   render.keepScroll = false;
   if (DD.open) { if (DREG[DD.g]) drawDetail(); else closeDetail(); }
 }
@@ -2578,7 +2584,7 @@ async function syncFormServer() { toast("Checking the onboarding form…"); try 
 const FOUNDATION_URL = "__FOUNDATION_URL__";
 function pageFoundation() {
   return `<div class="head" style="margin-bottom:10px"><div><h1>Build foundation</h1><p class="sub">The Foundation Builder: niche, offer, avatar, ad scripts, landing page and VSLs for each client. <a href="${FOUNDATION_URL}" target="_blank">Open in its own tab</a></p></div></div>
-  <iframe src="${FOUNDATION_URL}" title="Foundation Builder" style="width:100%;height:calc(100vh - 130px);min-height:640px;border:1px solid var(--line);border-radius:12px;background:#fff"></iframe>`;
+  <iframe data-fb src="${FOUNDATION_URL}" title="Foundation Builder" style="width:100%;height:calc(100vh - 130px);min-height:640px;border:1px solid var(--line);border-radius:12px;background:#fff"></iframe>`;
 }
 
 // ====================== sample data ======================
