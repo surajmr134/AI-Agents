@@ -902,19 +902,37 @@ function payReminderKind(lad) {
   if (lad.key === "vip") return "pay_vip";
   return "pay_overdue";
 }
+// Still with us: not churned / cancelled, not our own entry, and the plan term hasn't ended.
+function withUs(c, today, S) {
+  return !!c && !leftProgram(c) && c.plan !== "Internal" && lifecycle(c, today, S) !== "Term ended";
+}
+// Who the delay is on: "client" when it waits on the client (their step, their payment), "team" when it waits on us.
+function delaySide(owner, users) {
+  if (/^client$/i.test(String(owner || "").trim())) return "client";
+  return teamUserFor(owner, users) ? "team" : "client";
+}
+// The team member (Users directory) an owner name belongs to, matched by full or first name; null for clients and blanks.
+function teamUserFor(owner, users) {
+  owner = String(owner || "").trim(); if (!owner || /^client$/i.test(owner)) return null;
+  var list = (users || []).filter(function (u) { return u.active !== false && u.active !== "false"; });
+  for (var i = 0; i < list.length; i++) { var u = list[i]; if (namesMatch(owner, u.name) || namesMatch(owner, u.shortName)) return u; }
+  return null;
+}
 // Everything that needs a person today. Each item is ready for the Needs action page.
-function commandItems(db, today, S) {
-  var items = [];
+// Clients who are no longer with us (churned, cancelled, term ended) are left out unless opts.includeEnded is set.
+function commandItems(db, today, S, opts) {
+  var items = [], users = (S && S.users) || DEFAULT_USERS, includeEnded = opts && opts.includeEnded;
   (db.clients || []).forEach(function (c) {
     if (leftProgram(c) || c.plan === "Internal") return;
+    if (!includeEnded && !withUs(c, today, S)) return;
     var li = launchInfo(db, c, today, S);
     var st = stuckInfo(db, c, today, S);
     if (c.status !== "paused" && li.stalled) {
       var owner = stallOwner(c, li);
       var clientStep = li.current && li.current.owner === "client";
       items.push({
-        id: "stall:" + c.id, kind: "stalled", sev: 3, clientId: c.id, owner: owner,
-        title: c.name + " stalled past Day " + li.limit, detail: "Day " + li.days + " · stuck at " + (li.current ? li.current.stage : "unknown") + " · " + li.bottleneck.label,
+        id: "stall:" + c.id, kind: "stalled", sev: 3, clientId: c.id, owner: owner, delayBy: clientStep ? "client" : "team",
+        title: c.name + " stalled past Day " + li.limit, detail: "Day " + li.days + " · stuck at " + (li.current ? li.current.stage : "no open step") + " · " + li.bottleneck.label,
         stage: li.current ? li.current.stage : "", bottleneck: li.bottleneck.key, days: li.days,
         phone: clientStep ? (c.phone || "") : teamPhone(S, owner),
         copyKind: clientStep ? "stalled_client" : "stalled_team",
@@ -924,7 +942,7 @@ function commandItems(db, today, S) {
     } else if (c.status !== "paused" && st) {
       var own = st.milestone.owner === "client" ? (c.manager || "Suraj") : (st.milestone.assignee || c.manager || "Suraj");
       items.push({
-        id: "stuck:" + st.milestone.id, kind: "stuck", sev: 3, clientId: c.id, owner: own,
+        id: "stuck:" + st.milestone.id, kind: "stuck", sev: 3, clientId: c.id, owner: own, delayBy: st.milestone.owner === "client" ? "client" : "team",
         title: c.name + " overdue at " + st.milestone.stage, detail: st.days + " days past due · " + (st.milestone.owner === "client" ? "waiting on client" : "on us"),
         stage: st.milestone.stage, days: st.days, phone: st.milestone.owner === "client" ? (c.phone || "") : teamPhone(S, own),
         copyKind: st.milestone.owner === "client" ? "stuck_client" : "stuck_team",
@@ -938,7 +956,7 @@ function commandItems(db, today, S) {
       var o = paymentOutstanding(p);
       var payOwner = lad.crossed3 ? "Pawan" : (c.manager || "Suraj");
       items.push({
-        id: "pay:" + p.id, kind: "payment", sev: lad.crossed5 ? 3 : lad.crossed0 ? 2 : 1, clientId: c.id, owner: payOwner,
+        id: "pay:" + p.id, kind: "payment", sev: lad.crossed5 ? 3 : lad.crossed0 ? 2 : 1, clientId: c.id, owner: payOwner, delayBy: "client",
         title: c.name + " · " + money(o, S), detail: lad.label + (lad.days > 0 ? " · " + lad.days + " days overdue" : lad.days === 0 ? " · due today" : " · due in " + (-lad.days) + " days"),
         ladder: lad, amount: o, paymentId: p.id, phone: c.phone || "",
         copyKind: payReminderKind(lad),
@@ -950,9 +968,10 @@ function commandItems(db, today, S) {
     if (truthy(a.done) || !a.dueDate || normDate(a.dueDate) >= today) return;
     var c = (db.clients || []).filter(function (x) { return x.id === a.clientId; })[0];
     if (!c || leftProgram(c) || String(c.status || "").trim().toLowerCase() === "paused") return;
+    if (!includeEnded && !withUs(c, today, S)) return;
     var own = a.owner || c.manager || "Suraj";
     items.push({
-      id: "act:" + a.id, kind: "action", sev: 2, clientId: c.id, owner: own,
+      id: "act:" + a.id, kind: "action", sev: 2, clientId: c.id, owner: own, delayBy: delaySide(own, users),
       title: a.text, detail: "Action overdue · " + c.name + (a.dueDate ? " · due " + normDate(a.dueDate) : ""),
       actionId: a.id, phone: /^client$/i.test(own) ? (c.phone || "") : teamPhone(S, own),
       copyKind: "action_overdue",

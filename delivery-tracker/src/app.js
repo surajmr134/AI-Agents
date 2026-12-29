@@ -546,7 +546,7 @@ function commandRow(it) {
   return `<tr>
     <td><span class="badge ${it.sev === 3 ? "red" : it.sev === 2 ? "amber" : "gold"}">${it.kind === "stalled" ? "stalled" : it.kind === "payment" ? "payment" : it.kind === "action" ? "action" : "overdue"}</span></td>
     <td><a href="#/client/${h(it.clientId)}"><b>${h(c ? c.name : it.title)}</b></a><div class="small">${h(it.title)}</div><div class="muted small">${h(String(it.detail || "").replace(/\d{4}-\d{2}-\d{2}/g, (d) => fmtDate(d)))}</div>${it.ladder ? `<div class="ladder"><span class="${it.ladder.crossed0 ? "on" : ""}">Day 0</span><span class="${it.ladder.crossed3 ? "on" : ""}">+3 Pawan</span><span class="${it.ladder.crossed5 ? "on" : ""}">+5 Pause</span><span class="${it.ladder.crossed7 ? "on" : ""}">+7 VIP</span></div>` : ""}</td>
-    <td>${h(it.owner || "–")}</td>
+    <td>${h(it.owner || "–")}${it.delayBy ? `<div><span class="badge ${it.delayBy === "client" ? "gold" : "amber"}">${it.delayBy === "client" ? "Delayed by client" : "Delayed by team"}</span></div>` : ""}</td>
     <td>${it.bottleneck ? `<span class="badge navy">${h((BOTTLENECKS.find((b) => b.key === it.bottleneck) || {}).label || it.bottleneck)}</span>` : it.ladder ? ladderBadge({ dueDate: it.ctx.dueDate, amount: 1, paidAmount: 0 }) : "–"}</td>
     <td>${reminderButtons(it)}</td>
     <td class="actbtns">${doneBtn}<button class="sm" onclick="logFollowUp('${h(it.clientId)}')">Log follow-up</button></td>
@@ -668,22 +668,29 @@ function pageDashboard() {
 function pageToday() {
   const f = UI.filters;
   const kind = f.todayKind || "";
-  const owner = f.todayOwner || "";
+  // Saved filters from the old version held a name; only a User ID from the Users directory counts now.
+  const owner = f.todayOwner && (S.users || []).some((u) => u.id === f.todayOwner) ? f.todayOwner : "";
   const bn = f.todayBn || "";
   const pay = f.todayPay || "";
-  let items = commandItems(DB, TODAY, S);
+  const delay = f.todayDelay || "";
+  const all = commandItems(DB, TODAY, S);
+  // Owner filter: team members only (Users directory), matched by full or first name, so "Ritesh" also finds "Ritesh Maduriya".
+  const ownerUser = (it) => teamUserFor(it.owner, S.users);
+  const owners = (S.users || []).filter((u) => u.active !== false && u.active !== "false" && all.some((it) => (ownerUser(it) || {}).id === u.id));
+  let items = all;
   if (kind) items = items.filter((it) => it.kind === kind);
-  if (owner) items = items.filter((it) => String(it.owner || "").toLowerCase() === owner.toLowerCase());
+  if (owner) items = items.filter((it) => (ownerUser(it) || {}).id === owner);
+  if (delay) items = items.filter((it) => it.delayBy === delay);
   if (bn) items = items.filter((it) => it.bottleneck === bn);
   if (pay === "d0") items = items.filter((it) => it.ladder && it.ladder.crossed0);
   if (pay === "pawan") items = items.filter((it) => it.ladder && it.ladder.crossed3);
   if (pay === "pause") items = items.filter((it) => it.ladder && it.ladder.crossed5);
   if (pay === "vip") items = items.filter((it) => it.ladder && it.ladder.crossed7);
-  const all = commandItems(DB, TODAY, S);
   const stalled = all.filter((it) => it.kind === "stalled");
   const pays = all.filter((it) => it.kind === "payment");
   const crossed = (n) => pays.filter((it) => it.ladder && it.ladder.days >= n).length;
-  const owners = ownerNames(DB, S);
+  const nDelay = (side) => all.filter((it) => it.delayBy === side).length;
+  const anyFilter = kind || owner || bn || pay || delay;
   return `${needsSetupNotice()}<div class="head"><div><h1>Needs action today</h1><p class="sub">Overdue steps, clients stalled past Day ${S.launchDays || 14} before launch, overdue action items, and payments on the reminder ladder. Assign a tracked reminder to a User ID, or open WhatsApp if you still need the chat.</p></div></div>
   <div class="tiles">
     ${tile("Needs action", all.length, "", all.length ? "alert" : "", "UI.filters.todayKind='';UI.filters.todayPay='';rerender()")}
@@ -698,13 +705,16 @@ function pageToday() {
     ${pay ? `<button class="on" onclick="UI.filters.todayPay='';rerender()">${pay === "d0" ? "Past Day 0" : pay === "pawan" ? "Pawan call" : pay === "pause" ? "Pause" : "VIP pause"}</button>` : ""}
   </div>
   <div class="chips">
+    ${[["", "Any delay"], ["team", "Delayed by team (" + nDelay("team") + ")"], ["client", "Delayed by client (" + nDelay("client") + ")"]].map(([v, l]) => `<button class="${delay === v ? "on" : ""}" onclick="UI.filters.todayDelay='${v}';rerender()">${l}</button>`).join("")}
+  </div>
+  <div class="chips">
     <button class="${!bn ? "on" : ""}" onclick="UI.filters.todayBn='';UI.filters.todayPay='';rerender()">Any bottleneck</button>
     ${BOTTLENECKS.map((b) => `<button class="${bn === b.key ? "on" : ""}" onclick="UI.filters.todayBn='${b.key}';UI.filters.todayPay='';rerender()">${h(b.label)}</button>`).join("")}
   </div>
-  <div class="filters"><select onchange="UI.filters.todayOwner=this.value;rerender()"><option value="">Any owner</option>${owners.map((n) => `<option ${owner === n ? "selected" : ""}>${h(n)}</option>`).join("")}</select>
-    ${kind || owner || bn || pay ? `<button class="sm" onclick="UI.filters.todayKind='';UI.filters.todayOwner='';UI.filters.todayBn='';UI.filters.todayPay='';rerender()">Clear filters</button>` : ""}</div>
+  <div class="filters"><select onchange="UI.filters.todayOwner=this.value;rerender()"><option value="">Any owner</option>${owners.map((u) => `<option value="${h(u.id)}" ${owner === u.id ? "selected" : ""}>${h(u.name)}</option>`).join("")}</select>
+    ${anyFilter ? `<button class="sm" onclick="UI.filters.todayKind='';UI.filters.todayOwner='';UI.filters.todayBn='';UI.filters.todayPay='';UI.filters.todayDelay='';rerender()">Clear filters</button>` : ""}</div>
   <div class="tbl-wrap"><table class="t"><thead><tr><th></th><th>What needs doing</th><th>Owner</th><th>Stage / ladder</th><th>Remind</th><th>Do</th></tr></thead><tbody>
-    ${items.length ? items.map(commandRow).join("") : `<tr><td colspan="6" class="empty">Nothing needs action${kind || owner || bn || pay ? " for this filter" : " today"}.</td></tr>`}
+    ${items.length ? items.map(commandRow).join("") : `<tr><td colspan="6" class="empty">Nothing needs action${anyFilter ? " for this filter" : " today"}.</td></tr>`}
   </tbody></table></div>`;
 }
 
@@ -935,7 +945,7 @@ function clientOverview(c) {
   const perf = effectivePerformance(DB, c.id);
   const att = attentionItems().filter((a) => a.c.id === c.id);
   const li = launchInfo(DB, c, TODAY, S);
-  const cmd = commandItems(DB, TODAY, S).filter((it) => it.clientId === c.id);
+  const cmd = commandItems(DB, TODAY, S, { includeEnded: true }).filter((it) => it.clientId === c.id);
   return `${li.stalled ? `<div class="notice warn"><b>Stalled past Day ${li.limit}.</b> Day ${li.days} since start, still pre-launch at <b>${h(li.current ? li.current.stage : "")}</b> (${h(li.bottleneck.label)}).</div>` : ""}${att.length ? `<div class="card" style="margin-bottom:16px;border-color:#f5c2bc"><h3>Needs attention</h3><ul class="alerts">${att.map((a) => `<li><span class="badge ${a.sev === 3 ? "red" : a.sev === 2 ? "amber" : ""}">${a.sev === 3 ? "urgent" : a.sev === 2 ? "soon" : "check"}</span><span>${a.text}</span></li>`).join("")}</ul></div>` : ""}${cmd.length ? `<div class="card" style="margin-bottom:16px"><h3>Remind / follow up</h3>${cmd.map((it) => `<div class="row" style="justify-content:space-between;margin:8px 0"><span class="small">${h(String(it.detail || "").replace(/\d{4}-\d{2}-\d{2}/g, (d) => fmtDate(d)))}</span>${reminderButtons(it)}</div>`).join("")}<div class="row" style="margin-top:8px"><button class="sm" onclick="logFollowUp('${h(c.id)}')">Log follow-up</button></div></div>` : ""}
   <div class="tiles">
     ${tile("Current stage", m ? h(m.stage) : "All done", m ? `${sinceStage ? daysBetween(normDate(sinceStage), TODAY) + " days at this stage · " : ""}${m.dueDate ? "due " + fmtDate(m.dueDate) : "ongoing"}` : "", st ? "alert" : "", "UI.clientTab='milestones';rerender()")}
@@ -2845,7 +2855,8 @@ function pageSlice(id, list) {
 
 // ---------- who leads the account now ----------
 // Before "Ads live" is done the first activation is shared (Ritesh, Jovita, Pawan); after it, Pawan runs the account.
-function adsLiveDone(c) {
+// Named clientAdsLive (not adsLiveDone) so it doesn't replace logic.js's adsLiveDone(milestones), which the launch clock uses.
+function clientAdsLive(c) {
   const ms = clientMilestones(DB, c.id);
   const live = ms.find((m) => /ads?\s*live/i.test(m.stage || ""));
   return !!(live && live.doneDate);
@@ -2853,7 +2864,7 @@ function adsLiveDone(c) {
 function accountLead(c) {
   const A = S.activation || DEFAULT_SETTINGS.activation || {};
   if (isInternal(c)) return { phase: "internal", people: [] };
-  if (adsLiveDone(c)) return { phase: "post", people: [A.post || "Pawan"] };
+  if (clientAdsLive(c)) return { phase: "post", people: [A.post || "Pawan"] };
   return { phase: "pre", people: A.pre && A.pre.length ? A.pre : ["Ritesh", "Jovita", "Pawan"] };
 }
 function leadChips(c) {
