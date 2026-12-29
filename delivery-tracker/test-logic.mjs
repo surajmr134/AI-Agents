@@ -196,13 +196,13 @@ assert.ok(sla.avgTurnaroundHours > 0);
 
 const pack = L.sampleSalesTracker();
 const dec = L.funnelFromDaily(pack.hts_daily);
-assert.equal(Math.round(dec.adSpend), 89607);
-assert.equal(dec.leads, 69);
-assert.equal(dec.closes, 10);
-assert.equal(Math.round(dec.revenue), 1948986);
-assert.ok(dec.roas > 20);
+assert.equal(Math.round(dec.adSpend), 65620);
+assert.equal(dec.leads, 82);
+assert.equal(dec.closes, 4);
+assert.equal(Math.round(dec.revenue), 400000);
+assert.ok(dec.roas > 1);
 assert.ok(L.closerBreakdown(pack.hts_sales).length >= 3);
-assert.equal(L.leadStats(pack.hts_leads).leads, 69);
+assert.equal(L.leadStats(pack.hts_leads).leads, dec.leads);
 assert.ok(L.cashfreeStats(pack.hts_cashfree).success >= 1);
 assert.equal(L.sheetSerialToDate(46357), "2026-12-01");
 assert.equal(L.sheetSerialToDate(new Date(2026, 11, 1)), "2026-12-01");
@@ -217,8 +217,8 @@ assert.equal(L.dailyRowBlank(blankFuture), true);
 const mixed = pack.hts_daily.concat([blankFuture, { date: "Tue Dec 01", adSpend: 0, leads: 0, callsBooked: 0, closes: 0, revenue: 0, newCash: 0 }]);
 const cleaned = mixed.map((r) => Object.assign({}, r, { date: L.sheetSerialToDate(r.date) })).filter((r) => r.date && !L.dailyRowBlank(r));
 const decClean = L.funnelFromDaily(cleaned);
-assert.equal(Math.round(decClean.adSpend), 89607);
-assert.equal(decClean.closes, 10);
+assert.equal(Math.round(decClean.adSpend), 65620);
+assert.equal(decClean.closes, 4);
 assert.equal(cleaned.some((r) => r.date === "2026-12-31"), false);
 
 const ghlPayload = [
@@ -463,6 +463,24 @@ assert.ok(sampleLogs.some((r) => r.activity_type === "call_audit"));
   const again = L.cashfreeApply({ clients: db.clients, payments: r.payments }, [{ id: "111", amount: 20000, date: "2026-12-20", email: "alpha@example.com" }], {});
   assert.equal(again.payments.length, 0, "the same payment is not applied twice");
 }
+
+// Cashfree: money is only credited on an exact name that belongs to one client; anything less waits for a person.
+{
+  const clients = [{ id: "c1", name: "Rahul" }, { id: "c2", name: "Priya Shah", aliases: "Priya S" }, { id: "c3", name: "Amit Kumar" }, { id: "c4", name: "Amit Kumar" }];
+  const payments = clients.map((c, i) => ({ id: "p" + i, clientId: c.id, amount: 100000, paidAmount: 0, dueDate: "2026-12-01" }));
+  const pay = (id, name, amount) => ({ id, name, amount, date: "2026-12-20", email: id + "@example.com" });
+  const r = L.cashfreeApply({ clients, payments }, [pay("201", "Rahul Sharma", 50000), pay("202", "priya s", 20000), pay("203", "Amit Kumar", 3000), pay("204", "Stranger", 3000)], {});
+  assert.deepEqual([r.matched, r.unmatched], [1, 2]);
+  assert.deepEqual(r.payments.filter((p) => /^p\d/.test(p.id)).map((p) => p.id), ["p1"], "only the exact alias is credited");
+  const waiting = r.payments.filter((p) => /^p_cf_/.test(p.id));
+  assert.deepEqual(waiting.map((p) => [p.id, p.clientId, L.cashfreeSuggestion(p), L.cashfreeWaiting(p, 5000)]), [["p_cf_201", "", "Rahul", true], ["p_cf_203", "", "Amit Kumar", true]]);
+}
+
+// Saving: only changed fields, and never over somebody else's change
+assert.equal(L.rowChanges("clients", null, { id: "x" }), null);
+assert.deepEqual(L.rowChanges("clients", { id: "c", name: "A", phone: 5, notes: null }, { id: "c", name: "B", phone: "5", notes: "" }), { name: "A" });
+for (const [a, b] of [["5000", 5000], ["+919000000001", 919000000001], ["TRUE", true], ["2026-12-01", "2026-12-01 10:00"], ["2026-12", "2026-12-01"], ["a\r\nb", "a\nb"]]) assert.ok(L.sameCell(a, b), a);
+for (const [a, b] of [["", 0], ["5", "50"], ["Rahul", "rahul"], ["2026-12-01", "2026-12-02"]]) assert.ok(!L.sameCell(a, b), a);
 
 // Needs action: only clients still with us, owners are team members, every item says who the delay is on.
 {

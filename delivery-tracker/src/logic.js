@@ -351,6 +351,55 @@ function attendanceStats(db, c, type, from, to) {
   return { expected: ses.length, attended: attended, missed: ses.length - attended, pct: ses.length ? attended / ses.length : null, lastSeen: lastSeen, sessions: ses, came: came };
 }
 
+// ---------- saving without overwriting other people's changes ----------
+// The page sends, next to each record, the values its changed fields had when it last loaded them ("was"). The script
+// writes only those fields, and only if nobody has changed them in the meantime. was = null means a new record.
+var AUTO_FIELDS = { metaFundsLeft: 1, metaFundsAt: 1 }; // written by the Meta syncs: the newest number simply wins
+function cellText(v) {
+  if (v === undefined || v === null) return "";
+  if (Object.prototype.toString.call(v) === "[object Date]") return normDate(v);
+  return typeof v === "object" ? JSON.stringify(v) : String(v);
+}
+// Same value, allowing for how a Sheet cell can change it (TRUE / true, "5000" / 5000, a date-time shown as a date).
+function sameCell(a, b) {
+  a = cellText(a).replace(/\r\n/g, "\n").trim(); b = cellText(b).replace(/\r\n/g, "\n").trim();
+  if (a === b) return true;
+  if (/^(true|false)$/i.test(a) && a.toLowerCase() === b.toLowerCase()) return true;
+  var n = /^[+-]?\d{1,15}(\.\d+)?$/;
+  if (n.test(a) && n.test(b)) return Number(a) === Number(b);
+  if (/^\d{4}-\d{2}$/.test(a) && b === a + "-01" || /^\d{4}-\d{2}$/.test(b) && a === b + "-01") return true; // a month, stored as its first day
+  if (/^\d{1,2}:\d{2}$/.test(a) && /^18(99|00)-/.test(b) || /^\d{1,2}:\d{2}$/.test(b) && /^18(99|00)-/.test(a)) return true; // a time, stored on the Sheet's day zero
+  var d = /^\d{4}-\d{2}-\d{2}$/;
+  return (d.test(a) && b.slice(0, 10) === a && isDate(b)) || (d.test(b) && a.slice(0, 10) === b && isDate(a));
+}
+// The fields of rec that differ from the last loaded copy, as {field: old value}; null when there is no loaded copy (new).
+function rowChanges(table, base, rec) {
+  if (!base) return null;
+  var was = {};
+  SCHEMA[table].forEach(function (k) { if (k !== "id" && rec[k] !== undefined && cellText(base[k]) !== cellText(rec[k])) was[k] = cellText(base[k]); });
+  return was;
+}
+// What to write for one record. cur: the row as it is now, or null. Returns {status: "new" | "write" | "same" | "conflict" | "gone", set}.
+function planSave(table, cur, rec, was) {
+  var set = {}, clash = false, any = false, k;
+  if (!was) {
+    if (!cur) return { status: "new", set: rec };
+    if (/^p_wa_/.test(String(rec.id))) return { status: "same", set: {} }; // this automatic charge is already there, maybe already paid
+    for (k in rec) if (k !== "id" && cellText(rec[k]) !== "" && !sameCell(cur[k], rec[k])) {
+      if (table !== "meta" && !AUTO_FIELDS[k] && cellText(cur[k]) !== "") clash = true;
+      set[k] = rec[k]; any = true;
+    }
+  } else {
+    if (!cur) return { status: "gone", set: {} };
+    for (k in was) {
+      if (cellText(cur[k]) === cellText(rec[k])) continue;
+      if (table !== "meta" && !AUTO_FIELDS[k] && !sameCell(cur[k], was[k]) && !sameCell(cur[k], rec[k])) clash = true;
+      set[k] = rec[k]; any = true;
+    }
+  }
+  return clash ? { status: "conflict", set: {} } : { status: any ? "write" : "same", set: set };
+}
+
 // ---------- budgets ----------
 function budgetInfo(db, cid, today) {
   var tops = byClient(db, "budgets", cid);
@@ -399,12 +448,29 @@ function whatsappCharges(db, S, today) {
 }
 // ---------- Cashfree → payments ----------
 // txns: successful Cashfree payments [{id, amount, date, name, email, phone, orderId, mode}].
-// Each is matched to a client by email, then phone (last 10 digits), then name, and applied to that client's oldest
+// Each is matched to a client by email, then phone (last 10 digits), then exact name, and applied to that client's oldest
 // unpaid charge(s); anything left over becomes its own paid row. Unmatched ones become a row with no client, so the
 // team can pick the client on the Payments page. Returns the payment rows to save.
+// Is this name one client's name? Exact (name or alias, one client only) gives {id}; a partial or shared name gives only
+// {maybe}, a suggestion for a person to check. Money is never credited on a "maybe".
+function clientNameMatch(db) {
+  var idx = {};
+  (db.clients || []).forEach(function (c) {
+    [c.name].concat(String(c.aliases || "").split(",")).forEach(function (k) { k = normName(k); if (!k) return; idx[k] = idx[k] || []; if (idx[k].indexOf(c.id) < 0) idx[k].push(c.id); });
+  });
+  var loose = clientMatcher(db);
+  return function (name) {
+    var hit = idx[normName(name)] || [];
+    if (hit.length === 1) return { id: hit[0], maybe: "" };
+    return { id: "", maybe: hit[0] || loose(name, "") || "" };
+  };
+}
+// A Cashfree row still waiting for a person to pick the client: at or above the minimum, or with a suggested client.
+function cashfreeSuggestion(p) { var m = String(p.notes || "").match(/Possible client: (.*?) \(please check\)/); return m ? m[1] : ""; }
+function cashfreeWaiting(p, min) { return !p.clientId && /^p_cf_/.test(String(p.id)) && p.kind !== "ignored" && (num(p.amount) >= min || !!cashfreeSuggestion(p)); }
 function phone10(v) { var d = String(v || "").replace(/\D/g, ""); return d.length >= 10 ? d.slice(-10) : ""; }
 function cashfreeApply(db, txns, S) {
-  var byName = clientMatcher(db), byEmail = {}, byPhone = {};
+  var nameMatch = clientNameMatch(db), byName = function (n) { return nameMatch(n).id; }, byEmail = {}, byPhone = {};
   (db.clients || []).forEach(function (c) { if (c.email) byEmail[String(c.email).trim().toLowerCase()] = c.id; var p = phone10(c.phone); if (p) byPhone[p] = c.id; });
   // GHL knows who paid: its contacts carry the phone / email used at checkout, so a payer whose details differ from the
   // client record is still found through the GHL contact's name.
@@ -414,8 +480,10 @@ function cashfreeApply(db, txns, S) {
     var p = phone10(r.phone); if (p && !ghlName["p" + p]) ghlName["p" + p] = nm;
     var e = String(r.email || "").trim().toLowerCase(); if (e && !ghlName["e" + e]) ghlName["e" + e] = nm;
   });
-  var viaGhl = function (t) { var nm = ghlName["e" + String(t.email || "").trim().toLowerCase()] || ghlName["p" + phone10(t.phone)]; return nm ? byName(nm, "") : ""; };
-  var findClient = function (t) { return t.clientId || byEmail[String(t.email || "").trim().toLowerCase()] || byPhone[phone10(t.phone)] || byName(t.name, "") || viaGhl(t); };
+  var ghlNameOf = function (t) { return ghlName["e" + String(t.email || "").trim().toLowerCase()] || ghlName["p" + phone10(t.phone)] || ""; };
+  var viaGhl = function (t) { return byName(ghlNameOf(t)); };
+  var maybeClient = function (t) { return nameMatch(t.name).maybe || nameMatch(ghlNameOf(t)).maybe; };
+  var findClient = function (t) { return t.clientId || byEmail[String(t.email || "").trim().toLowerCase()] || byPhone[phone10(t.phone)] || byName(t.name) || viaGhl(t); };
   var pays = (db.payments || []).map(function (p) { var o = {}; for (var k in p) o[k] = p[k]; return o; });
   var touched = {}, out = [], matched = 0, unmatched = 0;
   var label = function (t) { return "Cashfree " + (t.mode ? t.mode + " " : "") + "₹" + num(t.amount) + " on " + t.date + " (payment " + t.id + (t.orderId ? ", order " + t.orderId : "") + ")"; };
@@ -441,11 +509,12 @@ function cashfreeApply(db, txns, S) {
     var tag = "payment " + t.id;
     if (pays.some(function (p) { var n = String(p.notes || ""), i = n.indexOf(tag); return p.id === "p_cf_" + t.id || (i >= 0 && /[,)]/.test(n.charAt(i + tag.length))); })) return; // already applied
     var cid = findClient(t);
-    if (!cid && num(t.amount) < min) return; // small Cashfree payments (workshop / lead purchases, tests) aren't client fees
+    var maybe = cid ? "" : maybeClient(t);
+    if (!cid && num(t.amount) < (maybe ? Math.min(min, clientMin) : min)) return; // small Cashfree payments (workshop / lead purchases, tests) aren't client fees
     if (cid && !t.clientId && num(t.amount) < clientMin) return; // a client's ₹47 / ₹97 purchase isn't a fee payment
     if (!cid) {
       unmatched++;
-      var row = { id: "p_cf_" + t.id, clientId: "", kind: "other", description: "Cashfree payment from " + (t.name || "?") + " · " + [t.email, t.phone].filter(Boolean).join(" · "), amount: num(t.amount), dueDate: t.date, paidAmount: num(t.amount), paidDate: t.date, method: "Cashfree", notes: label(t) + ". Not matched to a client: pick the client here." };
+      var row = { id: "p_cf_" + t.id, clientId: "", kind: "other", description: "Cashfree payment from " + (t.name || "?") + " · " + [t.email, t.phone].filter(Boolean).join(" · "), amount: num(t.amount), dueDate: t.date, paidAmount: num(t.amount), paidDate: t.date, method: "Cashfree", notes: label(t) + ". Not matched to a client: pick the client here." + (maybe ? " Possible client: " + nameOf(maybe) + " (please check)." : "") };
       pays.push(row); touched[row.id] = row; return;
     }
     matched++;
@@ -461,7 +530,7 @@ function cashfreeApply(db, txns, S) {
     var bits = String(p.description || "").split(" · ").slice(1), email = "", ph = "";
     bits.forEach(function (b) { if (b.indexOf("@") > 0) email = b.trim().toLowerCase(); else if (phone10(b)) ph = phone10(b); });
     var payer = String(p.description || "").replace(/^Cashfree payment from /, "").split(" · ")[0];
-    var cid = (email && byEmail[email]) || (ph && byPhone[ph]) || (payer && payer !== "?" && byName(payer, "")) || viaGhl({ email: email, phone: ph });
+    var cid = (email && byEmail[email]) || (ph && byPhone[ph]) || (payer && payer !== "?" && byName(payer)) || viaGhl({ email: email, phone: ph });
     if (!cid) return;
     var t = { id: String(p.id).slice(5), amount: num(p.amount), date: normDate(p.paidDate) || normDate(p.dueDate), mode: "" };
     var left = applyTo(cid, t);
@@ -1431,32 +1500,32 @@ function htsMetaAccountId(v) {
   return id || "852524426835843";
 }
 
-// Sample HTS Sales Tracker: December 2026 daily rollup from the live sheet totals, with anonymised call / lead / payment rows.
+// Sample HTS Sales Tracker for "Load sample data". Every number and name here is invented; never paste real figures into this repository.
 function sampleSalesTracker() {
   var dailyRaw = [
-    ["2026-12-01", 1346.32, 0, 8667, 7506, 304, 1, 1, 1, 1, 1, 0, 0, 0, 2, 448997, 212999, 0],
-    ["2026-12-02", 1570.07, 0, 1432, 950, 52, 0, 0, 0, 1, 1, 0, 0, 0, 0, 149999, 40000, 0],
-    ["2026-12-03", 1660.63, 1, 1225, 781, 33, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    ["2026-12-04", 2028.45, 3, 1402, 1039, 39, 3, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    ["2026-12-05", 1399.74, 0, 940, 682, 32, 0, 0, 0, 2, 2, 0, 0, 0, 0, 0, 0, 0],
-    ["2026-12-06", 4349.73, 5, 2850, 1840, 120, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    ["2026-12-07", 3969.04, 3, 3117, 1977, 114, 3, 3, 3, 3, 3, 0, 0, 0, 0, 0, 0, 0],
-    ["2026-12-08", 3955.97, 4, 3017, 2115, 117, 0, 0, 0, 2, 2, 0, 0, 0, 1, 149999, 75000, 0],
-    ["2026-12-09", 2403.97, 2, 2366, 1830, 59, 3, 3, 3, 1, 1, 0, 0, 0, 1, 149999, 38498, 0],
-    ["2026-12-10", 3836.56, 1, 2836, 1789, 117, 0, 0, 0, 1, 1, 0, 0, 0, 1, 149999, 123500, 0],
-    ["2026-12-11", 3709.47, 3, 2937, 1784, 103, 3, 3, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    ["2026-12-12", 3676.54, 3, 16841, 15652, 339, 2, 2, 2, 1, 1, 0, 0, 0, 0, 0, 50000, 0],
-    ["2026-12-13", 3977.01, 3, 15525, 9582, 140, 2, 2, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    ["2026-12-14", 4250.12, 1, 14944, 10590, 166, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0],
-    ["2026-12-15", 6245.76, 9, 23288, 15811, 214, 5, 5, 5, 2, 2, 0, 0, 0, 0, 0, 0, 0],
-    ["2026-12-16", 2478.71, 6, 10785, 6334, 81, 1, 1, 1, 3, 3, 0, 0, 0, 1, 149999, 3000, 0],
-    ["2026-12-17", 4186.27, 0, 15505, 10175, 117, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0],
-    ["2026-12-18", 6911.38, 6, 20986, 14214, 213, 3, 3, 3, 1, 1, 0, 0, 0, 0, 0, 0, 0],
-    ["2026-12-19", 6780.38, 3, 23800, 15287, 190, 4, 4, 4, 1, 0, 0, 1, 0, 1, 149999, 88500, 0],
-    ["2026-12-20", 6048.82, 4, 19039, 11939, 188, 4, 4, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0],
-    ["2026-12-21", 5257.11, 2, 17786, 12175, 166, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 37500],
-    ["2026-12-22", 5322.39, 5, 15624, 11157, 177, 1, 1, 1, 1, 1, 0, 0, 0, 1, 89999, 10000, 0],
-    ["2026-12-23", 4242.91, 5, 6851, 5363, 127, 0, 0, 0, 2, 2, 0, 0, 0, 2, 509996, 95180, 0],
+    ["2026-12-01", 2370, 3, 6000, 4200, 70, 2, 2, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0],
+    ["2026-12-02", 2740, 4, 7000, 4900, 80, 3, 3, 3, 2, 2, 0, 0, 0, 1, 100000, 40000, 0],
+    ["2026-12-03", 3110, 5, 8000, 5600, 90, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ["2026-12-04", 3480, 2, 9000, 6300, 100, 2, 2, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0],
+    ["2026-12-05", 2350, 3, 5000, 3500, 110, 3, 3, 3, 2, 2, 0, 0, 0, 0, 0, 0, 0],
+    ["2026-12-06", 2720, 4, 6000, 4200, 60, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ["2026-12-07", 3090, 5, 7000, 4900, 70, 2, 2, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0],
+    ["2026-12-08", 3460, 2, 8000, 5600, 80, 3, 3, 3, 2, 2, 0, 0, 0, 1, 100000, 40000, 0],
+    ["2026-12-09", 2330, 3, 9000, 6300, 90, 1, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0],
+    ["2026-12-10", 2700, 4, 5000, 3500, 100, 2, 2, 2, 1, 1, 0, 0, 0, 0, 0, 0, 10000],
+    ["2026-12-11", 3070, 5, 6000, 4200, 110, 3, 3, 3, 2, 2, 0, 0, 0, 0, 0, 0, 0],
+    ["2026-12-12", 3440, 2, 7000, 4900, 60, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ["2026-12-13", 2310, 3, 8000, 5600, 70, 2, 2, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0],
+    ["2026-12-14", 2680, 4, 9000, 6300, 80, 3, 3, 3, 2, 2, 0, 0, 0, 1, 100000, 40000, 0],
+    ["2026-12-15", 3050, 5, 5000, 3500, 90, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ["2026-12-16", 3420, 2, 6000, 4200, 100, 2, 2, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0],
+    ["2026-12-17", 2290, 3, 7000, 4900, 110, 3, 3, 3, 2, 2, 0, 0, 0, 0, 0, 0, 0],
+    ["2026-12-18", 2660, 4, 8000, 5600, 60, 1, 1, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0],
+    ["2026-12-19", 3030, 5, 9000, 6300, 70, 2, 2, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0],
+    ["2026-12-20", 3400, 2, 5000, 3500, 80, 3, 3, 3, 2, 2, 0, 0, 0, 1, 100000, 40000, 10000],
+    ["2026-12-21", 2270, 3, 6000, 4200, 90, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ["2026-12-22", 2640, 4, 7000, 4900, 100, 2, 2, 2, 1, 1, 0, 0, 0, 0, 0, 0, 0],
+    ["2026-12-23", 3010, 5, 8000, 5600, 110, 3, 3, 3, 2, 2, 0, 0, 0, 0, 0, 0, 0],
   ];
   var daily = dailyRaw.map(function (r, i) {
     var spend = r[1], leads = r[2], clicks = r[5];
@@ -1484,12 +1553,12 @@ function sampleSalesTracker() {
       });
     }
   });
-  var leads = [];
-  for (var li = 1; li <= 69; li++) {
+  var leads = [], leadCount = daily.reduce(function (n, d) { return n + num(d.leads); }, 0);
+  for (var li = 1; li <= leadCount; li++) {
     var day = daily[(li - 1) % daily.length].date;
     leads.push({
       id: "htsl_" + li, submittedAt: day + " 11:00", name: "Lead " + li, phone: "", email: "",
-      callBooked: li <= 37 ? "Yes" : "No", contacted: li <= 58 ? "Yes" : "No", fit: li % 7 === 0 ? "Unfit" : "Fit",
+      callBooked: li % 2 ? "Yes" : "No", contacted: li % 5 ? "Yes" : "No", fit: li % 7 === 0 ? "Unfit" : "Fit",
       grade: li % 7 === 0 ? "C" : li % 3 === 0 ? "A" : "B", remarks: li <= 8 ? "Setter call done. Asked for evening slots and confirmed they run a coaching offer." : "",
       notes: li <= 8 ? "Setter call done. Asked for evening slots and confirmed they run a coaching offer." : "",
       last_note: li <= 8 ? "Setter call done. Asked for evening slots and confirmed they run a coaching offer." : "",
@@ -1500,12 +1569,12 @@ function sampleSalesTracker() {
     { id: "htsb_1", opportunity: "Strategy call", contact: "Prospect A", phone: "", email: "", pipeline: "HTS | Strategy Call", stage: "Opt-in form filled", leadValue: 0, source: "Form", assigned: "Anjali", createdOn: "2026-12-23", updatedOn: "2026-12-23", status: "open", notes: "", last_note: "", tags: "opt-in" },
     { id: "htsb_2", opportunity: "Strategy call", contact: "Prospect B", phone: "", email: "", pipeline: "HTS | Strategy Call", stage: "Appointment Scheduled", leadValue: 0, source: "Form", assigned: "Suraj More", createdOn: "2026-12-22", updatedOn: "2026-12-23", status: "open", notes: "Booked for Thursday 6 PM. Confirmed WhatsApp reminder.", last_note: "Booked for Thursday 6 PM. Confirmed WhatsApp reminder.", tags: "hts_appt_booked" },
     { id: "htsb_3", opportunity: "Strategy call", contact: "Prospect C", phone: "", email: "", pipeline: "HTS | Strategy Call", stage: "Setter Call Done", leadValue: 0, source: "Form", assigned: "Anjali", createdOn: "2026-12-20", updatedOn: "2026-12-21", status: "open", notes: "Setter call done. Qualified on budget, sending to closer.", last_note: "Setter call done. Qualified on budget, sending to closer.", tags: "" },
-    { id: "htsb_4", opportunity: "VIP close", contact: "Prospect D", phone: "", email: "", pipeline: "HTS | Strategy Call", stage: "Closed - Won", leadValue: 149999, source: "Form", assigned: "Shivani", createdOn: "2026-12-18", updatedOn: "2026-12-19", status: "won", notes: "Closed VIP. First instalment collected, onboarding form sent.", last_note: "Closed VIP. First instalment collected, onboarding form sent.", tags: "" },
+    { id: "htsb_4", opportunity: "VIP close", contact: "Prospect D", phone: "", email: "", pipeline: "HTS | Strategy Call", stage: "Closed - Won", leadValue: 100000, source: "Form", assigned: "Shivani", createdOn: "2026-12-18", updatedOn: "2026-12-19", status: "won", notes: "Closed VIP. First instalment collected, onboarding form sent.", last_note: "Closed VIP. First instalment collected, onboarding form sent.", tags: "" },
   ];
   var cashfree = [
     { id: "htsc_1", time: "2026-12-23 10:12", orderId: "CF-opt-1", amount: 97, phone: "", mode: "UPI", status: "SUCCESS", failure: "", refunded: "false", txnAmount: 97, captured: 1 },
     { id: "htsc_2", time: "2026-12-23 09:40", orderId: "CF-opt-2", amount: 97, phone: "", mode: "UPI", status: "SUCCESS", failure: "", refunded: "false", txnAmount: 97, captured: 1 },
-    { id: "htsc_3", time: "2026-12-22 18:05", orderId: "CF-fee-1", amount: 35400, phone: "", mode: "UPI", status: "SUCCESS", failure: "", refunded: "false", txnAmount: 35400, captured: 1 },
+    { id: "htsc_3", time: "2026-12-22 18:05", orderId: "CF-fee-1", amount: 40000, phone: "", mode: "UPI", status: "SUCCESS", failure: "", refunded: "false", txnAmount: 40000, captured: 1 },
     { id: "htsc_4", time: "2026-12-22 16:20", orderId: "CF-fee-2", amount: 5000, phone: "", mode: "CREDIT_CARD", status: "SUCCESS", failure: "", refunded: "false", txnAmount: 5000, captured: 1 },
     { id: "htsc_5", time: "2026-12-21 12:00", orderId: "CF-fail-1", amount: 97, phone: "", mode: "UPI", status: "FAILED", failure: "Insufficient funds", refunded: "false", txnAmount: 0, captured: 0 },
     { id: "htsc_6", time: "2026-12-20 14:10", orderId: "CF-ref-1", amount: 97, phone: "", mode: "UPI", status: "SUCCESS", failure: "", refunded: "true", txnAmount: 97, captured: 1 },
@@ -1764,4 +1833,4 @@ function sampleCallAnalyserLogs(clients, today) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, mergeFormParts: mergeFormParts, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, DEPARTMENTS: DEPARTMENTS, DEFAULT_ACCESS: DEFAULT_ACCESS, DEPT_ROUTES: DEPT_ROUTES, DEPT_TABLES: DEPT_TABLES, accessMap: accessMap, deptOf: deptOf, deptLabel: deptLabel, canSeeRoute: canSeeRoute, homeRoute: homeRoute, canReadTable: canReadTable, canWriteTable: canWriteTable, dbForDept: dbForDept, withUs: withUs, delaySide: delaySide, teamUserFor: teamUserFor, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, dailyRowBlank: dailyRowBlank, mapGhlOpportunities: mapGhlOpportunities, ghlNotesField: ghlNotesField, preferGhlRows: preferGhlRows, htsMetaAccountId: htsMetaAccountId, GHL_DEFAULT_LOCATION_ID: GHL_DEFAULT_LOCATION_ID, GHL_DEFAULT_PIPELINE_ID: GHL_DEFAULT_PIPELINE_ID, HTS_META_ACCOUNT: HTS_META_ACCOUNT, CALL_ANALYSER_URL: CALL_ANALYSER_URL, leftProgram: leftProgram, usedAnalyserCodes: usedAnalyserCodes, newAnalyserCode: newAnalyserCode, ensureClientAnalyser: ensureClientAnalyser, analyserAccessState: analyserAccessState, checkClientAccess: checkClientAccess, analyserLogFromPayload: analyserLogFromPayload, analyserLogs: analyserLogs, clientPracticeStats: clientPracticeStats, groupPracticeStats: groupPracticeStats, sampleCallAnalyserLogs: sampleCallAnalyserLogs, sheetSafe: sheetSafe };
+if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, mergeFormParts: mergeFormParts, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientNameMatch: clientNameMatch, cashfreeWaiting: cashfreeWaiting, cashfreeSuggestion: cashfreeSuggestion, sameCell: sameCell, rowChanges: rowChanges, planSave: planSave, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, DEPARTMENTS: DEPARTMENTS, DEFAULT_ACCESS: DEFAULT_ACCESS, DEPT_ROUTES: DEPT_ROUTES, DEPT_TABLES: DEPT_TABLES, accessMap: accessMap, deptOf: deptOf, deptLabel: deptLabel, canSeeRoute: canSeeRoute, homeRoute: homeRoute, canReadTable: canReadTable, canWriteTable: canWriteTable, dbForDept: dbForDept, withUs: withUs, delaySide: delaySide, teamUserFor: teamUserFor, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, dailyRowBlank: dailyRowBlank, mapGhlOpportunities: mapGhlOpportunities, ghlNotesField: ghlNotesField, preferGhlRows: preferGhlRows, htsMetaAccountId: htsMetaAccountId, GHL_DEFAULT_LOCATION_ID: GHL_DEFAULT_LOCATION_ID, GHL_DEFAULT_PIPELINE_ID: GHL_DEFAULT_PIPELINE_ID, HTS_META_ACCOUNT: HTS_META_ACCOUNT, CALL_ANALYSER_URL: CALL_ANALYSER_URL, leftProgram: leftProgram, usedAnalyserCodes: usedAnalyserCodes, newAnalyserCode: newAnalyserCode, ensureClientAnalyser: ensureClientAnalyser, analyserAccessState: analyserAccessState, checkClientAccess: checkClientAccess, analyserLogFromPayload: analyserLogFromPayload, analyserLogs: analyserLogs, clientPracticeStats: clientPracticeStats, groupPracticeStats: groupPracticeStats, sampleCallAnalyserLogs: sampleCallAnalyserLogs, sheetSafe: sheetSafe };
