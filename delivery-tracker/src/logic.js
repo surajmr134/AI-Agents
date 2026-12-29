@@ -439,6 +439,7 @@ function cashfreeApply(db, txns, S) {
   (txns || []).forEach(function (t) {
     var tag = "payment " + t.id;
     if (pays.some(function (p) { var n = String(p.notes || ""), i = n.indexOf(tag); return p.id === "p_cf_" + t.id || (i >= 0 && /[,)]/.test(n.charAt(i + tag.length))); })) return; // already applied
+    var cid = findClient(t);
     if (!cid && num(t.amount) < min) return; // small Cashfree payments (workshop / lead purchases, tests) aren't client fees
     if (cid && !t.clientId && num(t.amount) < clientMin) return; // a client's ₹47 / ₹97 purchase isn't a fee payment
     if (!cid) {
