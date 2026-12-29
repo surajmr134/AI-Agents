@@ -310,6 +310,8 @@ function notice(text) {
 
 // ============================================================ intake
 const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+// Which section a question belongs to, including the wording older forms used (oldTitles).
+const SECTION_OF = new Map(QUESTIONNAIRE.sections.flatMap((s) => s.questions.flatMap((q) => [q.title, ...(q.oldTitles || [])].map((t) => [norm(t), s.title]))));
 function parseCsv(text) {
   const rows = []; let row = []; let cell = ""; let q = false;
   for (let i = 0; i < text.length; i++) {
@@ -331,8 +333,7 @@ function csvToResponses(text) {
   const rows = parseCsv(String(text).replace(/^﻿/, ""));
   if (rows.length < 2) throw new Error("The CSV needs a header row and at least one response row.");
   const [header, ...data] = rows;
-  const sectionOf = new Map();
-  for (const s of QUESTIONNAIRE.sections) for (const item of s.questions) sectionOf.set(norm(item.title), s.title);
+  const sectionOf = SECTION_OF;
   const nameCol = header.findIndex((h) => /full name|^name$/i.test(h.trim()));
   return data.map((r, i) => ({
     label: (nameCol >= 0 && r[nameCol]?.trim()) || `Response ${i + 1}`,
@@ -1042,8 +1043,8 @@ const FORM_SYNC_SCRIPT = JSON.parse(document.getElementById("data-form-sync").te
 const SYNC_STATE_KEY = "fb.formSync";
 const syncState = () => { try { return { seen: {}, ...JSON.parse(localStorage.getItem(SYNC_STATE_KEY) || "{}") }; } catch { return { seen: {} }; } };
 const saveSyncState = (st) => { try { localStorage.setItem(SYNC_STATE_KEY, JSON.stringify(st)); } catch { /* private window */ } };
-const formSyncOn = () => { const s = settings(); return !!(s.formSyncUrl && s.formSyncKey); };
-const SECTION_OF = new Map(QUESTIONNAIRE.sections.flatMap((s) => s.questions.map((q) => [norm(q.title), s.title])));
+const oldFormSyncOn = () => { const s = settings(); return !!(s.formSyncUrl && s.formSyncKey); };
+const formSyncOn = () => oldFormSyncOn() || !!Team.conn();
 const withSections = (list) => list.map((a) => { const section = SECTION_OF.get(norm(a.question)); return section ? { question: a.question, answer: a.answer, section } : { question: a.question, answer: a.answer }; });
 const emailOf = (answers) => (answers || []).find((a) => /^email/i.test(a.question))?.answer?.trim().toLowerCase() || "";
 
@@ -1059,28 +1060,53 @@ async function fetchFormResponses(url, key) {
   return data;
 }
 
+/** All form responses: the 4-part questionnaire through the Delivery Tracker (parts already merged per client), and the
+ * original single form through its own sync script when that is connected. One source failing doesn't stop the other. */
+async function allFormResponses() {
+  const s = settings(); const out = []; const errors = []; let unmatched = [];
+  if (Team.conn()) {
+    try { const d = await Team.api("formResponses"); out.push(...(d.responses || [])); unmatched = d.unmatched || []; }
+    catch (e) { errors.push(/unknown action/i.test(e.message) ? "The Delivery Tracker's Google script needs updating before the 4-part questionnaire can be read." : e.message); }
+  }
+  if (oldFormSyncOn()) {
+    try { out.push(...((await fetchFormResponses(s.formSyncUrl, s.formSyncKey)).responses || [])); } catch (e) { errors.push(e.message); }
+  }
+  return { responses: out, unmatched, errors };
+}
 let syncing = null; let lastSync = null;
 /** Pulls form responses: new ones become clients, edited ones update that client's intake. */
 async function syncForm({ quiet = false } = {}) {
   if (!formSyncOn()) return null;
   if (syncing) return syncing;
   syncing = (async () => {
-    const s = settings();
     try {
-      const data = await fetchFormResponses(s.formSyncUrl, s.formSyncKey);
+      const data = await allFormResponses();
+      if (data.errors.length && !data.responses.length) throw new Error(data.errors.join(" "));
       await Team.sync({ force: true }); // a teammate may have imported these already
       const st = syncState();
       const all = await Store.all();
       const byResp = new Map(all.filter((p) => p.formResponseId).map((p) => [p.formResponseId, p]));
       const byEmail = new Map(all.filter((p) => !p.formResponseId && emailOf(p.answers)).map((p) => [emailOf(p.answers), p]));
+      // 4-part questionnaire: a client who was already here (older form, CSV) keeps their answers until all 4 parts are in.
+      const byParts = new Map(all.filter((p) => p.formPartsId).map((p) => [p.formPartsId, p]));
+      const anyEmail = new Map(all.filter((p) => emailOf(p.answers)).map((p) => [emailOf(p.answers), p]));
       const added = [], updated = [];
       for (const r of data.responses || []) {
         if (!r?.id) continue;
         const answers = withSections(r.answers || []);
+        const parts = Number(r.partsTotal) > 1 ? { done: Number(r.partsDone) || 0, total: Number(r.partsTotal) } : null;
+        const earlier = parts && !byResp.has(r.id) ? byParts.get(r.id) || (st.seen[r.id] ? null : anyEmail.get(emailOf(answers))) : null;
+        if (earlier) {
+          if (parts.done >= parts.total && earlier.formPartsAt !== r.submittedAt && !(job && job.projectId === earlier.id)) {
+            await updateProject(earlier.id, (p) => { p.answers = answers; p.formPartsId = r.id; p.formPartsAt = r.submittedAt; p.formParts = parts; p.intakeChangedAt = nowIso(); });
+            updated.push(earlier.name);
+          }
+          continue;
+        }
         const existing = byResp.get(r.id);
         if (existing) {
           if (existing.formSubmittedAt !== r.submittedAt && !(job && job.projectId === existing.id)) {
-            await updateProject(existing.id, (p) => { p.answers = answers; p.formSubmittedAt = r.submittedAt; p.intakeChangedAt = nowIso(); });
+            await updateProject(existing.id, (p) => { p.answers = answers; p.formSubmittedAt = r.submittedAt; p.intakeChangedAt = nowIso(); if (parts) p.formParts = parts; });
             updated.push(existing.name);
           }
         } else if (st.seen[r.id]) {
@@ -1094,14 +1120,14 @@ async function syncForm({ quiet = false } = {}) {
             const now = nowIso();
             const name = answers.find((a) => /full name/i.test(a.question))?.answer.trim() || r.email || `Form response ${String(r.submittedAt).slice(0, 10)}`;
             // The id comes from the response, so two teammates importing the same response make one client, not two.
-            await Store.put({ id: "form-" + hashStr(String(r.id)), name, createdAt: now, updatedAt: now, answers, extraNotes: "", steps: {}, formResponseId: r.id, formSubmittedAt: r.submittedAt, fromForm: true });
+            await Store.put({ id: "form-" + hashStr(String(r.id)), name, createdAt: now, updatedAt: now, answers, extraNotes: "", steps: {}, formResponseId: r.id, formSubmittedAt: r.submittedAt, fromForm: true, ...(parts ? { formParts: parts } : {}) });
             added.push(name);
           }
         }
         st.seen[r.id] = r.submittedAt;
       }
       saveSyncState(st);
-      lastSync = { at: nowIso(), ok: true, total: (data.responses || []).length, added, updated };
+      lastSync = { at: nowIso(), ok: true, total: data.responses.length, added, updated, unmatched: data.unmatched, warning: data.errors.join(" ") };
     } catch (e) {
       lastSync = { at: nowIso(), ok: false, error: e.message || String(e) };
       if (!quiet) throw e;
@@ -1117,7 +1143,7 @@ function syncSummary() {
   const bits = [];
   if (lastSync.added.length) bits.push(`<b>${lastSync.added.length} new client${lastSync.added.length > 1 ? "s" : ""}</b> (${lastSync.added.map(esc).join(", ")})`);
   if (lastSync.updated.length) bits.push(`${lastSync.updated.length} updated answer${lastSync.updated.length > 1 ? "s" : ""} (${lastSync.updated.map(esc).join(", ")})`);
-  return `Google Form: last checked ${new Date(lastSync.at).toLocaleTimeString()} · ${lastSync.total} response${lastSync.total === 1 ? "" : "s"} in the form${bits.length ? " · " + bits.join(" · ") : " · nothing new"}`;
+  return `Google Form: last checked ${new Date(lastSync.at).toLocaleTimeString()} · ${lastSync.total} response${lastSync.total === 1 ? "" : "s"} in the form${bits.length ? " · " + bits.join(" · ") : " · nothing new"}${lastSync.unmatched?.length ? ` · <span style="color:var(--err)">No Part 1 found for ${lastSync.unmatched.map((u) => `${esc(u.name || u.email)} (Part ${esc(u.part)})`).join(", ")}: check their email address</span>` : ""}${lastSync.warning ? ` · <span style="color:var(--err)">${esc(lastSync.warning)}</span>` : ""}`;
 }
 async function autoSync() {
   if (!formSyncOn()) return;
@@ -1286,7 +1312,7 @@ async function viewHome() {
     <div class="panel flush">
       ${list.length ? `<table class="clients"><thead><tr><th>Client</th><th>Where it stands</th><th class="hide-sm">Steps</th><th class="hide-sm">Last edited</th></tr></thead><tbody>
         ${list.map((p) => { const st = stageOf(p); return `<tr data-href="#/p/${p.id}" data-name="${esc(p.name.toLowerCase())}">
-          <td><a href="#/p/${p.id}" class="cname">${esc(p.name)}</a>${p.fromForm && !Object.values(p.steps || {}).some((x) => x?.output) ? ' <span class="pill ok">new from form</span>' : ""}${p.intakeChangedAt && Object.values(p.steps || {}).some((x) => x?.output && x.updatedAt < p.intakeChangedAt) ? ' <span class="pill gold" title="The client edited their form answers after steps were generated">answers changed</span>' : ""}</td>
+          <td><a href="#/p/${p.id}" class="cname">${esc(p.name)}</a>${p.formParts && p.formParts.done < p.formParts.total ? ` <span class="pill gold" title="The client has not sent all parts of the questionnaire yet">${p.formParts.done} of ${p.formParts.total} form parts in</span>` : ""}${p.fromForm && !Object.values(p.steps || {}).some((x) => x?.output) ? ' <span class="pill ok">new from form</span>' : ""}${p.intakeChangedAt && Object.values(p.steps || {}).some((x) => x?.output && x.updatedAt < p.intakeChangedAt) ? ' <span class="pill gold" title="The client edited their form answers after steps were generated">answers changed</span>' : ""}</td>
           <td><span class="pill ${st.tone}">${esc(st.label)}</span></td>
           <td class="hide-sm">${stepDots(p)}</td>
           <td class="hide-sm muted small">${editedBy(p)}</td></tr>`; }).join("")}

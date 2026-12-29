@@ -16,6 +16,7 @@
 //      meeting:read:past_meeting:admin, meeting:read:list_past_participants:admin; plus report:read:list_meetings:admin
 //      if your plan offers it, which also catches instant meetings).
 //   8. Onboarding form: new responses become clients on their own. FORM_ID (script property) defaults to the HT Syndicate form.
+//      Run "buildOnboardingForms" once to split it into 4 linked forms; the tracker then reads all 4 (FORM_PARTS).
 // Jobs set up by "setup": Meta ~7 AM, Zoom every 3 hours, onboarding form every 15 minutes, reminders + daily team nudge ~9 AM,
 // HTS Sales Tracker ~8 AM, and hourly GHL + Meta Ads + HTS Sales Tracker via syncAllSources.
 // After pasting a new version of this file, run "setup" once more (it keeps your data and passcode).
@@ -563,6 +564,39 @@ function tickedMilestone(m, date, stamp) {
 // responses: [{id, submittedAt, email, answers:[{question, answer}]}]. Returns new clients, their milestones (with the
 // onboarding-form step ticked at the submission time) and ticks for clients that already existed.
 function formAnswer(r, re) { var a = (r.answers || []).filter(function (x) { return re.test(x.question); })[0]; return a ? String(a.answer).trim() : ""; }
+// The questionnaire is 4 Google Forms (Google rejects a very long single response). mergeFormParts turns one client's four
+// submissions into one response, matched by email (then by exact full name, for a mistyped email).
+// parts: [responses of Part 1, of Part 2, ...], same shape as above. Sending a part again replaces that part's answers.
+// The id is the client's FIRST Part 1 response, so it never changes; submittedAt is the newest part's time.
+function mergeFormParts(parts) {
+  var total = (parts || []).length, people = [], byEmail = {}, byName = {}, unmatched = [];
+  var isName = /^your full name$|^full name$|^name$/i, isEmail = /^e-?mail/i;
+  var mail = function (r) { return (formAnswer(r, isEmail) || r.email || "").trim().toLowerCase(); };
+  var sorted = function (list) { return (list || []).slice().sort(function (a, b) { return String(a.submittedAt) < String(b.submittedAt) ? -1 : 1; }); };
+  sorted(parts && parts[0]).forEach(function (r) {
+    var e = mail(r), n = normName(formAnswer(r, isName)), who = e && byEmail[e];
+    if (!who) {
+      who = { id: r.id, email: r.email || "", localAt: r.localAt || "", got: [] };
+      people.push(who); if (e) byEmail[e] = who;
+      if (n) byName[n] = byName[n] ? "many" : who; // two different people with one name: match by email only
+    }
+    who.got[0] = r;
+  });
+  for (var i = 1; i < total; i++) sorted(parts[i]).forEach(function (r) {
+    var e = mail(r), n = normName(formAnswer(r, isName)), who = (e && byEmail[e]) || (n && byName[n] !== "many" && byName[n]) || null;
+    if (who) who.got[i] = r; else unmatched.push({ part: i + 1, id: r.id, name: formAnswer(r, isName), email: e, submittedAt: r.submittedAt });
+  });
+  return { unmatched: unmatched, responses: people.map(function (w) {
+    var out = { id: w.id, email: w.email, localAt: w.localAt, submittedAt: "", completedAt: "", partsTotal: total, partsDone: 0, answers: [] };
+    w.got.forEach(function (r, i) {
+      if (!r) return;
+      out.partsDone++;
+      if (String(r.submittedAt) > out.submittedAt) { out.submittedAt = String(r.submittedAt); out.completedAt = r.localAt || ""; }
+      out.answers = out.answers.concat((r.answers || []).filter(function (a) { return i === 0 || !(isName.test(a.question) || isEmail.test(a.question)); }));
+    });
+    return out;
+  }) };
+}
 function formIntake(db, responses, S, skip, makeId) {
   var out = { clients: [], milestones: [], payments: [], ids: [] };
   // New clients from the form start on the default plan (the first plan named VIP, else the first plan) with a fee at its price.
@@ -571,7 +605,18 @@ function formIntake(db, responses, S, skip, makeId) {
   (db.clients || []).forEach(function (c) { if (c.email) byEmail[String(c.email).toLowerCase()] = c; byName[normName(c.name)] = c; if (c.formResponseId) byForm[c.formResponseId] = c; });
   var usedCodes = usedAnalyserCodes((db.clients || []).concat(out.clients));
   (responses || []).forEach(function (r) {
-    if (!r || !r.id || byForm[r.id] || (skip && skip[r.id])) return;
+    if (!r || !r.id) return;
+    // A client from the 4-part form is added after Part 1; their onboarding-form step is ticked once all parts are in.
+    var multi = num(r.partsTotal) > 1, complete = !multi || num(r.partsDone) >= num(r.partsTotal), allKey = r.id + "#all";
+    if (byForm[r.id] || (skip && skip[r.id])) {
+      var known = byForm[r.id] || byEmail[(formAnswer(r, /e-?mail/i) || r.email || "").toLowerCase()];
+      if (!multi || !complete || !known || (skip && skip[allKey])) return;
+      var last = byClient(db, "milestones", known.id).filter(function (m) { return /onboarding|form/i.test(m.stage) && !m.doneDate; })[0];
+      var when = String(r.completedAt || r.localAt || r.submittedAt || "");
+      if (last) out.milestones.push(tickedMilestone(last, normDate(when.slice(0, 10)) || "", when.slice(0, 16).replace("T", " ")));
+      out.ids.push(allKey);
+      return;
+    }
     var name = formAnswer(r, /full name|your name|^name$/i);
     var email = (formAnswer(r, /e-?mail/i) || r.email || "").toLowerCase();
     if (!name && !email) return;
@@ -590,9 +635,10 @@ function formIntake(db, responses, S, skip, makeId) {
     }
     var ms = isNew ? buildMilestonesFor(c, S, function (p, i) { return makeId(p, r.id + "_" + i); }) : byClient(db, "milestones", c.id);
     var step = ms.filter(function (m) { return /onboarding|form/i.test(m.stage) && !m.doneDate; })[0];
-    if (isNew) out.milestones = out.milestones.concat(ms.map(function (m) { return m === step ? tickedMilestone(m, date, stamp) : m; }));
-    else if (step) out.milestones.push(tickedMilestone(step, date, stamp));
-    out.ids.push(r.id);
+    if (multi && complete && r.completedAt) { stamp = String(r.completedAt).slice(0, 16).replace("T", " "); date = normDate(stamp.slice(0, 10)) || date; }
+    if (isNew) out.milestones = out.milestones.concat(ms.map(function (m) { return complete && m === step ? tickedMilestone(m, date, stamp) : m; }));
+    else if (step && complete) out.milestones.push(tickedMilestone(step, date, stamp));
+    out.ids.push(r.id); if (multi && complete) out.ids.push(allKey);
   });
   return out;
 }
@@ -1984,6 +2030,12 @@ function doPost(e) {
     if (b.action === "syncZoom") { lock.releaseLock(); return json({ ok: true, result: syncZoom() }); }
     if (b.action === "syncCashfree") { lock.releaseLock(); return json({ ok: true, result: syncCashfree(true) }); }
     if (b.action === "syncForm") { lock.releaseLock(); return json({ ok: true, result: syncForm() }); }
+    if (b.action === "formResponses") { // the Foundation Builder reads clients' answers from here
+      if (role !== "full") throw new Error("Not allowed");
+      lock.releaseLock();
+      var fr = questionnaireResponses(settingsFrom(readAll()).timezone || "Asia/Kolkata");
+      return json({ ok: true, form: "Foundation Questionnaire", count: fr.responses.length, responses: fr.responses, unmatched: fr.unmatched });
+    }
     if (b.action === "syncMeta") { lock.releaseLock(); return json({ ok: true, result: syncMeta(b.days) }); }
     if (b.action === "syncSales") { lock.releaseLock(); return json({ ok: true, result: syncSales() }); }
     if (b.action === "syncGHL") { lock.releaseLock(); return json({ ok: true, result: syncGHL() }); }
@@ -2340,18 +2392,13 @@ function syncCashfree(force) {
 var DEFAULT_FORM_ID = "1aHr-2uq5Kg5PwIAkzPhSMADptyX8_NYzAoDDSftogl4";
 function syncForm() {
   try { if (props().getProperty("CASHFREE_CLIENT_ID")) syncCashfree(false); } catch (e) { Logger.log("Cashfree: " + e.message); }
-  var formId = props().getProperty("FORM_ID") || DEFAULT_FORM_ID;
-  var form;
-  try { form = FormApp.openById(formId); } catch (e) { return { error: "Can't open the onboarding form (" + e.message + "). Set FORM_ID in Script properties." }; }
-  try { fbOpenFormLimits(form); } catch (e) { Logger.log("Form limits: " + e.message); }
   var db = readAll();
   var S = settingsFrom(db);
   var tz = S.timezone || "Asia/Kolkata";
   var done = JSON.parse(props().getProperty("FORM_DONE") || "{}");
-  var responses = form.getResponses().map(function (r) {
-    return { id: r.getId(), submittedAt: r.getTimestamp().toISOString(), localAt: Utilities.formatDate(r.getTimestamp(), tz, "yyyy-MM-dd HH:mm"), email: r.getRespondentEmail() || "",
-      answers: r.getItemResponses().map(function (ir) { var v = ir.getResponse(); return { question: ir.getItem().getTitle(), answer: Array.isArray(v) ? v.join(", ") : String(v || "") }; }) };
-  });
+  var got;
+  try { got = onboardingResponses(tz); } catch (e) { return { error: e.message }; }
+  var responses = got.responses;
   var r = formIntake(db, responses, S, done, function (p, k) { return p + "_f" + String(k).replace(/[^A-Za-z0-9_]/g, "").slice(-24); });
   upsertMany("clients", r.clients);
   upsertMany("milestones", r.milestones);
@@ -2359,7 +2406,30 @@ function syncForm() {
   r.ids.forEach(function (id) { done[id] = 1; });
   var keep = {}; Object.keys(done).slice(-400).forEach(function (k) { keep[k] = 1; });
   props().setProperty("FORM_DONE", JSON.stringify(keep));
-  return { responses: responses.length, clients: r.clients.length };
+  return { responses: responses.length, clients: r.clients.length, unmatched: got.unmatched };
+}
+function formResponsesOf(form, tz) {
+  return form.getResponses().map(function (r) {
+    return { id: r.getId(), submittedAt: r.getTimestamp().toISOString(), localAt: Utilities.formatDate(r.getTimestamp(), tz, "yyyy-MM-dd HH:mm"), email: r.getRespondentEmail() || "",
+      answers: r.getItemResponses().map(function (ir) { var v = ir.getResponse(); return { question: ir.getItem().getTitle(), answer: Array.isArray(v) ? v.join(", ") : String(v || "") }; }).filter(function (a) { return a.answer !== ""; }) };
+  });
+}
+function openForm_(id, what) { try { return FormApp.openById(id); } catch (e) { throw new Error("Can't open " + what + " (" + e.message + ")."); } }
+function formPartIds() { return String(props().getProperty("FORM_PARTS") || "").split(",").map(function (x) { return x.trim(); }).filter(String); }
+// The 4-part questionnaire, one merged response per client. FORM_PARTS (the 4 form ids, comma-separated) is filled in by buildOnboardingForms.
+function questionnaireResponses(tz) {
+  return mergeFormParts(formPartIds().map(function (id, i) { return formResponsesOf(openForm_(id, "Part " + (i + 1) + " of the onboarding questionnaire"), tz); }));
+}
+// Every onboarding response: the original single form plus the 4-part questionnaire.
+function onboardingResponses(tz) {
+  var parts = formPartIds(), old = [];
+  try {
+    var form = openForm_(props().getProperty("FORM_ID") || DEFAULT_FORM_ID, "the onboarding form; set FORM_ID in Script properties");
+    try { fbOpenFormLimits(form); } catch (e) { Logger.log("Form limits: " + e.message); }
+    old = formResponsesOf(form, tz);
+  } catch (e) { if (!parts.length) throw e; Logger.log(e.message); } // the single form may be deleted once the 4 parts are in use
+  var merged = questionnaireResponses(tz);
+  return { responses: old.concat(merged.responses), unmatched: merged.unmatched };
 }
 
 // ---------- HTS Sales Tracker (Pawan's workbook) ----------
@@ -2682,8 +2752,8 @@ function fbAction(b) {
 }
 
 // Clients write long answers in the onboarding form. Once per form (and again whenever FORM_LIMITS_VERSION changes),
-// remove every length rule on the answer boxes (an email box keeps its "must be an email" rule) and tell clients in the
-// form's description that there is no length limit. Past responses are not touched.
+// remove every length rule on the answer boxes (an email box keeps its "must be an email" rule). Past responses are not
+// touched. (Google still limits the size of one whole response, which is why the questionnaire is split into 4 forms.)
 var FORM_LIMITS_VERSION = "1";
 function fbOpenFormLimits(form) {
   var key = "FORM_LIMITS_" + form.getId();
@@ -2694,9 +2764,226 @@ function fbOpenFormLimits(form) {
     if (type === FormApp.ItemType.PARAGRAPH_TEXT) { it.asParagraphTextItem().clearValidation(); cleared++; }
     else if (type === FormApp.ItemType.TEXT && !/email/i.test(it.getTitle())) { it.asTextItem().clearValidation(); cleared++; }
   }
-  var note = "There is no length limit on any answer: write as much as you like.";
-  var d = form.getDescription() || "";
-  if (d.indexOf(note) < 0) form.setDescription((d ? d + "\n\n" : "") + note);
   props().setProperty(key, FORM_LIMITS_VERSION);
   return { cleared: cleared };
+}
+
+// ===================================================================================
+// Onboarding questionnaire: split the single Google Form into 4 linked forms
+// ===================================================================================
+// Run "buildOnboardingForms" once from the toolbar. It copies the current form 4 times, keeps the right sections in each,
+// updates the wording, links the parts to each other and to one Google Sheet, then sends a long test response to each form
+// through its public link, checks it arrived in the form and the Sheet, and deletes it. The current form is not changed.
+// It is safe to run again: finished steps are skipped. If Google's time limit gets close it carries on by itself a minute later.
+// Progress and the 4 links are in the execution log and in the "Form setup log" tab of the responses Sheet.
+var OB_PARTS = [
+  { from: 1, to: 4, time: "about 15 minutes" },
+  { from: 5, to: 6, time: "about 15-20 minutes" },
+  { from: 7, to: 9, time: "about 10-15 minutes" },
+  { from: 10, to: 12, time: "about 5-10 minutes" },
+];
+var OB_TEST_EMAIL = "form-test@example.com";
+var OB_DRIVE_HELP = "Put everything in one Google Doc or Drive folder, set access to 'Anyone with the link can view', and paste the link here.";
+var OB_LINK_QUESTIONS = [
+  { part: 2, find: /^paste real messages/i, title: "Real messages from prospects or clients: DMs, WhatsApp chats, comments, reviews, call notes, emails (remove names if you want). Share a Google Drive or Google Doc link." },
+  { part: 3, find: /^paste or link your testimonials/i, title: "Your testimonials and case studies: share a Google Drive or Google Doc link. Include names, before/after numbers and timeframes where you have them." },
+];
+function obTitle(p) { return "Foundation Questionnaire - Part " + p + " of 4"; }
+
+function obIntro(text, p) {
+  var time = "This is Part " + p + " of 4 and takes " + OB_PARTS[p - 1].time + ".";
+  var detail = "Please answer in detail. For very long material (chats, testimonials, documents), share a Google Drive link.";
+  var d = String(text || "").replace(/\s*There is no length limit on any answer: write as much as you like\.?/gi, "");
+  d = /It takes about 45\s*[-–]\s*60 minutes\.?/i.test(d) ? d.replace(/It takes about 45\s*[-–]\s*60 minutes\.?/i, time) : d + " " + time;
+  d = d.trim() + " " + detail;
+  return d + "\n\nPlease use the same email address in all 4 parts, so we can match your answers.";
+}
+function obConfirmation(p, nextUrl) {
+  if (p === 4) return "Thank you! All 4 parts of the Foundation Questionnaire are now complete. There is nothing more to fill in. Our team will review your answers and get in touch.";
+  return "Thank you! Part " + p + " of 4 is submitted.\n\nNext step: please fill in Part " + (p + 1) + " of 4 here:\n" + nextUrl + "\n\nUse the same email address as in this part.";
+}
+// The section number each item belongs to (0 = before the first numbered heading).
+function obSections(items) {
+  var now = 0;
+  return items.map(function (it) {
+    var t = it.getType();
+    if (t === FormApp.ItemType.PAGE_BREAK || t === FormApp.ItemType.SECTION_HEADER) { var m = String(it.getTitle()).match(/^\s*(\d+)\s*\./); if (m) now = +m[1]; }
+    return now;
+  });
+}
+
+function buildOnboardingForms() {
+  var cache = CacheService.getScriptCache();
+  if (cache.get("OB_RUN")) { Logger.log("Already running. Wait a few minutes, then look at the \"Form setup log\" tab in the responses Sheet."); return; }
+  cache.put("OB_RUN", "1", 390);
+  var started = Date.now(), log = [];
+  var st = JSON.parse(props().getProperty("OB_STATE") || "{}"); st.parts = st.parts || [{}, {}, {}, {}];
+  var save = function () { props().setProperty("OB_STATE", JSON.stringify(st)); };
+  var say = function (m) { log.push([new Date(), m]); Logger.log(m); };
+  var check = function () { if (Date.now() - started > 210e3) throw new Error("OB_PAUSE"); };
+  ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === "buildOnboardingForms") ScriptApp.deleteTrigger(t); });
+  try {
+    obBuild(st, save, say, check);
+  } catch (e) {
+    if (e.message === "OB_PAUSE") {
+      ScriptApp.newTrigger("buildOnboardingForms").timeBased().after(60e3).create();
+      say("Not finished yet. It carries on by itself in about a minute; you can close this page. The 4 links will appear in the \"Form setup log\" tab of the responses Sheet.");
+    } else say("STOPPED: " + e.message);
+  } finally {
+    try { obWriteLog(st, log); } catch (e) { Logger.log("Could not write the log tab: " + e.message); }
+    cache.remove("OB_RUN");
+  }
+}
+function obWriteLog(st, log) {
+  if (!st.sheetId || !log.length) return;
+  var book = SpreadsheetApp.openById(st.sheetId), sh = book.getSheetByName("Form setup log") || book.insertSheet("Form setup log", book.getNumSheets());
+  sh.getRange(sh.getLastRow() + 1, 1, log.length, 2).setValues(log);
+}
+
+function obBuild(st, save, say, check) {
+  var srcId = props().getProperty("FORM_ID") || DEFAULT_FORM_ID, src = FormApp.openById(srcId);
+  var srcItems = src.getItems(), srcSec = obSections(srcItems);
+  for (var n = 1; n <= 12; n++) if (srcSec.indexOf(n) < 0) throw new Error("Section " + n + " was not found in the current form, so nothing was built.");
+  if (!st.sheetId) {
+    try { st.sheetId = src.getDestinationId(); } catch (e) { /* the form has no Sheet yet */ }
+    if (!st.sheetId) st.sheetId = SpreadsheetApp.create("Foundation Questionnaire (Responses)").getId();
+    save();
+  }
+  var p, forms = [];
+  for (p = 1; p <= 4; p++) {
+    if (!st.parts[p - 1].id) { check(); st.parts[p - 1].id = DriveApp.getFileById(srcId).makeCopy(obTitle(p)).getId(); save(); say("Created " + obTitle(p)); }
+    forms.push(FormApp.openById(st.parts[p - 1].id));
+  }
+  for (p = 1; p <= 4; p++) if (!st.parts[p - 1].built) {
+    check(); obTrim(forms[p - 1], p, check);
+    var want = srcSec.filter(function (s) { return s >= OB_PARTS[p - 1].from && s <= OB_PARTS[p - 1].to; }).length + (p > 1 ? 2 : 0);
+    var left = forms[p - 1].getItems(), leftSec = obSections(left);
+    var have = left.filter(function (it, i) { return leftSec[i] > 0 || (p > 1 && /^(your full name|email address)$/i.test(it.getTitle())); }).length;
+    if (have !== want) throw new Error(obTitle(p) + " has " + have + " items instead of " + want + ".");
+    obWording(forms[p - 1], p, src.getDescription(), p < 4 ? forms[p].getPublishedUrl() : "");
+    obPublish(forms[p - 1], say);
+    st.parts[p - 1].built = true; save(); say(obTitle(p) + ": sections " + OB_PARTS[p - 1].from + "-" + OB_PARTS[p - 1].to + " ready");
+  }
+  for (p = 1; p <= 4; p++) if (!st.parts[p - 1].linked) {
+    check(); obLink(forms[p - 1], st.sheetId, "Part " + p); st.parts[p - 1].linked = true; save(); say(obTitle(p) + ": linked to the responses Sheet, tab \"Part " + p + "\"");
+  }
+  var bad = 0;
+  for (p = 1; p <= 4; p++) if (!st.parts[p - 1].tested) {
+    check();
+    try { say(obTitle(p) + ": " + obTest(st.parts[p - 1].id, st.sheetId, 1000)); st.parts[p - 1].tested = true; save(); }
+    catch (e) { bad++; say(obTitle(p) + ": TEST FAILED. " + e.message); }
+  }
+  if (bad) { say(bad + " form(s) failed the test, so the tracker is not using the new forms yet. Fix the point above and run buildOnboardingForms again."); return; }
+  if (!st.control) {
+    // Proves the test can see the error: an oversized response must be refused.
+    check();
+    try { obTest(st.parts[1].id, st.sheetId, 3000); st.control = "accepted"; } catch (e) { st.control = /not recorded/.test(e.message) ? "refused" : "unclear: " + e.message; }
+    save(); say("Cross-check with an oversized response (3,000 characters in every long answer of Part 2): " + st.control);
+  }
+  props().setProperty("FORM_PARTS", st.parts.map(function (x) { return x.id; }).join(","));
+  say("DONE. All 4 forms are tested and the tracker now reads them. Links for clients:");
+  forms.forEach(function (f, i) { say("Part " + (i + 1) + ": " + f.getPublishedUrl()); });
+}
+
+function obTrim(form, p, check) {
+  var r = OB_PARTS[p - 1], items = form.getItems(), sec = obSections(items);
+  for (var i = items.length - 1; i >= 0; i--) if (sec[i] > r.to || (sec[i] > 0 && sec[i] < r.from)) { if (i % 10 === 0) check(); form.deleteItem(items[i]); }
+  if (p === 1) return;
+  // Name and email first, on their own opening page, before the first section.
+  var first = form.getItems().slice(0, 2).map(function (it) { return it.getTitle(); });
+  if (first.indexOf("Your full name") < 0) form.moveItem(form.addTextItem().setTitle("Your full name").setRequired(true).getIndex(), 0);
+  if (first.indexOf("Email address") < 0) form.moveItem(form.addTextItem().setTitle("Email address").setRequired(true).setValidation(FormApp.createTextValidation().requireTextIsEmail().build()).getIndex(), 1);
+}
+function obWording(form, p, intro, nextUrl) {
+  form.setTitle(obTitle(p)).setDescription(obIntro(intro, p)).setConfirmationMessage(obConfirmation(p, nextUrl));
+  var items = form.getItems();
+  items.forEach(function (it) {
+    if (it.getType() === FormApp.ItemType.TEXT && /^email address$/i.test(it.getTitle())) it.setHelpText(p === 1 ? "Please use this same email address in all 4 parts." : "Use the same email address as in Part 1, so we can match your answers.");
+  });
+  OB_LINK_QUESTIONS.filter(function (q) { return q.part === p; }).forEach(function (q) {
+    var hit = items.filter(function (it) { return q.find.test(it.getTitle()) || it.getTitle() === q.title; })[0];
+    if (!hit) throw new Error("Could not find the question starting \"" + String(q.find).slice(2, -2) + "\" in Part " + p + ".");
+    hit.setTitle(q.title).setHelpText(OB_DRIVE_HELP);
+  });
+}
+// A copied form can start unpublished and limited to the organisation: open it to anyone with the link.
+function obPublish(form, say) {
+  try { form.setPublished(true); } catch (e) { Logger.log("setPublished: " + e.message); }
+  form.setAcceptingResponses(true);
+  try {
+    var r = UrlFetchApp.fetch("https://www.googleapis.com/drive/v3/files/" + form.getId() + "/permissions?supportsAllDrives=true", { method: "post", contentType: "application/json", muteHttpExceptions: true,
+      headers: { Authorization: "Bearer " + ScriptApp.getOAuthToken() }, payload: JSON.stringify({ type: "anyone", view: "published", role: "reader" }) });
+    if (r.getResponseCode() >= 300) Logger.log("Responder access: " + r.getContentText().slice(0, 200)); // the public test below shows whether it matters
+  } catch (e) { Logger.log("Responder access: " + e.message); }
+}
+function obTab(book, formId) { return book.getSheets().filter(function (s) { var u = s.getFormUrl(); return u && u.indexOf(formId) >= 0; })[0] || null; }
+function obLink(form, sheetId, name) {
+  var cur = ""; try { cur = form.getDestinationId(); } catch (e) { /* not linked yet */ }
+  if (cur !== sheetId) form.setDestination(FormApp.DestinationType.SPREADSHEET, sheetId);
+  for (var i = 0; i < 8; i++) {
+    SpreadsheetApp.flush();
+    var book = SpreadsheetApp.openById(sheetId), sh = obTab(book, form.getId());
+    if (sh) { if (sh.getName() !== name && !book.getSheetByName(name)) sh.setName(name); return; }
+    Utilities.sleep(2000);
+  }
+  throw new Error("The Sheet tab for " + name + " did not appear.");
+}
+
+// Reads the public form page the way a client's browser does: [{entry, type, title, options}] plus the page count.
+function obPublicForm(html) {
+  var m = html.match(/FB_PUBLIC_LOAD_DATA_\s*=\s*([\s\S]*?);\s*<\/script>/);
+  if (!m) throw new Error("The public link does not open without signing in. In the form: Publish > Responders > Manage > \"Anyone with the link\", then run this again.");
+  var data = JSON.parse(m[1]), fields = [], pages = 1;
+  (data[1][1] || []).forEach(function (it) {
+    if (it[3] === 8) { pages++; return; }
+    (it[4] || []).forEach(function (f) { fields.push({ entry: f[0], type: it[3], title: String(it[1] || ""), options: (f[1] || []).map(function (o) { return o[0]; }).filter(String) }); });
+  });
+  var bz = html.match(/name="fbzx"\s+value="([^"]+)"/);
+  return { fields: fields, pages: pages, fbzx: bz ? bz[1] : "" };
+}
+function obTestBody(pub, size) {
+  var text = ""; while (text.length < size) text += "Test answer, please ignore. "; text = text.slice(0, size - 1) + ".";
+  var pairs = pub.fields.map(function (f) {
+    var v = f.type === 1 ? text : f.type === 0 ? (/e-?mail/i.test(f.title) ? OB_TEST_EMAIL : "Test") : f.options[0];
+    return ["entry." + f.entry, v];
+  });
+  var hist = []; for (var i = 0; i < pub.pages; i++) hist.push(i);
+  pairs.push(["fvv", "1"], ["pageHistory", hist.join(",")], ["fbzx", pub.fbzx], ["submissionTimestamp", "-1"]);
+  return pairs.map(function (x) { return encodeURIComponent(x[0]) + "=" + encodeURIComponent(x[1]); }).join("&");
+}
+function obTestResponses(formId) {
+  return FormApp.openById(formId).getResponses().filter(function (r) {
+    return r.getItemResponses().some(function (ir) { return ir.getResponse() === OB_TEST_EMAIL; });
+  });
+}
+function obTestRows(sheetId, formId) {
+  var sh = obTab(SpreadsheetApp.openById(sheetId), formId); if (!sh || sh.getLastRow() < 2) return { sheet: sh, rows: [] };
+  var rows = []; sh.getRange(2, 1, sh.getLastRow() - 1, sh.getLastColumn()).getValues().forEach(function (r, i) { if (r.indexOf(OB_TEST_EMAIL) >= 0) rows.push(i + 2); });
+  return { sheet: sh, rows: rows };
+}
+// Removes only the test entries (found by the test email), never a client's.
+function obCleanTests(formId, sheetId) {
+  var form = FormApp.openById(formId);
+  obTestResponses(formId).forEach(function (r) { form.deleteResponse(r.getId()); });
+  var t = obTestRows(sheetId, formId);
+  t.rows.reverse().forEach(function (n) { t.sheet.deleteRow(n); });
+  SpreadsheetApp.flush();
+  if (obTestResponses(formId).length || obTestRows(sheetId, formId).rows.length) throw new Error("The test entry could not be deleted; delete it by hand (email " + OB_TEST_EMAIL + ").");
+}
+function obTest(formId, sheetId, size) {
+  var url = FormApp.openById(formId).getPublishedUrl();
+  var page = UrlFetchApp.fetch(url, { muteHttpExceptions: true }), pub = obPublicForm(page.getContentText());
+  var long = pub.fields.filter(function (f) { return f.type === 1; }).length;
+  var res = UrlFetchApp.fetch(url.replace(/\/viewform.*$/, "/formResponse"), { method: "post", contentType: "application/x-www-form-urlencoded", payload: obTestBody(pub, size), muteHttpExceptions: true });
+  var got = [], i;
+  for (i = 0; i < 8 && !got.length; i++) { Utilities.sleep(2500); got = obTestResponses(formId); }
+  if (!got.length) throw new Error("The response was not recorded" + (/too large/i.test(res.getContentText()) ? ": Google says it is too large." : " (HTTP " + res.getResponseCode() + ")."));
+  var problem = "";
+  var full = got[0].getItemResponses().filter(function (ir) { return String(ir.getResponse()).length === size; }).length;
+  if (full !== long) problem = "Only " + full + " of " + long + " long answers were saved in full.";
+  var rows = []; for (i = 0; i < 10 && !rows.length; i++) { rows = obTestRows(sheetId, formId).rows; if (!rows.length) Utilities.sleep(2500); }
+  if (!rows.length) problem += " The response did not reach the Sheet.";
+  obCleanTests(formId, sheetId);
+  if (problem) throw new Error(problem.trim());
+  return "test passed. " + long + " long answers of " + size + " characters went through with no error, reached the Sheet, and the test entry was deleted.";
 }

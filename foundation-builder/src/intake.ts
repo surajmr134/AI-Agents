@@ -5,6 +5,8 @@ import { ROOT } from "./paths.js";
 export interface Question {
   id: string;
   title: string;
+  /** Wording used by earlier versions of the form, so older responses still find their section. */
+  oldTitles?: string[];
   help?: string;
   type: "short" | "paragraph" | "email" | "choice" | "checkbox" | "dropdown" | "scale";
   required: boolean;
@@ -60,7 +62,7 @@ export function csvToResponses(text: string): { label: string; answers: Answer[]
   const [header, ...data] = rows;
   const q = loadQuestionnaire();
   const sectionOf = new Map<string, string>();
-  for (const s of q.sections) for (const item of s.questions) sectionOf.set(norm(item.title), s.title);
+  for (const s of q.sections) for (const item of s.questions) for (const t of [item.title, ...(item.oldTitles ?? [])]) sectionOf.set(norm(t), s.title);
   const nameCol = header.findIndex((h) => /full name|^name$/i.test(h.trim()));
   return data.map((r, i) => ({
     label: (nameCol >= 0 && r[nameCol]) || `Response ${i + 1}`,

@@ -1,6 +1,6 @@
 {
   "title": "Client Onboarding: Foundation Questionnaire",
-  "description": "This form helps us build your foundation: your micro-niche, positioning, customer avatar, offer, ads, landing page and video scripts. The more detail and the more honest you are, the stronger your foundation will be. There are no wrong answers. Write the way you speak; voice notes transcribed into the answers are fine. It takes about 45-60 minutes. If you are signed in to Google, your progress is saved as you go. There is no length limit on any answer: write as much as you like.",
+  "description": "This form helps us build your foundation: your micro-niche, positioning, customer avatar, offer, ads, landing page and video scripts. The more detail and the more honest you are, the stronger your foundation will be. There are no wrong answers. Write the way you speak; voice notes transcribed into the answers are fine. It takes about 45-60 minutes in total, across 4 parts. If you are signed in to Google, your progress is saved as you go. Please answer in detail. For very long material (chats, testimonials, documents), share a Google Drive link.",
   "sections": [
     {
       "id": "basics",
@@ -90,7 +90,7 @@
         { "id": "real_blocker", "title": "In your opinion, what is the REAL thing stopping them, that they usually don't realise?", "type": "paragraph", "required": true },
         { "id": "dream_result", "title": "What result do they really want? Describe it the way THEY would, including how they want to feel and what they want others to say about them.", "type": "paragraph", "required": true },
         { "id": "objections", "title": "What objections do you hear on sales calls? (price, time, spouse, 'I'll think about it', 'will it work for me'...)", "type": "paragraph", "required": true },
-        { "id": "raw_voc", "title": "Paste real messages: DMs, WhatsApp chats, comments, reviews, call notes, emails from prospects or clients (remove names if you want). Paste as much as you can.", "type": "paragraph", "required": false },
+        { "id": "raw_voc", "title": "Real messages from prospects or clients: DMs, WhatsApp chats, comments, reviews, call notes, emails (remove names if you want). Share a Google Drive or Google Doc link.", "oldTitles": ["Paste real messages: DMs, WhatsApp chats, comments, reviews, call notes, emails from prospects or clients (remove names if you want). Paste as much as you can."], "help": "Put everything in one Google Doc or Drive folder, set access to 'Anyone with the link can view', and paste the link here.", "type": "paragraph", "required": false },
         { "id": "communities", "title": "Where does your ideal client hang out online? Name specific Facebook groups, subreddits, YouTube channels, Instagram pages, influencers, podcasts, books.", "type": "paragraph", "required": false },
         { "id": "audience_language", "title": "What language does your audience prefer for content and ads?", "type": "choice", "required": true, "options": ["English", "Hinglish (Hindi + English)", "Hindi", "Regional language (please specify in 'Other')", "Mix depending on platform"], "other": true }
       ]
@@ -100,7 +100,7 @@
       "title": "7. Proof and results",
       "description": "We will never invent numbers or testimonials. Everything we can honestly claim comes from here.",
       "questions": [
-        { "id": "testimonials", "title": "Paste or link your testimonials and case studies (Google Drive links are fine). Include names, before/after numbers and timeframes where you have them.", "type": "paragraph", "required": true },
+        { "id": "testimonials", "title": "Your testimonials and case studies: share a Google Drive or Google Doc link. Include names, before/after numbers and timeframes where you have them.", "oldTitles": ["Paste or link your testimonials and case studies (Google Drive links are fine). Include names, before/after numbers and timeframes where you have them."], "help": "Put everything in one Google Doc or Drive folder, set access to 'Anyone with the link can view', and paste the link here.", "type": "paragraph", "required": true },
         { "id": "video_testimonials", "title": "Do you have video testimonials where a client states a clear result (a number, a timeframe)?", "type": "choice", "required": true, "options": ["Yes, several", "Yes, one or two", "Only text/screenshot testimonials", "No testimonials yet"] },
         { "id": "proof_numbers", "title": "Any numbers we can use in a proof bar? (clients served, years, ratings, kg lost in total, revenue generated for clients, followers, media features)", "type": "paragraph", "required": false },
         { "id": "permission", "title": "Do we have permission to use client names, photos and results in ads and pages?", "type": "choice", "required": true, "options": ["Yes for all", "Yes for some (we'll specify)", "No, must be anonymous", "Not sure, need to check"] }

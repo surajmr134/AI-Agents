@@ -2578,7 +2578,7 @@ async function saveFormSync() {
   if (url && !/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) return toast("That doesn't look like an Apps Script web app URL", true);
   localStorage.setItem("dt_form", JSON.stringify({ url, key })); await pullForm(false); rerender();
 }
-async function syncFormServer() { toast("Checking the onboarding form…"); try { const r = await api({ action: "syncForm" }).catch((e) => { throw /Unknown action/.test(e.message) ? new Error("The Sheet is still running the old script. In Apps Script: Deploy → Manage deployments → pencil → Version: New version → Deploy. Then try again.") : e; }); await loadAll(); rerender(); toast(r.result.error || `Checked ${r.result.responses} responses: ${r.result.clients} clients added or updated`, !!r.result.error); } catch (e) { toast(e.message, true); } }
+async function syncFormServer() { toast("Checking the onboarding form…"); try { const r = await api({ action: "syncForm" }).catch((e) => { throw /Unknown action/.test(e.message) ? new Error("The Sheet is still running the old script. In Apps Script: Deploy → Manage deployments → pencil → Version: New version → Deploy. Then try again.") : e; }); await loadAll(); rerender(); toast(r.result.error || `Checked ${r.result.responses} responses: ${r.result.clients} clients added or updated${(r.result.unmatched || []).length ? `. No Part 1 found for: ${r.result.unmatched.map((u) => `${u.name || u.email} (Part ${u.part})`).join(", ")}` : ""}`, !!r.result.error); } catch (e) { toast(e.message, true); } }
 
 // ====================== Build foundation (the Foundation Builder, inside the tracker) ======================
 const FOUNDATION_URL = "__FOUNDATION_URL__";
