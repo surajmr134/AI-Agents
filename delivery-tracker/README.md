@@ -67,6 +67,14 @@ Each team member logs in with their **own name and password** and sees only thei
 - The team password still works as the **admin key**. Once everyone has a personal login, change the team password and keep it with the admins only.
 - Needs the new `Code.gs` deployed (script version 6). Until then the page shows the old team-password login only.
 
+### Sign-up without an invite email
+
+The login page has a **Sign up** link: a full name, a user name and a password, or a Google account. A sign-up opens nothing by itself. It waits in **Settings → Team & access → Waiting for approval** (admins also see a notice on the Dashboard) until an admin picks a department and approves it, as a new person or as someone already on the team list. Requests are kept 30 days, 20 at most, in Script property `SIGNUPS`. Needs script version 9; with an older script the link stays hidden.
+
+### Sign in with Google
+
+Shows on the login page once a Google client ID is saved in **Settings → Team & access → Sign in with Google**. Create it in Google Cloud Console as an OAuth client ID of type **Web application** with the authorised JavaScript origin `https://surajmr134.github.io`. A Google account whose email is on the team list gets straight in; any other account becomes a sign-up request.
+
 ## Meta Command Centre: live from Meta
 
 The Meta Command Centre reads straight from Meta in the browser. No Google Sheet or script is involved.

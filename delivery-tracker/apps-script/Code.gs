@@ -2083,6 +2083,8 @@ function loginApi(b) {
   var S = settingsFrom({ settings: readTable("settings") });
   var dept = u ? deptOf(S, u.id) : "";
   if (!u || !rec || pwHash(b.password, rec.s) !== rec.h || !dept) {
+    var asked = signupList().filter(function (r) { return r.n && r.n === String(b.user || "").trim().toLowerCase(); })[0];
+    if (asked && pwHash(b.password, asked.s) === asked.h) return { ok: false, error: SIGNUP_WAIT };
     cache.put(rk, String(Number(cache.get(rk) || 0) + 1), 900);
     return { ok: false, error: "That name or password isn't right." };
   }
@@ -2156,11 +2158,75 @@ function googleLoginApi(b) {
   if (res.getResponseCode() !== 200 || j.aud !== S.googleClientId || String(j.email_verified) !== "true" || Number(j.exp) * 1000 < Date.now()) return { ok: false, error: "Google sign-in didn't work. Try again or use your password." };
   var email = String(j.email || "").toLowerCase();
   var u = teamUsers().filter(function (x) { return x.email && String(x.email).toLowerCase() === email; })[0];
-  if (!u) return { ok: false, error: email + " isn't on the team list. Ask an admin to add this email in Settings → Team." };
+  if (!u) return googleSignup(j, email);
   var dept = deptOf(S, u.id);
   if (!dept) return { ok: false, error: "You're on the team list but don't have a department yet. Ask an admin." };
   return newSession(u, dept);
 }
+// ---------- sign-up from the login page (no invite email needed) ----------
+// Anyone with the page can ask for access, with a user name and password or with Google. A request opens nothing: it waits in
+// Script property SIGNUPS until an admin approves it and picks a department, or rejects it. Kept 30 days, at most 20 at a time
+// (a Script property holds 9 KB, and this stops a stranger from filling it).
+var SIGNUP_MAX = 20;
+var SIGNUP_WAIT = "Your sign-up is waiting for an admin to approve it. You can log in once they do.";
+function signupStore() { try { return JSON.parse(props().getProperty("SIGNUPS") || "{}"); } catch (e) { return {}; } }
+function signupList() { var all = signupStore(), now = Date.now(); return Object.keys(all).filter(function (id) { return all[id].x > now; }).map(function (id) { var r = all[id]; r.id = id; return r; }); }
+function saveSignups(list) { var all = {}; list.forEach(function (r) { var o = {}; for (var k in r) if (k !== "id") o[k] = r[k]; all[r.id] = o; }); props().setProperty("SIGNUPS", JSON.stringify(all)); }
+// What an admin's page gets: never the password hash.
+function signupsForAdmin() { return signupList().map(function (r) { return { id: r.id, name: r.name, username: r.n || "", email: r.e || "", at: r.at }; }); }
+function cleanPersonName(v) { return String(v || "").replace(/[<>"`\u0000-\u001f]/g, " ").replace(/\s+/g, " ").replace(/^[\s=+@-]+/, "").trim().slice(0, 50); }
+function userNameTaken(name) {
+  var store = loginStore(); for (var k in store) if (store[k] && store[k].n === name) return true;
+  return !!findLoginUser(name); // also the names, emails and ids people on the team already log in with
+}
+function addSignup(rec) {
+  var list = signupList(), cache = CacheService.getScriptCache(), n = Number(cache.get("signup_n") || 0);
+  if (list.length >= SIGNUP_MAX || n >= 30) return { ok: false, error: "Too many sign-ups are waiting right now. Ask an admin to check them, then try again." };
+  cache.put("signup_n", String(n + 1), 3600);
+  rec.id = "su_" + randomToken().slice(0, 12); rec.at = new Date().toISOString(); rec.x = Date.now() + 30 * 864e5;
+  list.push(rec); saveSignups(list);
+  return { ok: true, pending: true, message: SIGNUP_WAIT };
+}
+function signUpApi(b) {
+  var name = cleanPersonName(b.name), user = String(b.username || "").trim().toLowerCase(), pw = String(b.password || "");
+  if (name.length < 2) return { ok: false, error: "Enter your full name." };
+  if (!/^[a-z0-9._-]{3,30}$/.test(user)) return { ok: false, error: "User name: 3 to 30 letters, numbers, dots, dashes or underscores." };
+  if (pw.length < 8) return { ok: false, error: "Use at least 8 characters for the password." };
+  if (userNameTaken(user) || signupList().some(function (r) { return r.n === user; })) return { ok: false, error: "That user name is taken. Pick another one." };
+  var salt = randomToken().slice(0, 24);
+  return addSignup({ name: name, n: user, s: salt, h: pwHash(pw, salt) });
+}
+// A Google account that isn't on the team list: j is Google's own answer, already checked by googleLoginApi.
+function googleSignup(j, email) {
+  if (readTable("users").some(function (u) { return String(u.email || "").toLowerCase() === email; })) return { ok: false, error: "This login has been switched off. Ask an admin." };
+  if (signupList().some(function (r) { return r.e === email; })) return { ok: true, pending: true, message: SIGNUP_WAIT };
+  return addSignup({ name: cleanPersonName(j.name) || email.split("@")[0], e: email.slice(0, 120) });
+}
+// Admin only. userId "" adds a new person; otherwise the login goes to someone already on the team list.
+function approveSignupApi(b) {
+  var list = signupList(), r = list.filter(function (x) { return x.id === String(b.id || ""); })[0];
+  if (!r) throw new Error("That sign-up is no longer waiting");
+  var dept = String(b.dept || ""); if (!DEPARTMENTS.some(function (d) { return d.key === dept; })) throw new Error("Pick a department first");
+  var rows = readTable("users"), db = { users: rows, settings: readTable("settings") }, S = settingsFrom(db), users = usersFrom(db, S), store = loginStore(), u;
+  if (r.n && userNameTaken(r.n)) throw new Error("The user name " + r.n + " was taken meanwhile. Reject this one and ask them to sign up again.");
+  if (b.userId) {
+    u = users.filter(function (x) { return x.id === String(b.userId); })[0]; if (!u || !u.active) throw new Error("No such team member");
+    if (r.n && store[u.id]) throw new Error(u.name + " already has a login. Remove it first, or add this sign-up as a new person.");
+    if (r.e) u.email = r.e;
+  } else {
+    u = { id: nextUserId(users), name: r.name, shortName: firstName(r.name), role: "", function: "", email: r.e || "", phone: "", active: true, createdAt: todayStr(S) };
+    users.push(u);
+  }
+  // People who so far exist only in the settings or the defaults are written too, so nobody drops off the list or changes id.
+  var have = {}; rows.forEach(function (x) { have[x.id] = 1; });
+  upsertMany("users", users.filter(function (x) { return x === u || !have[x.id]; }).map(function (x) { var o = {}; for (var k in x) o[k] = x[k]; o.active = x.active ? "true" : "false"; return o; }));
+  S.access = S.access || {}; S.access[u.id] = dept;
+  upsertMany("settings", [{ id: "main", json: JSON.stringify(S) }]);
+  if (r.n) { store[u.id] = { s: r.s, h: r.h, at: new Date().toISOString(), n: r.n }; props().setProperty("USER_LOGINS", JSON.stringify(store)); }
+  saveSignups(list.filter(function (x) { return x.id !== r.id; }));
+  return { ok: true, name: u.name, signups: signupsForAdmin() };
+}
+function rejectSignupApi(b) { saveSignups(signupList().filter(function (x) { return x.id !== String(b.id || ""); })); return { ok: true, signups: signupsForAdmin() }; }
 function endSession(token) { var all = sessionStore(); if (all[token]) { delete all[token]; props().setProperty("SESSIONS", JSON.stringify(all)); } }
 function setUserPassword(uid, pw, dropSessions) {
   pw = String(pw || ""); if (pw.length < 8) throw new Error("Use at least 8 characters");
@@ -2286,7 +2352,7 @@ function doGet(e) {
   try {
     var action = e && e.parameter && e.parameter.action;
     if (action === "checkClientAccess" || action === "logCallAnalyser") return json({ ok: false, allowed: false, reason: "Use POST so the access code is not written into the URL." });
-    if (action === "loginConfig") { var LS = settingsFrom({ settings: readTable("settings") }); return json({ ok: true, googleClientId: LS.googleClientId || "", personalLogins: true }); }
+    if (action === "loginConfig") { var LS = settingsFrom({ settings: readTable("settings") }); return json({ ok: true, googleClientId: LS.googleClientId || "", personalLogins: true, signup: true }); }
     var who = whoIs(e.parameter.key), role = who.role;
     var teamKeys = {}; try { teamKeys = role !== "sync" ? JSON.parse(props().getProperty("TEAM_KEYS") || "{}") : {}; } catch (e2) { teamKeys = {}; }
     // Keys go only to the departments whose pages use them (Meta token: marketing; Claude key + form sync: Build foundation).
@@ -2296,9 +2362,9 @@ function doGet(e) {
     var me = who.uid ? (teamUsers().filter(function (u) { return u.id === who.uid; })[0] || { id: who.uid }) : null;
     return json({
       ok: true, data: data, me: me ? { id: me.id, name: me.name, dept: who.dept } : { id: "", name: "", dept: role === "full" ? "admin" : "" },
-      logins: role === "full" ? Object.keys(loginStore()) : null, metaToken: !!props().getProperty("META_TOKEN"), cashfree: !!props().getProperty("CASHFREE_CLIENT_ID"),
+      logins: role === "full" ? Object.keys(loginStore()) : null, signups: role === "full" ? signupsForAdmin() : null, metaToken: !!props().getProperty("META_TOKEN"), cashfree: !!props().getProperty("CASHFREE_CLIENT_ID"),
       zoom: !!props().getProperty("ZOOM_CLIENT_ID"), ghl: !!props().getProperty("GHL_API_TOKEN"), teamKeys: teamKeys,
-      scriptVersion: 8, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
+      scriptVersion: 9, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
       ghlLocationId: props().getProperty("GHL_LOCATION_ID") || GHL_DEFAULT_LOCATION_ID,
       ghlPipelineId: props().getProperty("GHL_PIPELINE_ID") || GHL_DEFAULT_PIPELINE_ID,
       htsMetaAccount: "act_" + htsMetaAccountId(props().getProperty("HTS_META_ACCOUNT") || HTS_META_ACCOUNT),
@@ -2319,6 +2385,7 @@ function doPost(e) {
     }
     if (b.action === "login") { lock.waitLock(20000); return json(loginApi(b)); }
     if (b.action === "googleLogin") { lock.waitLock(20000); return json(googleLoginApi(b)); }
+    if (b.action === "signUp") { lock.waitLock(20000); return json(signUpApi(b)); }
     if (b.action === "inviteInfo") return json(inviteInfoApi(b));
     if (b.action === "acceptInvite") { lock.waitLock(20000); return json(acceptInviteApi(b)); }
     if (b.action === "requestReset") { lock.waitLock(20000); return json(requestResetApi(b)); }
@@ -2337,6 +2404,10 @@ function doPost(e) {
       if (role !== "full") throw new Error("Not allowed");
       var iu = teamUsers().filter(function (u) { return u.id === String(b.userId || ""); })[0]; if (!iu) throw new Error("No such team member");
       sendLoginLink(iu, "invite"); return json({ ok: true, email: iu.email });
+    }
+    if (b.action === "approveSignup" || b.action === "rejectSignup") {
+      if (role !== "full") throw new Error("Not allowed");
+      return json(b.action === "approveSignup" ? approveSignupApi(b) : rejectSignupApi(b));
     }
     if (b.action === "setUserPassword" || b.action === "removeUserLogin") {
       if (role !== "full") throw new Error("Not allowed");
