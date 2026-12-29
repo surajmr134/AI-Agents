@@ -608,7 +608,11 @@ function syncCashfree(force) {
   if (!id || !secret) return { error: "Add CASHFREE_CLIENT_ID and CASHFREE_CLIENT_SECRET in Apps Script → Project settings → Script properties." };
   var last = props().getProperty("CF_LAST");
   if (!force && last && Date.now() - Date.parse(last) < 55 * 60e3) return { skipped: true };
-  var to = new Date(), from = new Date(to.getTime() - (last && !force ? 3 : 45) * 864e5); // first run or "Pull now": last 45 days; hourly runs: 3-day overlap
+  // First run or "Pull now": last 45 days. Hourly runs: from 3 days before the last successful pull (so a gap after
+  // failed runs is filled), never more than 45 days back.
+  var to = new Date(), lastMs = Date.parse(last || ""), back = 45 * 864e5;
+  if (last && !force && !isNaN(lastMs)) back = Math.min(back, Math.max(3 * 864e5, to.getTime() - lastMs + 3 * 864e5));
+  var from = new Date(to.getTime() - back);
   // Cashfree wants plain ISO dates (no milliseconds); long ranges are asked for in 7-day windows, and API versions are
   // tried newest-to-oldest so an account on an older version still works.
   var iso = function (d) { return Utilities.formatDate(d, "UTC", "yyyy-MM-dd'T'HH:mm:ss'Z'"); };

@@ -452,4 +452,16 @@ assert.ok(sampleLogs.some((r) => r.activity_type === "call_audit"));
   db4.clients = []; assert.equal(apply([all]).clients.length, 0, "a deleted client is not added back");
 }
 
+// Cashfree: a payment is matched to the client and put on their unpaid fee (this crashed with "cid is not defined").
+{
+  const db = { clients: [{ id: "c1", name: "Test Alpha", email: "alpha@example.com", phone: "919000000001" }], payments: [{ id: "p1", clientId: "c1", amount: 50000, paidAmount: 0, dueDate: "2026-12-01" }] };
+  const r = L.cashfreeApply(db, [{ id: "111", amount: 20000, date: "2026-12-20", email: "ALPHA@example.com" }, { id: "112", amount: 15000, date: "2026-12-21", phone: "9000000001" }, { id: "113", amount: 9000, date: "2026-12-21", name: "Someone Else", email: "x@example.com" }, { id: "114", amount: 97, date: "2026-12-21", email: "alpha@example.com" }], {});
+  assert.equal(r.matched, 2); assert.equal(r.unmatched, 1);
+  const fee = r.payments.find((p) => p.id === "p1"); assert.equal(Number(fee.paidAmount), 35000);
+  assert.ok(r.payments.some((p) => p.id === "p_cf_113" && !p.clientId), "unknown payer waits for a client");
+  assert.ok(!r.payments.some((p) => p.id === "p_cf_114"), "small client purchase skipped");
+  const again = L.cashfreeApply({ clients: db.clients, payments: r.payments }, [{ id: "111", amount: 20000, date: "2026-12-20", email: "alpha@example.com" }], {});
+  assert.equal(again.payments.length, 0, "the same payment is not applied twice");
+}
+
 console.log("logic tests passed");
