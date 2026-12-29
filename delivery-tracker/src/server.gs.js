@@ -218,6 +218,9 @@ function checkKey(k) { return whoIs(k).role; }
 // ---------- personal logins ----------
 // Passwords: Script property USER_LOGINS = {userId: {s: salt, h: hash}} (never in the Sheet or the repo).
 // Sessions: Script property SESSIONS = {token: {u: userId, x: expiry ms}}, 30 days.
+// Change LOGIN_EPOCH to sign everyone out once: older sessions stop working, and browsers that remember the team password
+// are asked to log in again. Accounts and passwords stay.
+var LOGIN_EPOCH = "2026-12-29";
 function loginStore() { try { return JSON.parse(props().getProperty("USER_LOGINS") || "{}"); } catch (e) { return {}; } }
 function sessionStore() { try { return JSON.parse(props().getProperty("SESSIONS") || "{}"); } catch (e) { return {}; } }
 function pwHash(pw, salt) {
@@ -229,7 +232,7 @@ function randomToken() { return Utilities.getUuid().replace(/-/g, "") + Utilitie
 function sessionFor(token) {
   token = String(token || ""); if (token.length < 40) return null;
   var all = sessionStore(), s = all[token];
-  return s && s.x > Date.now() ? s : null;
+  return s && s.x > Date.now() && s.e === LOGIN_EPOCH ? s : null;
 }
 function teamUsers() {
   var db = { users: readTable("users"), settings: readTable("settings") };
@@ -286,7 +289,7 @@ function inviteInfoApi(b) {
 function newSession(u, dept) {
   var all = sessionStore(), now = Date.now();
   for (var t in all) if (!all[t] || all[t].x <= now) delete all[t];
-  var token = randomToken(); all[token] = { u: u.id, x: now + 30 * 864e5 };
+  var token = randomToken(); all[token] = { u: u.id, x: now + 30 * 864e5, e: LOGIN_EPOCH };
   props().setProperty("SESSIONS", JSON.stringify(all));
   return { ok: true, token: token, me: { id: u.id, name: u.name, dept: dept } };
 }
@@ -529,7 +532,7 @@ function doGet(e) {
       ok: true, data: data, me: me ? { id: me.id, name: me.name, dept: who.dept } : { id: "", name: "", dept: role === "full" ? "admin" : "" },
       logins: role === "full" ? Object.keys(loginStore()) : null, signups: role === "full" ? signupsForAdmin() : null, metaToken: !!props().getProperty("META_TOKEN"), cashfree: !!props().getProperty("CASHFREE_CLIENT_ID"),
       zoom: !!props().getProperty("ZOOM_CLIENT_ID"), ghl: !!props().getProperty("GHL_API_TOKEN"), teamKeys: teamKeys,
-      scriptVersion: 9, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
+      scriptVersion: 10, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
       ghlLocationId: props().getProperty("GHL_LOCATION_ID") || GHL_DEFAULT_LOCATION_ID,
       ghlPipelineId: props().getProperty("GHL_PIPELINE_ID") || GHL_DEFAULT_PIPELINE_ID,
       htsMetaAccount: "act_" + htsMetaAccountId(props().getProperty("HTS_META_ACCOUNT") || HTS_META_ACCOUNT),

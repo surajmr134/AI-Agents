@@ -68,3 +68,10 @@ for (let i = 0; i < 25; i++) signUp("ह".repeat(50), "flood-with-a-long-user-na
 assert.equal(get(KEY).signups.length, 20);
 assert.ok(Buffer.byteLength(props.SIGNUPS) < 9000, "SIGNUPS is " + Buffer.byteLength(props.SIGNUPS));
 console.log("sign-up tests passed");
+// a session from before LOGIN_EPOCH changed stops working; the account and the team password still do
+r = api({ action: "login", user: "asha", password: "longenough" });
+const old = JSON.parse(props.SESSIONS); old[r.token].e = "before"; props.SESSIONS = JSON.stringify(old);
+assert.equal(get(r.token).ok, false);
+assert.equal(api({ action: "login", user: "asha", password: "longenough" }).ok, true);
+assert.equal(get(KEY).ok, true);
+console.log("sign-out tests passed");
