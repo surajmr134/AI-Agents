@@ -851,7 +851,7 @@ function commandItems(db, today, S) {
       items.push({
         id: "stall:" + c.id, kind: "stalled", sev: 3, clientId: c.id, owner: owner,
         delayBy: clientStep ? "client" : "us", delayLabel: delayLabel(clientStep ? "client" : "us", owner),
-        title: c.name + " · Day " + li.days + " of " + li.limit + ", not launched", detail: li.current ? "At " + li.current.stage + " · " + li.bottleneck.label : "No launch steps set up yet",
+        title: "Day " + li.days + ", not launched (target Day " + li.limit + ")", detail: li.current ? "At " + li.current.stage + (li.current.dueDate ? " · due " + normDate(li.current.dueDate) : "") : "No launch steps set up yet",
         stage: li.current ? li.current.stage : "", bottleneck: li.bottleneck.key, days: li.days,
         phone: clientStep ? (c.phone || "") : teamPhone(S, owner),
         copyKind: clientStep ? "stalled_client" : "stalled_team",
