@@ -6,7 +6,7 @@
  */
 function createFoundationForm() {
   var form = FormApp.create("Client Onboarding: Foundation Questionnaire");
-  form.setDescription("This form helps us build your foundation: your micro-niche, positioning, customer avatar, offer, ads, landing page and video scripts. The more detail and the more honest you are, the stronger your foundation will be. There are no wrong answers. Write the way you speak; voice notes transcribed into the answers are fine. It takes about 45-60 minutes. If you are signed in to Google, your progress is saved as you go. There is no length limit on any answer: write as much as you like.");
+  form.setDescription("This form helps us build your foundation: your micro-niche, positioning, customer avatar, offer, ads, landing page and video scripts. The more detail and the more honest you are, the stronger your foundation will be. There are no wrong answers. Write the way you speak; voice notes transcribed into the answers are fine. It takes about 45-60 minutes in total, across 4 parts. If you are signed in to Google, your progress is saved as you go. Please answer in detail. For very long material (chats, testimonials, documents), share a Google Drive link.");
   form.setCollectEmail(false);
   form.setAllowResponseEdits(true);
   form.setProgressBar(true);
@@ -86,14 +86,14 @@ function createFoundationForm() {
   form.addParagraphTextItem().setTitle("In your opinion, what is the REAL thing stopping them, that they usually don't realise?").setRequired(true);
   form.addParagraphTextItem().setTitle("What result do they really want? Describe it the way THEY would, including how they want to feel and what they want others to say about them.").setRequired(true);
   form.addParagraphTextItem().setTitle("What objections do you hear on sales calls? (price, time, spouse, 'I'll think about it', 'will it work for me'...)").setRequired(true);
-  form.addParagraphTextItem().setTitle("Paste real messages: DMs, WhatsApp chats, comments, reviews, call notes, emails from prospects or clients (remove names if you want). Paste as much as you can.").setRequired(false);
+  form.addParagraphTextItem().setTitle("Real messages from prospects or clients: DMs, WhatsApp chats, comments, reviews, call notes, emails (remove names if you want). Share a Google Drive or Google Doc link.").setHelpText("Put everything in one Google Doc or Drive folder, set access to 'Anyone with the link can view', and paste the link here.").setRequired(false);
   form.addParagraphTextItem().setTitle("Where does your ideal client hang out online? Name specific Facebook groups, subreddits, YouTube channels, Instagram pages, influencers, podcasts, books.").setRequired(false);
   item = form.addMultipleChoiceItem().setTitle("What language does your audience prefer for content and ads?").setRequired(true);
   item.setChoiceValues(["English","Hinglish (Hindi + English)","Hindi","Regional language (please specify in 'Other')","Mix depending on platform"]).showOtherOption(true);
 
   // 7. Proof and results
   form.addPageBreakItem().setTitle("7. Proof and results").setHelpText("We will never invent numbers or testimonials. Everything we can honestly claim comes from here.");
-  form.addParagraphTextItem().setTitle("Paste or link your testimonials and case studies (Google Drive links are fine). Include names, before/after numbers and timeframes where you have them.").setRequired(true);
+  form.addParagraphTextItem().setTitle("Your testimonials and case studies: share a Google Drive or Google Doc link. Include names, before/after numbers and timeframes where you have them.").setHelpText("Put everything in one Google Doc or Drive folder, set access to 'Anyone with the link can view', and paste the link here.").setRequired(true);
   item = form.addMultipleChoiceItem().setTitle("Do you have video testimonials where a client states a clear result (a number, a timeframe)?").setRequired(true);
   item.setChoiceValues(["Yes, several","Yes, one or two","Only text/screenshot testimonials","No testimonials yet"]);
   form.addParagraphTextItem().setTitle("Any numbers we can use in a proof bar? (clients served, years, ratings, kg lost in total, revenue generated for clients, followers, media features)").setRequired(false);

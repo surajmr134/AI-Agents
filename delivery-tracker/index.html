@@ -1048,6 +1048,39 @@ function tickedMilestone(m, date, stamp) {
 // responses: [{id, submittedAt, email, answers:[{question, answer}]}]. Returns new clients, their milestones (with the
 // onboarding-form step ticked at the submission time) and ticks for clients that already existed.
 function formAnswer(r, re) { var a = (r.answers || []).filter(function (x) { return re.test(x.question); })[0]; return a ? String(a.answer).trim() : ""; }
+// The questionnaire is 4 Google Forms (Google rejects a very long single response). mergeFormParts turns one client's four
+// submissions into one response, matched by email (then by exact full name, for a mistyped email).
+// parts: [responses of Part 1, of Part 2, ...], same shape as above. Sending a part again replaces that part's answers.
+// The id is the client's FIRST Part 1 response, so it never changes; submittedAt is the newest part's time.
+function mergeFormParts(parts) {
+  var total = (parts || []).length, people = [], byEmail = {}, byName = {}, unmatched = [];
+  var isName = /^your full name$|^full name$|^name$/i, isEmail = /^e-?mail/i;
+  var mail = function (r) { return (formAnswer(r, isEmail) || r.email || "").trim().toLowerCase(); };
+  var sorted = function (list) { return (list || []).slice().sort(function (a, b) { return String(a.submittedAt) < String(b.submittedAt) ? -1 : 1; }); };
+  sorted(parts && parts[0]).forEach(function (r) {
+    var e = mail(r), n = normName(formAnswer(r, isName)), who = e && byEmail[e];
+    if (!who) {
+      who = { id: r.id, email: r.email || "", localAt: r.localAt || "", got: [] };
+      people.push(who); if (e) byEmail[e] = who;
+      if (n) byName[n] = byName[n] ? "many" : who; // two different people with one name: match by email only
+    }
+    who.got[0] = r;
+  });
+  for (var i = 1; i < total; i++) sorted(parts[i]).forEach(function (r) {
+    var e = mail(r), n = normName(formAnswer(r, isName)), who = (e && byEmail[e]) || (n && byName[n] !== "many" && byName[n]) || null;
+    if (who) who.got[i] = r; else unmatched.push({ part: i + 1, id: r.id, name: formAnswer(r, isName), email: e, submittedAt: r.submittedAt });
+  });
+  return { unmatched: unmatched, responses: people.map(function (w) {
+    var out = { id: w.id, email: w.email, localAt: w.localAt, submittedAt: "", completedAt: "", partsTotal: total, partsDone: 0, answers: [] };
+    w.got.forEach(function (r, i) {
+      if (!r) return;
+      out.partsDone++;
+      if (String(r.submittedAt) > out.submittedAt) { out.submittedAt = String(r.submittedAt); out.completedAt = r.localAt || ""; }
+      out.answers = out.answers.concat((r.answers || []).filter(function (a) { return i === 0 || !(isName.test(a.question) || isEmail.test(a.question)); }));
+    });
+    return out;
+  }) };
+}
 function formIntake(db, responses, S, skip, makeId) {
   var out = { clients: [], milestones: [], payments: [], ids: [] };
   // New clients from the form start on the default plan (the first plan named VIP, else the first plan) with a fee at its price.
@@ -1056,7 +1089,18 @@ function formIntake(db, responses, S, skip, makeId) {
   (db.clients || []).forEach(function (c) { if (c.email) byEmail[String(c.email).toLowerCase()] = c; byName[normName(c.name)] = c; if (c.formResponseId) byForm[c.formResponseId] = c; });
   var usedCodes = usedAnalyserCodes((db.clients || []).concat(out.clients));
   (responses || []).forEach(function (r) {
-    if (!r || !r.id || byForm[r.id] || (skip && skip[r.id])) return;
+    if (!r || !r.id) return;
+    // A client from the 4-part form is added after Part 1; their onboarding-form step is ticked once all parts are in.
+    var multi = num(r.partsTotal) > 1, complete = !multi || num(r.partsDone) >= num(r.partsTotal), allKey = r.id + "#all";
+    if (byForm[r.id] || (skip && skip[r.id])) {
+      var known = byForm[r.id] || byEmail[(formAnswer(r, /e-?mail/i) || r.email || "").toLowerCase()];
+      if (!multi || !complete || !known || (skip && skip[allKey])) return;
+      var last = byClient(db, "milestones", known.id).filter(function (m) { return /onboarding|form/i.test(m.stage) && !m.doneDate; })[0];
+      var when = String(r.completedAt || r.localAt || r.submittedAt || "");
+      if (last) out.milestones.push(tickedMilestone(last, normDate(when.slice(0, 10)) || "", when.slice(0, 16).replace("T", " ")));
+      out.ids.push(allKey);
+      return;
+    }
     var name = formAnswer(r, /full name|your name|^name$/i);
     var email = (formAnswer(r, /e-?mail/i) || r.email || "").toLowerCase();
     if (!name && !email) return;
@@ -1075,9 +1119,10 @@ function formIntake(db, responses, S, skip, makeId) {
     }
     var ms = isNew ? buildMilestonesFor(c, S, function (p, i) { return makeId(p, r.id + "_" + i); }) : byClient(db, "milestones", c.id);
     var step = ms.filter(function (m) { return /onboarding|form/i.test(m.stage) && !m.doneDate; })[0];
-    if (isNew) out.milestones = out.milestones.concat(ms.map(function (m) { return m === step ? tickedMilestone(m, date, stamp) : m; }));
-    else if (step) out.milestones.push(tickedMilestone(step, date, stamp));
-    out.ids.push(r.id);
+    if (multi && complete && r.completedAt) { stamp = String(r.completedAt).slice(0, 16).replace("T", " "); date = normDate(stamp.slice(0, 10)) || date; }
+    if (isNew) out.milestones = out.milestones.concat(ms.map(function (m) { return complete && m === step ? tickedMilestone(m, date, stamp) : m; }));
+    else if (step && complete) out.milestones.push(tickedMilestone(step, date, stamp));
+    out.ids.push(r.id); if (multi && complete) out.ids.push(allKey);
   });
   return out;
 }
@@ -2161,7 +2206,7 @@ function sampleCallAnalyserLogs(clients, today) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, dailyRowBlank: dailyRowBlank, mapGhlOpportunities: mapGhlOpportunities, ghlNotesField: ghlNotesField, preferGhlRows: preferGhlRows, htsMetaAccountId: htsMetaAccountId, GHL_DEFAULT_LOCATION_ID: GHL_DEFAULT_LOCATION_ID, GHL_DEFAULT_PIPELINE_ID: GHL_DEFAULT_PIPELINE_ID, HTS_META_ACCOUNT: HTS_META_ACCOUNT, CALL_ANALYSER_URL: CALL_ANALYSER_URL, leftProgram: leftProgram, usedAnalyserCodes: usedAnalyserCodes, newAnalyserCode: newAnalyserCode, ensureClientAnalyser: ensureClientAnalyser, analyserAccessState: analyserAccessState, checkClientAccess: checkClientAccess, analyserLogFromPayload: analyserLogFromPayload, analyserLogs: analyserLogs, clientPracticeStats: clientPracticeStats, groupPracticeStats: groupPracticeStats, sampleCallAnalyserLogs: sampleCallAnalyserLogs, sheetSafe: sheetSafe };
+if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, mergeFormParts: mergeFormParts, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, dailyRowBlank: dailyRowBlank, mapGhlOpportunities: mapGhlOpportunities, ghlNotesField: ghlNotesField, preferGhlRows: preferGhlRows, htsMetaAccountId: htsMetaAccountId, GHL_DEFAULT_LOCATION_ID: GHL_DEFAULT_LOCATION_ID, GHL_DEFAULT_PIPELINE_ID: GHL_DEFAULT_PIPELINE_ID, HTS_META_ACCOUNT: HTS_META_ACCOUNT, CALL_ANALYSER_URL: CALL_ANALYSER_URL, leftProgram: leftProgram, usedAnalyserCodes: usedAnalyserCodes, newAnalyserCode: newAnalyserCode, ensureClientAnalyser: ensureClientAnalyser, analyserAccessState: analyserAccessState, checkClientAccess: checkClientAccess, analyserLogFromPayload: analyserLogFromPayload, analyserLogs: analyserLogs, clientPracticeStats: clientPracticeStats, groupPracticeStats: groupPracticeStats, sampleCallAnalyserLogs: sampleCallAnalyserLogs, sheetSafe: sheetSafe };
 
 </script>
 <script>
@@ -4745,7 +4790,7 @@ async function saveFormSync() {
   if (url && !/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) return toast("That doesn't look like an Apps Script web app URL", true);
   localStorage.setItem("dt_form", JSON.stringify({ url, key })); await pullForm(false); rerender();
 }
-async function syncFormServer() { toast("Checking the onboarding form…"); try { const r = await api({ action: "syncForm" }).catch((e) => { throw /Unknown action/.test(e.message) ? new Error("The Sheet is still running the old script. In Apps Script: Deploy → Manage deployments → pencil → Version: New version → Deploy. Then try again.") : e; }); await loadAll(); rerender(); toast(r.result.error || `Checked ${r.result.responses} responses: ${r.result.clients} clients added or updated`, !!r.result.error); } catch (e) { toast(e.message, true); } }
+async function syncFormServer() { toast("Checking the onboarding form…"); try { const r = await api({ action: "syncForm" }).catch((e) => { throw /Unknown action/.test(e.message) ? new Error("The Sheet is still running the old script. In Apps Script: Deploy → Manage deployments → pencil → Version: New version → Deploy. Then try again.") : e; }); await loadAll(); rerender(); toast(r.result.error || `Checked ${r.result.responses} responses: ${r.result.clients} clients added or updated${(r.result.unmatched || []).length ? `. No Part 1 found for: ${r.result.unmatched.map((u) => `${u.name || u.email} (Part ${u.part})`).join(", ")}` : ""}`, !!r.result.error); } catch (e) { toast(e.message, true); } }
 
 // ====================== Build foundation (the Foundation Builder, inside the tracker) ======================
 const FOUNDATION_URL = "../foundation-builder/index.html";

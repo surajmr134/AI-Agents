@@ -427,4 +427,29 @@ assert.ok(sampleLogs.length >= 6);
 assert.ok(sampleLogs.some((r) => r.activity_type === "mock_call"));
 assert.ok(sampleLogs.some((r) => r.activity_type === "call_audit"));
 
+// ---------- onboarding questionnaire in 4 parts ----------
+{
+  const part = (id, at, name, email, q, a) => ({ id, submittedAt: `2026-12-${at}T06:00:00Z`, localAt: `2026-12-${at} 11:30`, email: "", answers: [{ question: "Your full name", answer: name }, { question: "Email address", answer: email }, { question: q, answer: a }] });
+  const p1 = [part("a1", "20", "Asha Rao", "Asha@x.com", "Q1", "one"), part("b1", "20", "Vik Sen", "vik@x.com", "Q1", "v")];
+  const p2 = [part("a2", "21", "Asha R", "asha@x.com ", "Q2", "old"), part("a2b", "22", "Asha R", "asha@x.com", "Q2", "new"), part("z2", "22", "Nobody", "no@x.com", "Q2", "z")];
+  const p3 = [part("a3", "23", "asha rao", "asha@typo.com", "Q3", "three")];
+  const p4 = [part("a4", "24", "Asha", "asha@x.com", "Q4", "four")];
+  const early = L.mergeFormParts([p1, p2, [], []]);
+  assert.deepEqual(early.unmatched.map((u) => [u.part, u.email]), [[2, "no@x.com"]]);
+  assert.deepEqual(early.responses.map((r) => [r.id, r.partsDone, r.partsTotal]), [["a1", 2, 4], ["b1", 1, 4]]);
+  const all = L.mergeFormParts([p1, p2, p3, p4]).responses[0];
+  assert.equal(all.id, "a1"); assert.equal(all.partsDone, 4); assert.equal(all.submittedAt, "2026-12-24T06:00:00Z");
+  assert.deepEqual(all.answers.map((a) => a.answer), ["Asha Rao", "Asha@x.com", "one", "new", "three", "four"]);
+  const S4 = L.settingsFrom({ settings: [] }), mk = (p, k) => p + "_" + k, done = {};
+  const db4 = { clients: [], milestones: [], payments: [] };
+  const apply = (res) => { const o = L.formIntake(db4, res, S4, done, mk); for (const t of ["clients", "milestones"]) for (const r of o[t]) { const i = db4[t].findIndex((x) => x.id === r.id); if (i < 0) db4[t].push(r); else db4[t][i] = r; } o.ids.forEach((i) => (done[i] = 1)); return o; };
+  const formStep = () => db4.milestones.find((m) => m.clientId === db4.clients[0].id && /onboarding|form/i.test(m.stage));
+  assert.equal(apply(early.responses).clients.length, 2);
+  assert.equal(db4.clients[0].startDate, "2026-12-20"); assert.equal(formStep().doneDate, "", "not ticked after 2 of 4 parts");
+  assert.equal(apply(early.responses).ids.length, 0);
+  apply([all]); assert.equal(formStep().doneDate, "2026-12-24"); assert.equal(db4.clients.length, 2);
+  assert.equal(apply([all]).milestones.length, 0);
+  db4.clients = []; assert.equal(apply([all]).clients.length, 0, "a deleted client is not added back");
+}
+
 console.log("logic tests passed");

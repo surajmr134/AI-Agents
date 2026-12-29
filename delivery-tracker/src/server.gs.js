@@ -16,6 +16,7 @@
 //      meeting:read:past_meeting:admin, meeting:read:list_past_participants:admin; plus report:read:list_meetings:admin
 //      if your plan offers it, which also catches instant meetings).
 //   8. Onboarding form: new responses become clients on their own. FORM_ID (script property) defaults to the HT Syndicate form.
+//      Run "buildOnboardingForms" once to split it into 4 linked forms; the tracker then reads all 4 (FORM_PARTS).
 // Jobs set up by "setup": Meta ~7 AM, Zoom every 3 hours, onboarding form every 15 minutes, reminders + daily team nudge ~9 AM,
 // HTS Sales Tracker ~8 AM, and hourly GHL + Meta Ads + HTS Sales Tracker via syncAllSources.
 // After pasting a new version of this file, run "setup" once more (it keeps your data and passcode).
@@ -329,6 +330,12 @@ function doPost(e) {
     if (b.action === "syncZoom") { lock.releaseLock(); return json({ ok: true, result: syncZoom() }); }
     if (b.action === "syncCashfree") { lock.releaseLock(); return json({ ok: true, result: syncCashfree(true) }); }
     if (b.action === "syncForm") { lock.releaseLock(); return json({ ok: true, result: syncForm() }); }
+    if (b.action === "formResponses") { // the Foundation Builder reads clients' answers from here
+      if (role !== "full") throw new Error("Not allowed");
+      lock.releaseLock();
+      var fr = questionnaireResponses(settingsFrom(readAll()).timezone || "Asia/Kolkata");
+      return json({ ok: true, form: "Foundation Questionnaire", count: fr.responses.length, responses: fr.responses, unmatched: fr.unmatched });
+    }
     if (b.action === "syncMeta") { lock.releaseLock(); return json({ ok: true, result: syncMeta(b.days) }); }
     if (b.action === "syncSales") { lock.releaseLock(); return json({ ok: true, result: syncSales() }); }
     if (b.action === "syncGHL") { lock.releaseLock(); return json({ ok: true, result: syncGHL() }); }
@@ -685,18 +692,13 @@ function syncCashfree(force) {
 var DEFAULT_FORM_ID = "1aHr-2uq5Kg5PwIAkzPhSMADptyX8_NYzAoDDSftogl4";
 function syncForm() {
   try { if (props().getProperty("CASHFREE_CLIENT_ID")) syncCashfree(false); } catch (e) { Logger.log("Cashfree: " + e.message); }
-  var formId = props().getProperty("FORM_ID") || DEFAULT_FORM_ID;
-  var form;
-  try { form = FormApp.openById(formId); } catch (e) { return { error: "Can't open the onboarding form (" + e.message + "). Set FORM_ID in Script properties." }; }
-  try { fbOpenFormLimits(form); } catch (e) { Logger.log("Form limits: " + e.message); }
   var db = readAll();
   var S = settingsFrom(db);
   var tz = S.timezone || "Asia/Kolkata";
   var done = JSON.parse(props().getProperty("FORM_DONE") || "{}");
-  var responses = form.getResponses().map(function (r) {
-    return { id: r.getId(), submittedAt: r.getTimestamp().toISOString(), localAt: Utilities.formatDate(r.getTimestamp(), tz, "yyyy-MM-dd HH:mm"), email: r.getRespondentEmail() || "",
-      answers: r.getItemResponses().map(function (ir) { var v = ir.getResponse(); return { question: ir.getItem().getTitle(), answer: Array.isArray(v) ? v.join(", ") : String(v || "") }; }) };
-  });
+  var got;
+  try { got = onboardingResponses(tz); } catch (e) { return { error: e.message }; }
+  var responses = got.responses;
   var r = formIntake(db, responses, S, done, function (p, k) { return p + "_f" + String(k).replace(/[^A-Za-z0-9_]/g, "").slice(-24); });
   upsertMany("clients", r.clients);
   upsertMany("milestones", r.milestones);
@@ -704,7 +706,30 @@ function syncForm() {
   r.ids.forEach(function (id) { done[id] = 1; });
   var keep = {}; Object.keys(done).slice(-400).forEach(function (k) { keep[k] = 1; });
   props().setProperty("FORM_DONE", JSON.stringify(keep));
-  return { responses: responses.length, clients: r.clients.length };
+  return { responses: responses.length, clients: r.clients.length, unmatched: got.unmatched };
+}
+function formResponsesOf(form, tz) {
+  return form.getResponses().map(function (r) {
+    return { id: r.getId(), submittedAt: r.getTimestamp().toISOString(), localAt: Utilities.formatDate(r.getTimestamp(), tz, "yyyy-MM-dd HH:mm"), email: r.getRespondentEmail() || "",
+      answers: r.getItemResponses().map(function (ir) { var v = ir.getResponse(); return { question: ir.getItem().getTitle(), answer: Array.isArray(v) ? v.join(", ") : String(v || "") }; }).filter(function (a) { return a.answer !== ""; }) };
+  });
+}
+function openForm_(id, what) { try { return FormApp.openById(id); } catch (e) { throw new Error("Can't open " + what + " (" + e.message + ")."); } }
+function formPartIds() { return String(props().getProperty("FORM_PARTS") || "").split(",").map(function (x) { return x.trim(); }).filter(String); }
+// The 4-part questionnaire, one merged response per client. FORM_PARTS (the 4 form ids, comma-separated) is filled in by buildOnboardingForms.
+function questionnaireResponses(tz) {
+  return mergeFormParts(formPartIds().map(function (id, i) { return formResponsesOf(openForm_(id, "Part " + (i + 1) + " of the onboarding questionnaire"), tz); }));
+}
+// Every onboarding response: the original single form plus the 4-part questionnaire.
+function onboardingResponses(tz) {
+  var parts = formPartIds(), old = [];
+  try {
+    var form = openForm_(props().getProperty("FORM_ID") || DEFAULT_FORM_ID, "the onboarding form; set FORM_ID in Script properties");
+    try { fbOpenFormLimits(form); } catch (e) { Logger.log("Form limits: " + e.message); }
+    old = formResponsesOf(form, tz);
+  } catch (e) { if (!parts.length) throw e; Logger.log(e.message); } // the single form may be deleted once the 4 parts are in use
+  var merged = questionnaireResponses(tz);
+  return { responses: old.concat(merged.responses), unmatched: merged.unmatched };
 }
 
 // ---------- HTS Sales Tracker (Pawan's workbook) ----------
@@ -1027,8 +1052,8 @@ function fbAction(b) {
 }
 
 // Clients write long answers in the onboarding form. Once per form (and again whenever FORM_LIMITS_VERSION changes),
-// remove every length rule on the answer boxes (an email box keeps its "must be an email" rule) and tell clients in the
-// form's description that there is no length limit. Past responses are not touched.
+// remove every length rule on the answer boxes (an email box keeps its "must be an email" rule). Past responses are not
+// touched. (Google still limits the size of one whole response, which is why the questionnaire is split into 4 forms.)
 var FORM_LIMITS_VERSION = "1";
 function fbOpenFormLimits(form) {
   var key = "FORM_LIMITS_" + form.getId();
@@ -1039,9 +1064,6 @@ function fbOpenFormLimits(form) {
     if (type === FormApp.ItemType.PARAGRAPH_TEXT) { it.asParagraphTextItem().clearValidation(); cleared++; }
     else if (type === FormApp.ItemType.TEXT && !/email/i.test(it.getTitle())) { it.asTextItem().clearValidation(); cleared++; }
   }
-  var note = "There is no length limit on any answer: write as much as you like.";
-  var d = form.getDescription() || "";
-  if (d.indexOf(note) < 0) form.setDescription((d ? d + "\n\n" : "") + note);
   props().setProperty(key, FORM_LIMITS_VERSION);
   return { cleared: cleared };
 }
