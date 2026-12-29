@@ -544,10 +544,10 @@ function commandRow(it) {
   const c = clientById(it.clientId);
   const doneBtn = it.actionId ? `<button class="sm" onclick="toggleAction('${h(it.actionId)}',true)">Mark done</button>` : it.milestoneId ? `<button class="sm" onclick="tickMilestone('${h(it.milestoneId)}',true)">Mark step done</button>` : it.paymentId ? `<button class="sm" onclick="markPaid('${h(it.paymentId)}')">Add payment</button>` : "";
   return `<tr>
-    <td><span class="badge ${it.sev === 3 ? "red" : it.sev === 2 ? "amber" : "gold"}">${it.kind === "stalled" ? "stalled" : it.kind === "payment" ? "payment" : it.kind === "action" ? "action" : "overdue"}</span></td>
+    <td><span class="badge ${it.sev === 3 ? "red" : it.sev === 2 ? "amber" : "gold"}">${it.delayLabel ? h(it.delayLabel) : it.kind === "payment" ? "payment" : it.kind === "action" ? "action" : "overdue"}</span></td>
     <td><a href="#/client/${h(it.clientId)}"><b>${h(c ? c.name : it.title)}</b></a><div class="small">${h(it.title)}</div><div class="muted small">${h(String(it.detail || "").replace(/\d{4}-\d{2}-\d{2}/g, (d) => fmtDate(d)))}</div>${it.ladder ? `<div class="ladder"><span class="${it.ladder.crossed0 ? "on" : ""}">Day 0</span><span class="${it.ladder.crossed3 ? "on" : ""}">+3 Pawan</span><span class="${it.ladder.crossed5 ? "on" : ""}">+5 Pause</span><span class="${it.ladder.crossed7 ? "on" : ""}">+7 VIP</span></div>` : ""}</td>
     <td>${h(it.owner || "–")}</td>
-    <td>${it.bottleneck ? `<span class="badge navy">${h((BOTTLENECKS.find((b) => b.key === it.bottleneck) || {}).label || it.bottleneck)}</span>` : it.ladder ? ladderBadge({ dueDate: it.ctx.dueDate, amount: 1, paidAmount: 0 }) : "–"}</td>
+    <td>${it.bottleneck || it.stage ? `<span class="badge navy">${h((BOTTLENECKS.find((b) => b.key === (it.bottleneck || bottleneckOf(it.stage).key)) || {}).label || it.bottleneck)}</span>` : it.ladder ? ladderBadge({ dueDate: it.ctx.dueDate, amount: 1, paidAmount: 0 }) : "–"}</td>
     <td>${reminderButtons(it)}</td>
     <td class="actbtns">${doneBtn}<button class="sm" onclick="logFollowUp('${h(it.clientId)}')">Log follow-up</button></td>
   </tr>`;
@@ -580,7 +580,7 @@ function pageDashboard() {
   const stuck = DB.clients.filter((c) => !leftProgram(c) && stuckInfo(DB, c, TODAY, S));
   const lowBudget = live.filter((c) => { const b = budgetInfo(DB, c.id, TODAY); return b && (b.remaining <= 0 || (b.daysLeft !== null && b.daysLeft <= num(S.budgetDaysWarn))); });
   const overdue = clientPays().filter((p) => paymentOutstanding(p) > 0 && p.dueDate && normDate(p.dueDate) < TODAY);
-  const cmd = commandItems(DB, TODAY, S);
+  const cmd = launchItems(DB, TODAY, S).items;
   const stalled = DB.clients.filter((c) => launchInfo(DB, c, TODAY, S).stalled);
   const pay3 = clientPays().filter((p) => { const l = paymentLadder(p, TODAY); return l && l.crossed3; });
   const g = UI.gran, sel = selectedPeriod(), prevK = shiftPeriod(sel, g, -1);
@@ -614,7 +614,7 @@ function pageDashboard() {
     ], { empty: "No overdue payments." });
     const cmdTable = (items) => ddClientTable(items.map((it) => Object.assign({ _href: "#/client/" + it.clientId }, it)), [
       { label: "Client", f: (it) => `<b>${h(clientName(it.clientId))}</b><div class="small muted">${h(String(it.detail || it.title || "").replace(/\d{4}-\d{2}-\d{2}/g, (d) => fmtDate(d)))}</div>` },
-      { label: "Owner", f: (it) => h(it.owner || "–") },
+      { label: "Owner", f: (it) => h(it.owner || "–") + (it.delayLabel ? `<div class="small muted">${h(it.delayLabel)}</div>` : "") },
       { label: "", f: (it) => reminderButtons(it) },
     ], { empty: "Nothing needs action." });
     return `<div class="tiles">
@@ -631,8 +631,8 @@ function pageDashboard() {
       { label: "Avg daily spend", n: 1, f: (x) => fmtMoney(x.b.avgDaily) }, { label: "Days left", n: 1, f: (x) => `<b class="down">${x.b.daysLeft === null ? "–" : Math.floor(x.b.daysLeft)}</b>` },
       { label: "", f: (x) => waBtn(x.c.phone, `Hi ${x.c.name.split(" ")[0]}, your Meta ad budget has about ${x.b.daysLeft === null ? "a few" : Math.floor(x.b.daysLeft)} days left. Please add funds so your ads keep running.`) }]), "location.hash='#/meta'")}
     ${dtile("dash", "overdue", "Overdue payments", overdue.length, fmtMoney(sum(overdue, (p) => paymentOutstanding(p)), true), overdue.length ? "alert" : "", () => payTable(overdue), "location.hash='#/payments'")}
-    ${dtile("dash", "action", "Needs action today", cmd.length, stalled.length + " stalled past Day " + (S.launchDays || 14), cmd.length ? "alert" : "", () => cmdTable(cmd), "location.hash='#/today'")}
-    ${dtile("dash", "stalled", "Stalled pre-launch", stalled.length, "past Day " + (S.launchDays || 14), stalled.length ? "alert" : "", () => ddClients(stalled, [{ label: "Day", n: 1, f: (c) => `<b class="down">${launchInfo(DB, c, TODAY, S).days}</b>` }]), "UI.filters.todayKind='stalled';UI.filters.todayPay='';location.hash='#/today'")}
+    ${dtile("dash", "action", "Needs action today", cmd.length, "14-day launch steps", cmd.length ? "alert" : "", () => cmdTable(cmd), "location.hash='#/today'")}
+    ${dtile("dash", "stalled", "Not launched by Day " + (S.launchDays || 14), stalled.length, "still pre-launch", stalled.length ? "alert" : "", () => ddClients(stalled, [{ label: "Day", n: 1, f: (c) => `<b class="down">${launchInfo(DB, c, TODAY, S).days}</b>` }]), "UI.filters.todayBy='';location.hash='#/today'")}
     ${dtile("dash", "pawan", "Pawan call / pause", pay3.length, "payments past Day +3", pay3.length ? "alert" : "", () => payTable(pay3), "UI.filters.payLadder='pawan';location.hash='#/payments'")}
   </div>`; })()}
   <div class="dash-h">Needs your attention</div>
@@ -667,45 +667,43 @@ function pageDashboard() {
 // ====================== Needs action today ======================
 function pageToday() {
   const f = UI.filters;
-  const kind = f.todayKind || "";
+  const by = f.todayBy || "";
   const owner = f.todayOwner || "";
   const bn = f.todayBn || "";
-  const pay = f.todayPay || "";
-  let items = commandItems(DB, TODAY, S);
-  if (kind) items = items.filter((it) => it.kind === kind);
+  const L = launchItems(DB, TODAY, S);
+  const all = L.items;
+  let items = all;
+  if (by) items = items.filter((it) => it.delayBy === by);
   if (owner) items = items.filter((it) => String(it.owner || "").toLowerCase() === owner.toLowerCase());
-  if (bn) items = items.filter((it) => it.bottleneck === bn);
-  if (pay === "d0") items = items.filter((it) => it.ladder && it.ladder.crossed0);
-  if (pay === "pawan") items = items.filter((it) => it.ladder && it.ladder.crossed3);
-  if (pay === "pause") items = items.filter((it) => it.ladder && it.ladder.crossed5);
-  if (pay === "vip") items = items.filter((it) => it.ladder && it.ladder.crossed7);
-  const all = commandItems(DB, TODAY, S);
-  const stalled = all.filter((it) => it.kind === "stalled");
-  const pays = all.filter((it) => it.kind === "payment");
-  const crossed = (n) => pays.filter((it) => it.ladder && it.ladder.days >= n).length;
-  const owners = ownerNames(DB, S);
-  return `${needsSetupNotice()}<div class="head"><div><h1>Needs action today</h1><p class="sub">Overdue steps, clients stalled past Day ${S.launchDays || 14} before launch, overdue action items, and payments on the reminder ladder. Assign a tracked reminder to a User ID, or open WhatsApp if you still need the chat.</p></div></div>
+  if (bn) items = items.filter((it) => it.bottleneck === bn || (it.stage && bottleneckOf(it.stage).key === bn));
+  items = items.slice().sort((a, b) => (b.kind === "stalled") - (a.kind === "stalled") || num(b.days) - num(a.days));
+  const past = all.filter((it) => it.kind === "stalled");
+  const cnt = {}; all.forEach((it) => { const o = it.owner || "–"; cnt[o] = (cnt[o] || 0) + 1; });
+  const owners = Object.keys(cnt).sort((a, b) => cnt[b] - cnt[a]);
+  if (owner && !cnt[owner]) owners.push(owner);
+  const lim = S.launchDays || 14;
+  const left = [L.hold.length ? `${L.hold.length} on payment hold (Day +5), with ${h((S.actionOwners || {}).finance || "Pawan")} on <a href="#/payments">Payments</a>` : "", L.movedToday.length ? `${L.movedToday.length} finished a step today (back tomorrow if still not launched)` : ""].filter(Boolean);
+  const any = by || owner || bn;
+  return `${needsSetupNotice()}<div class="head"><div><h1>Needs action today</h1><p class="sub">Only the ${lim}-day launch: clients not launched by Day ${lim}, and launch steps past their due date. Each row shows who is holding it up. Payments are on Payments and review-call action items on Team.</p></div></div>
   <div class="tiles">
-    ${tile("Needs action", all.length, "", all.length ? "alert" : "", "UI.filters.todayKind='';UI.filters.todayPay='';rerender()")}
-    ${tile("Stalled past Day " + (S.launchDays || 14), stalled.length, "still pre-launch", stalled.length ? "alert" : "", "UI.filters.todayKind='stalled';UI.filters.todayPay='';rerender()")}
-    ${tile("Payments past Day 0", crossed(0), "", crossed(0) ? "warnt" : "", "UI.filters.todayKind='payment';UI.filters.todayPay='d0';rerender()")}
-    ${tile("Pawan call (Day +3)", crossed(3), "", crossed(3) ? "alert" : "", "UI.filters.todayKind='payment';UI.filters.todayPay='pawan';rerender()")}
-    ${tile("Pause (Day +5)", crossed(5), "Delivery / Ads / 1:1", crossed(5) ? "alert" : "", "UI.filters.todayKind='payment';UI.filters.todayPay='pause';rerender()")}
-    ${tile("VIP pause (Day +7)", crossed(7), "", crossed(7) ? "alert" : "", "UI.filters.todayKind='payment';UI.filters.todayPay='vip';rerender()")}
+    ${tile("Needs action", all.length, "launch steps", all.length ? "alert" : "", "UI.filters.todayBy='';UI.filters.todayBn='';rerender()")}
+    ${tile("Not launched by Day " + lim, past.length, "still pre-launch", past.length ? "alert" : "")}
+    ${tile("Client delayed", all.filter((it) => it.delayBy === "client").length, "waiting on the client", "", "UI.filters.todayBy='client';rerender()")}
+    ${tile("Delayed by us", all.filter((it) => it.delayBy === "us").length, "our step", "", "UI.filters.todayBy='us';rerender()")}
   </div>
   <div class="chips" style="margin-top:16px">
-    ${[["", "All"], ["stalled", "Stalled"], ["stuck", "Overdue steps"], ["action", "Action items"], ["payment", "Payments"]].map(([v, l]) => `<button class="${kind === v && !pay ? "on" : ""}" onclick="UI.filters.todayKind='${v}';UI.filters.todayPay='';rerender()">${l}</button>`).join("")}
-    ${pay ? `<button class="on" onclick="UI.filters.todayPay='';rerender()">${pay === "d0" ? "Past Day 0" : pay === "pawan" ? "Pawan call" : pay === "pause" ? "Pause" : "VIP pause"}</button>` : ""}
+    ${[["", "All"], ["client", "Client delayed"], ["us", "Delayed by us"]].map(([v, l]) => `<button class="${by === v ? "on" : ""}" onclick="UI.filters.todayBy='${v}';rerender()">${l}</button>`).join("")}
   </div>
   <div class="chips">
-    <button class="${!bn ? "on" : ""}" onclick="UI.filters.todayBn='';UI.filters.todayPay='';rerender()">Any bottleneck</button>
-    ${BOTTLENECKS.map((b) => `<button class="${bn === b.key ? "on" : ""}" onclick="UI.filters.todayBn='${b.key}';UI.filters.todayPay='';rerender()">${h(b.label)}</button>`).join("")}
+    <button class="${!bn ? "on" : ""}" onclick="UI.filters.todayBn='';rerender()">Any step</button>
+    ${BOTTLENECKS.map((b) => `<button class="${bn === b.key ? "on" : ""}" onclick="UI.filters.todayBn='${b.key}';rerender()">${h(b.label)}</button>`).join("")}
   </div>
-  <div class="filters"><select onchange="UI.filters.todayOwner=this.value;rerender()"><option value="">Any owner</option>${owners.map((n) => `<option ${owner === n ? "selected" : ""}>${h(n)}</option>`).join("")}</select>
-    ${kind || owner || bn || pay ? `<button class="sm" onclick="UI.filters.todayKind='';UI.filters.todayOwner='';UI.filters.todayBn='';UI.filters.todayPay='';rerender()">Clear filters</button>` : ""}</div>
-  <div class="tbl-wrap"><table class="t"><thead><tr><th></th><th>What needs doing</th><th>Owner</th><th>Stage / ladder</th><th>Remind</th><th>Do</th></tr></thead><tbody>
-    ${items.length ? items.map(commandRow).join("") : `<tr><td colspan="6" class="empty">Nothing needs action${kind || owner || bn || pay ? " for this filter" : " today"}.</td></tr>`}
-  </tbody></table></div>`;
+  <div class="filters"><select onchange="UI.filters.todayOwner=this.value;rerender()"><option value="">Any owner</option>${owners.map((n) => `<option value="${h(n)}" ${owner === n ? "selected" : ""}>${h(n)} (${cnt[n] || 0})</option>`).join("")}</select>
+    ${any ? `<button class="sm" onclick="UI.filters.todayBy='';UI.filters.todayOwner='';UI.filters.todayBn='';rerender()">Clear filters</button>` : ""}</div>
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Delay</th><th>What needs doing</th><th>Owner</th><th>Step</th><th>Remind</th><th>Do</th></tr></thead><tbody>
+    ${items.length ? items.map(commandRow).join("") : `<tr><td colspan="6" class="empty">Nothing needs action${any ? " for this filter" : " today"}.</td></tr>`}
+  </tbody></table></div>
+  ${left.length ? `<p class="small muted" style="margin-top:10px">Not listed today: ${left.join(" · ")}.</p>` : ""}`;
 }
 
 // ====================== Team / owner plates ======================
@@ -936,7 +934,7 @@ function clientOverview(c) {
   const att = attentionItems().filter((a) => a.c.id === c.id);
   const li = launchInfo(DB, c, TODAY, S);
   const cmd = commandItems(DB, TODAY, S).filter((it) => it.clientId === c.id);
-  return `${li.stalled ? `<div class="notice warn"><b>Stalled past Day ${li.limit}.</b> Day ${li.days} since start, still pre-launch at <b>${h(li.current ? li.current.stage : "")}</b> (${h(li.bottleneck.label)}).</div>` : ""}${att.length ? `<div class="card" style="margin-bottom:16px;border-color:#f5c2bc"><h3>Needs attention</h3><ul class="alerts">${att.map((a) => `<li><span class="badge ${a.sev === 3 ? "red" : a.sev === 2 ? "amber" : ""}">${a.sev === 3 ? "urgent" : a.sev === 2 ? "soon" : "check"}</span><span>${a.text}</span></li>`).join("")}</ul></div>` : ""}${cmd.length ? `<div class="card" style="margin-bottom:16px"><h3>Remind / follow up</h3>${cmd.map((it) => `<div class="row" style="justify-content:space-between;margin:8px 0"><span class="small">${h(String(it.detail || "").replace(/\d{4}-\d{2}-\d{2}/g, (d) => fmtDate(d)))}</span>${reminderButtons(it)}</div>`).join("")}<div class="row" style="margin-top:8px"><button class="sm" onclick="logFollowUp('${h(c.id)}')">Log follow-up</button></div></div>` : ""}
+  return `${li.stalled ? `<div class="notice warn"><b>Not launched by Day ${li.limit}.</b> Day ${li.days} since start, still pre-launch at <b>${h(li.current ? li.current.stage : "")}</b> (${h(li.bottleneck.label)}).</div>` : ""}${att.length ? `<div class="card" style="margin-bottom:16px;border-color:#f5c2bc"><h3>Needs attention</h3><ul class="alerts">${att.map((a) => `<li><span class="badge ${a.sev === 3 ? "red" : a.sev === 2 ? "amber" : ""}">${a.sev === 3 ? "urgent" : a.sev === 2 ? "soon" : "check"}</span><span>${a.text}</span></li>`).join("")}</ul></div>` : ""}${cmd.length ? `<div class="card" style="margin-bottom:16px"><h3>Remind / follow up</h3>${cmd.map((it) => `<div class="row" style="justify-content:space-between;margin:8px 0"><span class="small">${h(String(it.detail || "").replace(/\d{4}-\d{2}-\d{2}/g, (d) => fmtDate(d)))}</span>${reminderButtons(it)}</div>`).join("")}<div class="row" style="margin-top:8px"><button class="sm" onclick="logFollowUp('${h(c.id)}')">Log follow-up</button></div></div>` : ""}
   <div class="tiles">
     ${tile("Current stage", m ? h(m.stage) : "All done", m ? `${sinceStage ? daysBetween(normDate(sinceStage), TODAY) + " days at this stage · " : ""}${m.dueDate ? "due " + fmtDate(m.dueDate) : "ongoing"}` : "", st ? "alert" : "", "UI.clientTab='milestones';rerender()")}
     ${tile("Plan ends", c.endDate ? fmtDate(c.endDate) : "–", c.endDate ? (daysBetween(TODAY, c.endDate) >= 0 ? daysBetween(TODAY, c.endDate) + " days left" : "ended") : "")}
@@ -1347,12 +1345,12 @@ function pageMilestones() {
   const bnF = UI.filters.msBn || "";
   const shown = bnF ? live.filter((c) => { const li = launchInfo(DB, c, TODAY, S); return li.preLaunch && li.bottleneck.key === bnF; }) : live;
   return `<div class="head"><div><h1>Milestone tracker</h1><p class="sub">Which stage every live client is at, who is holding it up, and how long. Clients stuck longest are at the top. Launch target is Day ${S.launchDays || 14}.</p></div></div>
-  <div class="tiles">${tile("Live clients", live.length)}${tile("Stuck now", stuck.length, "waiting on us: " + stuck.filter((c) => stuckInfo(DB, c, TODAY, S).milestone.owner !== "client").length + " · client: " + stuck.filter((c) => stuckInfo(DB, c, TODAY, S).milestone.owner === "client").length, stuck.length ? "alert" : "")}${tile("Stalled past Day " + (S.launchDays || 14), stalled.length, "still pre-launch", stalled.length ? "alert" : "", "location.hash='#/today'")}${tile("Delay days by us", d.us.days, d.us.count + " late steps", d.us.days ? "warnt" : "")}${tile("Delay days by clients", d.client.days, d.client.count + " late steps")}</div>
+  <div class="tiles">${tile("Live clients", live.length)}${tile("Stuck now", stuck.length, "waiting on us: " + stuck.filter((c) => stuckInfo(DB, c, TODAY, S).milestone.owner !== "client").length + " · client: " + stuck.filter((c) => stuckInfo(DB, c, TODAY, S).milestone.owner === "client").length, stuck.length ? "alert" : "")}${tile("Not launched by Day " + (S.launchDays || 14), stalled.length, "still pre-launch", stalled.length ? "alert" : "", "location.hash='#/today'")}${tile("Delay days by us", d.us.days, d.us.count + " late steps", d.us.days ? "warnt" : "")}${tile("Delay days by clients", d.client.days, d.client.count + " late steps")}</div>
   <div class="chips">${[["", "All live"], ...BOTTLENECKS.map((b) => [b.key, b.label])].map(([v, l]) => `<button class="${bnF === v ? "on" : ""}" onclick="UI.filters.msBn='${v}';rerender()">${l}</button>`).join("")}</div>
   <div class="section"><h2>Live clients</h2></div>
   <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th><th>Current stage</th><th>Bottleneck</th><th>Waiting on</th><th>Due</th><th class="n">Day</th><th class="n">Delay so far (us / client)</th><th>Remind</th></tr></thead><tbody>${shown.map((c) => {
     const m = currentMilestone(clientMilestones(DB, c.id)); const dd = delayBreakdown(DB, [c], TODAY); const li = launchInfo(DB, c, TODAY, S);
-    return `<tr class="click" onclick="UI.clientTab='milestones';location.hash='#/client/${h(c.id)}'"><td><b>${h(c.name)}</b><div class="small muted">${h(c.plan)}</div></td><td style="min-width:240px">${stageCell(c)}</td><td>${li.launched ? '<span class="badge green">Launched</span>' : `<span class="badge ${li.stalled ? "red" : "navy"}">${h(li.bottleneck.label)}</span>${li.stalled ? ' <span class="badge red">stalled</span>' : ""}`}</td><td>${m ? (m.owner === "client" ? '<span class="badge amber">Client</span>' : `<span class="badge">${h(m.assignee || "Team")}</span>`) : "–"}</td><td>${m ? fmtDate(m.dueDate) : "–"}</td><td class="n">${li.days === null ? "–" : li.days}</td><td class="n">${dd.us.days}d / ${dd.client.days}d</td><td onclick="event.stopPropagation()">${m && !m.doneDate ? reminderButtons({ clientId: c.id, owner: m.assignee || c.manager, title: "Finish " + m.stage + " for " + c.name, copyKind: m.owner === "client" ? "stuck_client" : "stuck_team", phone: m.owner === "client" ? c.phone : teamPhone(S, m.assignee || c.manager), ctx: { client: c.name, owner: m.assignee || c.manager, stage: m.stage, days: delayDays(m, TODAY), dueDate: m.dueDate } }) : ""}</td></tr>`;
+    return `<tr class="click" onclick="UI.clientTab='milestones';location.hash='#/client/${h(c.id)}'"><td><b>${h(c.name)}</b><div class="small muted">${h(c.plan)}</div></td><td style="min-width:240px">${stageCell(c)}</td><td>${li.launched ? '<span class="badge green">Launched</span>' : `<span class="badge ${li.stalled ? "red" : "navy"}">${h(li.bottleneck.label)}</span>${li.stalled ? ` <span class="badge red">${li.current && li.current.owner === "client" ? "client delayed" : "past Day " + li.limit}</span>` : ""}`}</td><td>${m ? (m.owner === "client" ? '<span class="badge amber">Client</span>' : `<span class="badge">${h(m.assignee || "Team")}</span>`) : "–"}</td><td>${m ? fmtDate(m.dueDate) : "–"}</td><td class="n">${li.days === null ? "–" : li.days}</td><td class="n">${dd.us.days}d / ${dd.client.days}d</td><td onclick="event.stopPropagation()">${m && !m.doneDate ? reminderButtons({ clientId: c.id, owner: m.assignee || c.manager, title: "Finish " + m.stage + " for " + c.name, copyKind: m.owner === "client" ? "stuck_client" : "stuck_team", phone: m.owner === "client" ? c.phone : teamPhone(S, m.assignee || c.manager), ctx: { client: c.name, owner: m.assignee || c.manager, stage: m.stage, days: delayDays(m, TODAY), dueDate: m.dueDate } }) : ""}</td></tr>`;
   }).join("") || '<tr><td colspan="8" class="empty">No live clients.</td></tr>'}</tbody></table></div>
   <div class="section"><h2>Tick off steps</h2><span class="muted small">tick a box when a step is done: the date and time are recorded</span></div>
   <div class="tbl-wrap"><table class="t tickgrid"><thead><tr><th>Client</th>${(S.stages || []).map((st) => `<th class="c" style="min-width:76px;font-size:11px;line-height:1.25">${h(st.name)}</th>`).join("")}</tr></thead><tbody>${live.map((c) => { const ms = clientMilestones(DB, c.id); return `<tr><td><a href="#/client/${h(c.id)}" onclick="UI.clientTab='milestones'"><b>${h(c.name)}</b></a></td>${(S.stages || []).map((st) => { const x = ms.find((m) => m.stage === st.name); if (!x) return '<td class="c muted">–</td>'; const late = !x.doneDate && x.dueDate && normDate(x.dueDate) < TODAY; return `<td class="c" title="${h(x.doneDate ? "Done " + (x.doneAt || x.doneDate) : x.dueDate ? "Due " + fmtDate(x.dueDate) : "Ongoing")}"><input type="checkbox" ${x.doneDate ? "checked" : ""} onchange="tickMilestone('${h(x.id)}',this.checked)">${x.doneDate ? `<div class="small muted">${h(fmtDate(x.doneDate).replace(/ \d{4}$/, ""))}</div>` : late ? '<div class="small down">late</div>' : ""}</td>`; }).join("")}</tr>`; }).join("") || `<tr><td colspan="${(S.stages || []).length + 1}" class="empty">No live clients.</td></tr>`}</tbody></table></div>
@@ -2373,7 +2371,8 @@ function pageSettings() {
     <label><b>Budget warning</b><div class="help">days of Meta spend left</div></label><input type="number" id="s_budgetDaysWarn" value="${h(S.budgetDaysWarn)}">
     <label><b>Repeat reminders every</b><div class="help">days, for stuck / budget / payments</div></label><input type="number" id="s_repeatDays" value="${h(S.repeatDays)}">
     <label><b>"New" client for</b><div class="help">days after start</div></label><input type="number" id="s_newClientDays" value="${h(S.newClientDays)}">
-    <label><b>Launch target</b><div class="help">days after start; still pre-launch after this is stalled</div></label><input type="number" id="s_launchDays" value="${h(S.launchDays || 14)}">
+    <label><b>Launch target</b><div class="help">days after start; still pre-launch after this shows in Needs action</div></label><input type="number" id="s_launchDays" value="${h(S.launchDays || 14)}">
+    ${[["foundation", "Foundation steps"], ["shoot", "Ad / VSL shoot steps"], ["tech", "Tech / funnel steps"], ["ads", "Ads live steps"], ["finance", "Payment collection"]].map(([k, l]) => `<label><b>Needs action owner: ${l}</b><div class="help">${k === "finance" ? "who chases remaining payments" : "who owns our step of this kind; blank = the step's assignee"}</div></label><input type="text" id="ao_${k}" value="${h((S.actionOwners || {})[k] || "")}">`).join("")}
     <label><b>WhatsApp setup fee</b><div class="help">charged once when a client's WhatsApp automation starts</div></label><input type="number" id="s_whatsappSetupFee" value="${h(S.whatsappSetupFee)}">
     <label><b>WhatsApp monthly fee</b><div class="help">charged every month after setup</div></label><input type="number" id="s_whatsappMonthlyFee" value="${h(S.whatsappMonthlyFee)}">
     <label><b>Cashfree minimum</b><div class="help">payments below this (lead / workshop purchases, tests) are skipped, not listed or counted</div></label><input type="number" id="s_cashfreeMinAmount" value="${h(S.cashfreeMinAmount)}">
@@ -2507,6 +2506,7 @@ async function saveSourceKeys() {
 }
 async function saveSettingsForm() {
   ["agencyName", "ownerEmail", "trackerUrl", "salesSheetId"].forEach((k) => { const el = document.getElementById("s_" + k); if (el) S[k] = el.value.trim(); });
+  S.actionOwners = Object.assign({}, S.actionOwners || {}); ["foundation", "shoot", "tech", "ads", "finance"].forEach((k) => { const el = document.getElementById("ao_" + k); if (el) S.actionOwners[k] = el.value.trim(); });
   ["renewalDays", "stuckGraceDays", "budgetDaysWarn", "repeatDays", "newClientDays", "launchDays", "whatsappSetupFee", "whatsappMonthlyFee", "cashfreeMinAmount", "cashfreeClientMinAmount"].forEach((k) => (S[k] = num(document.getElementById("s_" + k).value)));
   S.plans = readEditor("ed_plans", PLAN_COLS); S.stages = readEditor("ed_stages", STAGE_COLS); S.team = readEditor("ed_team", TEAM_COLS); S.sessionTypes = readEditor("ed_sessions", SESSION_COLS).map((t) => Object.assign(t, { key: t.key || normName(t.label).replace(/\s+/g, "_").slice(0, 12) }));
   const edited = [...document.querySelectorAll("#ed_users tbody tr")].map((tr) => { const o = {}; USER_COLS.forEach((c) => { const el = tr.querySelector(`[data-k="${c.k}"]`); o[c.k] = el ? el.value.trim() : ""; }); return o; }).filter((o) => o.name);
@@ -2845,7 +2845,9 @@ function pageSlice(id, list) {
 
 // ---------- who leads the account now ----------
 // Before "Ads live" is done the first activation is shared (Ritesh, Jovita, Pawan); after it, Pawan runs the account.
-function adsLiveDone(c) {
+// Named apart from logic.js's adsLiveDone(ms): one page holds both files, and a second function with the same name
+// replaced it, so launchInfo never saw a launch and every launched client showed in Needs action.
+function clientAdsLive(c) {
   const ms = clientMilestones(DB, c.id);
   const live = ms.find((m) => /ads?\s*live/i.test(m.stage || ""));
   return !!(live && live.doneDate);
@@ -2853,7 +2855,7 @@ function adsLiveDone(c) {
 function accountLead(c) {
   const A = S.activation || DEFAULT_SETTINGS.activation || {};
   if (isInternal(c)) return { phase: "internal", people: [] };
-  if (adsLiveDone(c)) return { phase: "post", people: [A.post || "Pawan"] };
+  if (clientAdsLive(c)) return { phase: "post", people: [A.post || "Pawan"] };
   return { phase: "pre", people: A.pre && A.pre.length ? A.pre : ["Ritesh", "Jovita", "Pawan"] };
 }
 function leadChips(c) {

@@ -427,4 +427,48 @@ assert.ok(sampleLogs.length >= 6);
 assert.ok(sampleLogs.some((r) => r.activity_type === "mock_call"));
 assert.ok(sampleLogs.some((r) => r.activity_type === "call_audit"));
 
+// Needs action: 14-day launch only, with who caused the delay
+{
+  const T = "2026-12-29";
+  const mk = (id, over) => client(Object.assign({ id, name: "Client " + id, manager: "Ritesh Maduriya", startDate: "2026-12-01" }, over));
+  const step = (cid, order, stage, owner, due, done) => ({ id: cid + "m" + order, clientId: cid, order, stage, owner, assignee: owner === "client" ? "Client" : "Ritesh Maduriya", dueDate: due, doneDate: done || "" });
+  const db = {
+    clients: [mk("launched"), mk("shoot"), mk("tech"), mk("hold"), mk("ticked"), mk("ontime", { startDate: "2026-12-25" })],
+    milestones: [
+      step("launched", 1, "Foundation (niche, offer, avatar)", "us", "2026-12-05", "2026-12-05"), step("launched", 2, "Ads live", "us", "2026-12-12", "2026-12-12"), step("launched", 3, "Optimisation (ongoing)", "us", ""),
+      step("shoot", 1, "Foundation (niche, offer, avatar)", "us", "2026-12-05", "2026-12-05"), step("shoot", 2, "Ad & VSL shoot  (client records)", "client", "2026-12-10"), step("shoot", 3, "Ads live", "us", "2026-12-14"),
+      step("tech", 1, "Funnel build & tech setup", "us", "2026-12-10"), step("tech", 2, "Ads live", "us", "2026-12-14"),
+      step("hold", 1, "Foundation (niche, offer, avatar)", "us", "2026-12-05"), step("hold", 2, "Ads live", "us", "2026-12-14"),
+      step("ticked", 1, "Foundation (niche, offer, avatar)", "us", "2026-12-05", T), step("ticked", 2, "Ads live", "us", "2026-12-14"),
+      step("ontime", 1, "Foundation (niche, offer, avatar)", "us", "2027-01-02"), step("ontime", 2, "Ads live", "us", "2027-01-08"),
+    ],
+    payments: [{ id: "p1", clientId: "hold", amount: 50000, paidAmount: 0, dueDate: "2026-12-20" }, { id: "p2", clientId: "shoot", amount: 50000, paidAmount: 0, dueDate: "2026-12-28" }],
+    actions: [{ id: "a1", clientId: "shoot", text: "Send testimonials", owner: "Ritesh Maduriya", dueDate: "2026-12-20", done: "" }],
+  };
+  const r = L.launchItems(db, T, S);
+  const ids = r.items.map((x) => x.clientId).sort();
+  assert.deepEqual(ids, ["shoot", "tech"]);
+  assert.ok(r.items.every((x) => x.kind === "stalled" || x.kind === "stuck"));
+  assert.deepEqual(r.hold.map((c) => c.id), ["hold"]);
+  assert.deepEqual(r.movedToday.map((c) => c.id), ["ticked"]);
+  const shoot = r.items.find((x) => x.clientId === "shoot"), tech = r.items.find((x) => x.clientId === "tech");
+  assert.equal(shoot.delayBy, "client"); assert.equal(shoot.delayLabel, "Client delayed"); assert.equal(shoot.owner, "Ritesh Maduriya");
+  assert.equal(tech.delayBy, "us"); assert.equal(tech.owner, "Pawan"); assert.equal(tech.delayLabel, "Delayed by Pawan");
+  assert.equal(L.delayLabel("us", "Ritesh Maduriya"), "Delayed by Ritesh");
+  // payments still exist for the Payments/Reminders pages, owned by the finance owner
+  assert.ok(L.commandItems(db, T, S).filter((x) => x.kind === "payment").every((x) => x.owner === "Pawan"));
+  // blank owner for a kind of step falls back to the step's assignee
+  const S2 = L.mergeSettings({ actionOwners: { tech: "" } });
+  assert.equal(L.launchItems(db, T, S2).items.find((x) => x.clientId === "tech").owner, "Ritesh Maduriya");
+  assert.equal(S2.actionOwners.finance, "Pawan");
+}
+
+// One page holds logic.js and app.js: a function declared in both silently replaces the logic.js one.
+{
+  const names = (src) => new Set([...src.matchAll(/^(?:async\s+)?function\s+([A-Za-z0-9_$]+)/gm)].map((m) => m[1]));
+  const lg = names(readFileSync(new URL("./src/logic.js", import.meta.url), "utf8"));
+  const ap = names(readFileSync(new URL("./src/app.js", import.meta.url), "utf8"));
+  assert.deepEqual([...lg].filter((n) => ap.has(n)), []);
+}
+
 console.log("logic tests passed");
