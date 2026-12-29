@@ -50,6 +50,23 @@ Only the person who created a web-app deployment can update it. If the Sheet bel
 
 After changing `Code.gs` later: paste the new version, then **Deploy → Manage deployments → Edit → Version: New version → Deploy** (the URL stays the same).
 
+## Team logins (one per person)
+
+Each team member logs in with their **own name and password** and sees only their department's pages. The Apps Script checks the password and sends their browser only the tables those pages use, and accepts writes only to those tables. Admins see and change everything.
+
+| Department | Pages |
+|---|---|
+| Admin | everything, including Settings |
+| Marketing | Needs action, Clients, Milestones, Build foundation, Meta Command Centre, Meta integration, Client results, Review calls |
+| Tech & funnel | Needs action, Clients, Milestones, Build foundation, Reminders |
+| Business coach & accounts | Dashboard, Needs action, Clients, Milestones, Payments, Review calls, Attendance, Client results, Reminders |
+| Sales | HTSyndicate |
+
+- An admin sets each person's department and password in **Settings → Team & access → Team logins**. People change their own password from the side menu.
+- Passwords are stored hashed in the Apps Script's Script properties (`USER_LOGINS`), never in the Sheet or this repo. Logins last 30 days; six wrong tries lock that name for 15 minutes.
+- The team password still works as the **admin key**. Once everyone has a personal login, change the team password and keep it with the admins only.
+- Needs the new `Code.gs` deployed (script version 6). Until then the page shows the old team-password login only.
+
 ## Meta Command Centre: live from Meta
 
 The Meta Command Centre reads straight from Meta in the browser. No Google Sheet or script is involved.

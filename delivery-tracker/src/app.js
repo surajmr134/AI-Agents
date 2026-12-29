@@ -15,6 +15,12 @@ let CONN = JSON.parse(localStorage.getItem("dt_conn") || "{}"); // {url, key}
   history.replaceState(null, "", location.pathname + "#/");
 })();
 function needsLogin() { return !!(CONN.url && !CONN.key); }
+// Who is logged in: {id, name, dept} from a personal login, or dept "admin" for the team password (the admin key).
+let ME = (() => { try { return JSON.parse(localStorage.getItem("dt_me") || "null"); } catch (e) { return null; } })();
+function setMe(me) { ME = me || null; try { if (ME) localStorage.setItem("dt_me", JSON.stringify(ME)); else localStorage.removeItem("dt_me"); } catch (e) {} }
+// Data kept in this browser only (no Sheet) has no logins: everything is open, as before.
+function myDept() { return !isSheet() ? "admin" : (ME && ME.dept) || "admin"; }
+function isAdmin() { return myDept() === "admin"; }
 // Someone who opened the plain address (not the team link) on a fresh browser: show how to get in instead of an empty demo.
 function needsTeamLink() { return !CONN.url && !hasLocalDb() && !(DB.clients && DB.clients.length) && !localStorage.getItem("dt_local_ok"); }
 let META_TOKEN = false, ZOOM = false, CASHFREE = false, GHL = false, SCRIPT_VERSION = 0, LAST_SYNC = {}, SCRIPT_OUTDATED = false, SOURCE_META = {}, ZOOM_STATUS = {}, TRIGGERS = null;
@@ -165,10 +171,12 @@ async function loadAll() {
       const j = await r.json();
       if (!j.ok) throw new Error(j.error);
       DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom; CASHFREE = !!j.cashfree; GHL = !!j.ghl; SCRIPT_VERSION = num(j.scriptVersion); LAST_SYNC = j.lastSync || {}; ZOOM_STATUS = j.zoomStatus || {}; TRIGGERS = Array.isArray(j.triggers) ? j.triggers : null; SCRIPT_OUTDATED = isSheet() && num(j.scriptVersion) < 4; SOURCE_META = { ghlLocationId: j.ghlLocationId, ghlPipelineId: j.ghlPipelineId, htsMetaAccount: j.htsMetaAccount }; applyTeamKeys(j.teamKeys);
+      setMe(j.me && j.me.dept ? j.me : { id: "", name: "", dept: "admin" }); LOGINS = Array.isArray(j.logins) ? j.logins : null;
+      if (!isAdmin() && ME.id) { try { localStorage.setItem("dt_acting", ME.id); } catch (e) {} }
       persistLocal();
       SHEET_FRESH = true;
     } catch (e) {
-      if (/wrong passcode/i.test(e.message)) { CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); delLocal("dt_cache"); DB = emptyDb(); setTimeout(() => toast("The team password has changed. Enter the new one.", true), 300); return; }
+      if (/wrong passcode/i.test(e.message)) { const personal = ME && ME.id; CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe(null); delLocal("dt_cache"); DB = emptyDb(); setTimeout(() => toast(personal ? "Your login has ended. Please log in again." : "The team password has changed. Enter the new one.", true), 300); return; }
       DB = Object.assign(emptyDb(), (await readLocal("dt_cache")) || {});
       setTimeout(() => toast("Couldn't reach the Google Sheet (" + e.message + "). Showing the last saved copy.", true), 300);
     }
@@ -220,6 +228,8 @@ function render() {
   if (!needsLogin() && needsTeamLink() && r.name !== "settings") { navVisible(false); $app.innerHTML = pageNoLink(); return; }
   if (needsLogin()) { navVisible(false); $app.innerHTML = pageLogin(); setTimeout(() => { const i = document.getElementById("team_pw"); if (i) i.focus(); }); return; }
   navVisible(true);
+  if (!canSeeRoute(myDept(), r.name) && !(r.name === "settings" && isAdmin())) { location.hash = "#/" + homeRoute(myDept()); return; }
+  applyNavAccess();
   applyNavGroups();
   DREG = {};
   // Build foundation: the Foundation Builder runs inside an iframe. Redrawing the page would reload the iframe, which
@@ -300,6 +310,7 @@ function renderActing() {
   const el = document.getElementById("acting"); if (!el) return;
   const users = (S.users || []).filter((u) => u.active !== false && u.active !== "false");
   const cur = actingId();
+  if (isSheet() && ME && ME.id && !isAdmin()) { el.innerHTML = `<label>Logged in as</label><div class="me"><b>${h(ME.name || ME.id)}</b> <span class="small">${h(deptLabel(ME.dept))}</span></div><div class="row" style="margin-top:6px"><button class="sm" onclick="changeMyPassword()">Change password</button><button class="sm" onclick="logout()">Log out</button></div>`; return; }
   el.innerHTML = `<label>Acting as</label><select onchange="setActing(this.value)">${users.map((u) => `<option value="${h(u.id)}" ${u.id === cur ? "selected" : ""}>${h(u.id + " " + u.name)}</option>`).join("")}</select>`;
 }
 function stampNow() { return new Date().toISOString(); }
@@ -668,6 +679,8 @@ function pageDashboard() {
 function pageToday() {
   const f = UI.filters;
   const kind = f.todayKind || "";
+  // A department login opens on its own rows ("apne items"); "Any owner" still shows everything they can see.
+  if (f.todayOwner === undefined && !isAdmin() && ME && ME.id) f.todayOwner = ME.id;
   // Saved filters from the old version held a name; only a User ID from the Users directory counts now.
   const owner = f.todayOwner && (S.users || []).some((u) => u.id === f.todayOwner) ? f.todayOwner : "";
   const bn = f.todayBn || "";
@@ -2347,7 +2360,8 @@ function pageSettings() {
     <div class="row" style="margin-top:10px"><button onclick="changeTeamPassword()">Change team password</button></div>
     <h3 style="margin-top:22px">Keys for the team</h3>
     <p class="muted small">Share this browser's keys once and everyone who logs in with the team password gets them automatically. No one else has to set anything up in Settings.<br>This browser has: ${keysLine(myKeys())}<br>Shared with the team now: ${Object.keys(TEAM_KEYS || {}).some((x) => TEAM_KEYS[x]) ? keysLine(TEAM_KEYS) : "nothing"}</p>
-    <div class="row"><button class="primary" onclick="shareKeys()">Share this browser's keys with the team</button>${Object.keys(TEAM_KEYS || {}).some((x) => TEAM_KEYS[x]) ? `<button onclick="shareKeys(true)">Stop sharing</button>` : ""}</div></div>` : ""}
+    <div class="row"><button class="primary" onclick="shareKeys()">Share this browser's keys with the team</button>${Object.keys(TEAM_KEYS || {}).some((x) => TEAM_KEYS[x]) ? `<button onclick="shareKeys(true)">Stop sharing</button>` : ""}</div>
+    ${teamLoginsPanel()}</div>` : ""}
   <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">Connection to the Google Sheet</h2>
     <p class="muted small">Status: ${isSheet() ? '<b class="ok">Connected</b>' : "<b>Not connected</b>, data is in this browser only"}. Set-up steps are in the <a href="https://github.com/surajmr134/AI-Agents/tree/main/delivery-tracker#readme" target="_blank">README</a>: create a Sheet, paste the Apps Script, run setup, deploy as a web app.</p>
     <div class="kv"><label><b>Web app URL</b></label><input type="url" id="c_url" value="${h(CONN.url || "")}" placeholder="https://script.google.com/macros/s/…/exec">
@@ -2422,11 +2436,65 @@ function pageSettings() {
   </section>`;
 }
 function pageLogin() {
-  return `<div class="panel" style="max-width:420px;margin:60px auto"><h1 style="margin-top:0">Team login</h1><p class="muted">Enter the team password to open the HT Syndicate Delivery Tracker. You only need to do this once on this browser.</p>
+  if (UI.adminLogin) return `<div class="panel" style="max-width:420px;margin:60px auto"><h1 style="margin-top:0">Admin login</h1><p class="muted">Enter the team password (the admin key) to open everything in the tracker.</p>
   <form onsubmit="event.preventDefault();teamLogin()"><input type="password" id="team_pw" placeholder="Team password" autocomplete="current-password" style="width:100%">
-  <div class="row" style="margin-top:14px"><button class="primary" type="submit">Open the tracker</button></div></form>
+  <div class="row" style="margin-top:14px"><button class="primary" type="submit">Open the tracker</button><button type="button" onclick="UI.adminLogin=false;render()">Back to my login</button></div></form>
+  <p id="login_err" class="down" style="margin-top:12px"></p></div>`;
+  return `<div class="panel" style="max-width:420px;margin:60px auto"><h1 style="margin-top:0">Log in</h1><p class="muted">Use your own name and password. You'll see your department's pages.</p>
+  <form onsubmit="event.preventDefault();personalLogin()"><div class="kv" style="grid-template-columns:1fr"><input type="text" id="login_user" placeholder="Your name, email or User ID (e.g. USR-003)" autocomplete="username" style="width:100%">
+  <input type="password" id="team_pw" placeholder="Your password" autocomplete="current-password" style="width:100%"></div>
+  <div class="row" style="margin-top:14px"><button class="primary" type="submit">Log in</button></div></form>
   <p id="login_err" class="down" style="margin-top:12px"></p>
-  <p class="small muted" style="margin-top:18px">Don't have the password? Ask Suraj.</p></div>`;
+  <p class="small muted" style="margin-top:18px">No password yet? Ask an admin (Suraj or Riddhi) to set one for you. <a href="javascript:void 0" onclick="UI.adminLogin=true;render()">Admin: use the team password</a></p></div>`;
+}
+async function personalLogin() {
+  const user = (document.getElementById("login_user") || {}).value || "", password = (document.getElementById("team_pw") || {}).value || "";
+  const show = (msg) => { const el = document.getElementById("login_err"); if (el) el.textContent = msg; };
+  if (!user.trim() || !password) return show("Enter your name and password.");
+  let j;
+  try { const r = await fetch(CONN.url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ action: "login", user: user.trim(), password }) }); j = await r.json(); }
+  catch (e) { return show("Couldn't reach the tracker's Google Sheet (" + e.message + ")."); }
+  if (!j.ok) return show(/wrong passcode|unknown action/i.test(j.error || "") ? "Personal logins aren't switched on yet: the Apps Script needs the new version deployed. Ask an admin." : j.error || "Login failed");
+  CONN.key = j.token; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe(j.me);
+  delLocal("dt_cache"); await loadAll(); location.hash = "#/" + homeRoute(myDept()); render(); toast("Welcome, " + (j.me.name || ""));
+}
+async function changeMyPassword() {
+  openForm("Change my password", [{ k: "old", label: "Current password", type: "password" }, { k: "pw", label: "New password (at least 8 characters)", type: "password" }, { k: "pw2", label: "New password again", type: "password" }], {}, async (v) => {
+    if (String(v.pw || "").length < 8) throw new Error("Use at least 8 characters");
+    if (v.pw !== v.pw2) throw new Error("The two new passwords don't match");
+    await api({ action: "changeMyPassword", oldPassword: v.old, newPassword: v.pw }); toast("Password changed");
+  });
+}
+let LOGINS = null;
+// Admin: department per team member and their personal password (set here, kept hashed in the Apps Script only).
+function teamLoginsPanel() {
+  const users = (S.users || []).filter((u) => u.active !== false && u.active !== "false");
+  const acc = accessMap(S);
+  return `<h3 style="margin-top:22px">Team logins</h3>
+    <p class="muted small">Each person logs in with their own name and password and sees only their department's pages; the Google Sheet sends their browser only the data those pages use. Admins see everything. Passwords are stored hashed in the Apps Script, never in the Sheet or this page. ${LOGINS === null ? "<b>The Apps Script needs the new version deployed before logins work.</b>" : ""}</p>
+    <div class="tbl-wrap"><table class="t compact"><thead><tr><th>Person</th><th>Department</th><th>Password</th><th></th></tr></thead><tbody>
+    ${users.map((u) => { const has = (LOGINS || []).includes(u.id); return `<tr><td><span class="uid">${h(u.id)}</span> ${h(u.name)}</td>
+      <td><select onchange="setDept('${h(u.id)}',this.value)"><option value="">No access</option>${DEPARTMENTS.map((d) => `<option value="${d.key}" ${acc[u.id] === d.key ? "selected" : ""}>${h(d.label)}</option>`).join("")}</select></td>
+      <td>${LOGINS === null ? "–" : has ? '<span class="badge green">set</span>' : '<span class="badge gold">not set</span>'}</td>
+      <td class="actbtns"><button class="sm" onclick="setUserPassword('${h(u.id)}')">${has ? "Reset password" : "Set password"}</button>${has ? `<button class="sm" onclick="removeUserLogin('${h(u.id)}')">Remove login</button>` : ""}</td></tr>`; }).join("")}
+    </tbody></table></div>
+    <p class="muted small">Pages per department: ${DEPARTMENTS.filter((d) => d.key !== "admin").map((d) => `<b>${h(d.label)}</b>: ${DEPT_ROUTES[d.key].map((r) => r === "" ? "Dashboard" : r).join(", ")}`).join(" · ")}</p>`;
+}
+async function setDept(uid, dept) {
+  S.access = Object.assign({}, S.access || {}, { [uid]: dept || "none" });
+  await saveSettings(); toast(userLabel(S.users, uid) + ": " + deptLabel(dept)); rerender();
+}
+function setUserPassword(uid) {
+  openForm("Password for " + userLabel(S.users, uid), [{ k: "pw", label: "New password (at least 8 characters)", type: "password" }, { k: "pw2", label: "Type it again", type: "password" }], {}, async (v) => {
+    if (String(v.pw || "").length < 8) throw new Error("Use at least 8 characters");
+    if (v.pw !== v.pw2) throw new Error("The two passwords don't match");
+    const r = await api({ action: "setUserPassword", userId: uid, password: v.pw }); LOGINS = r.logins || LOGINS;
+    toast("Password set. Share it with them in person or on a call, not in a group chat."); rerender();
+  });
+}
+async function removeUserLogin(uid) {
+  if (!confirm("Remove " + userLabel(S.users, uid) + "'s login? They are logged out everywhere and can't log in until you set a new password.")) return;
+  const r = await api({ action: "removeUserLogin", userId: uid }); LOGINS = r.logins || LOGINS; toast("Login removed"); rerender();
 }
 function pageNoLink() {
   return `<div class="panel" style="max-width:460px;margin:60px auto"><h1 style="margin-top:0">Open the team link</h1><p class="muted">To see the team's tracker, open the <b>team link</b> Suraj sent you (it ends in <code>#join=…</code>), then type the team password.</p>
@@ -2437,7 +2505,7 @@ async function teamLogin() {
   const key = document.getElementById("team_pw").value.trim(); if (!key) return;
   try { const r = await fetch(CONN.url + "?key=" + encodeURIComponent(key)); const j = await r.json(); if (!j.ok) throw new Error(j.error); }
   catch (e) { const msg = /wrong passcode/i.test(e.message) ? "That password isn't right. Check it with Suraj (it's case-sensitive)." : "Couldn't reach the tracker's Google Sheet (" + e.message + "). Ask Suraj to check the Apps Script is deployed with access set to “Anyone”."; const el = document.getElementById("login_err"); if (el) el.textContent = msg; return toast(msg, true); }
-  CONN.key = key; localStorage.setItem("dt_conn", JSON.stringify(CONN));
+  CONN.key = key; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe({ id: "", name: "", dept: "admin" }); UI.adminLogin = false;
   await loadAll(); render(); addWhatsappCharges(); toast("Welcome in");
 }
 // ---------- shared team keys ----------
@@ -2478,7 +2546,11 @@ async function changeTeamPassword() {
   try { await api({ action: "setPasscode", passcode: a }); } catch (e) { return toast(/unknown action/i.test(e.message) ? "The Sheet is running the old script. Paste the new Code.gs and deploy a new version first." : e.message, true); }
   CONN.key = a; localStorage.setItem("dt_conn", JSON.stringify(CONN)); toast("Team password changed"); rerender();
 }
-function logout() { if (!confirm("Log out of the tracker on this browser?")) return; CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); delLocal("dt_cache"); DB = emptyDb(); normalise(); render(); }
+function logout() {
+  if (!confirm("Log out of the tracker on this browser?")) return;
+  if (ME && ME.id) apiNow({ action: "logout" }).catch(() => {});
+  CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe(null); delLocal("dt_cache"); DB = emptyDb(); normalise(); render();
+}
 async function connectSheet() {
   const url = document.getElementById("c_url").value.trim(), key = document.getElementById("c_key").value.trim();
   if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) return toast("That doesn't look like an Apps Script web app URL", true);
@@ -2609,7 +2681,7 @@ async function loadDemo() {
   let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
   const people = [["Anjali Mehta", "Mindful Money Coaching", 0, 380], ["Rohit Sharma", "FitAfter40", 1, 200], ["Kavya Iyer", "Career Leap Academy", 2, 75], ["Vikram Rao", "Trade Smart Academy", 0, 25], ["Neha Kapoor", "Glow Within Wellness", 1, 6], ["Arjun Nair", "Founder Sales Lab", 2, 100]];
   const recs = { clients: [], milestones: [], calls: [], actions: [], payments: [], performance: [], meta: [], budgets: [] };
-  const mgrs = ["Suraj", "Ritesh", "Jovita", "Pawan", "Shivani", "Anjali"];
+  const mgrs = ["Suraj", "Ritesh", "Joevita", "Pawan", "Shivani", "Anjali"];
   people.forEach(([name, biz, pi, ago], idx) => {
     const plan = S.plans.filter((p) => num(p.price))[pi % 2] || S.plans[0];
     const start = addDays(TODAY, -ago);
@@ -2658,7 +2730,7 @@ async function loadDemo() {
         recs.calls.push(call);
         recs.performance.push({ id: "perf_" + c.id + "_" + w, clientId: c.id, weekStart: w, adSpend: "", leads, sales, revenue: Math.round(revenue), cash: Math.round(revenue * (0.55 + rnd() * 0.35)), source: status === "held" ? "review call" : "manual", notes: "" });
         if (status === "held") {
-          const owner = rnd() < 0.5 ? c.manager : "Jovita";
+          const owner = rnd() < 0.5 ? c.manager : "Joevita";
           const u = findUser(S.users, owner) || findUser(S.users, "USR-004");
           const due = addDays(callDate, 5); const done = due < TODAY ? rnd() < 0.8 : false;
           recs.actions.push({ id: uid("a"), clientId: c.id, callId: call.id, text: ["Launch 2 new hooks", "Client to share sales call recordings", "Fix form drop-off", "Test new VSL thumbnail"][Math.floor(rnd() * 4)], owner: u ? u.shortName : owner, dueDate: due, done, assignedToId: u ? u.id : "", assignedById: "USR-001", assignedAt: callDate + "T10:00:00.000Z", completedById: done ? (u ? u.id : "") : "", completedAt: done ? due + "T16:15:00.000Z" : "", pendingStage: done ? "done" : pendingStage(due, TODAY, false).key, kind: "action", note: "" });
@@ -2668,7 +2740,7 @@ async function loadDemo() {
   });
   // Extra sample clients that sit on the 14-day launch clock and the payment ladder, so Needs action has something to show.
   const stallPlan = S.plans.filter((p) => num(p.price))[0] || S.plans[0];
-  [["Meera Joshi", "Studio Meera", 22, 2, "Jovita", -3], ["Kabir Shah", "Shah Fitness", 26, 5, "Ritesh", 0], ["Riya Sen", "Sen Studio", 19, 4, "Ritesh", 2], ["Diya Patel", "Patel Legal", 30, 7, "Jovita", 3], ["Aman Gupta", "Gupta Classes", 18, 8, "Ritesh", 5], ["Isha Reddy", "Reddy Skin", 35, 4, "Ritesh", 8]].forEach(([name, biz, ago, reached, mgr, payDays], i) => {
+  [["Meera Joshi", "Studio Meera", 22, 2, "Joevita", -3], ["Kabir Shah", "Shah Fitness", 26, 5, "Ritesh", 0], ["Riya Sen", "Sen Studio", 19, 4, "Ritesh", 2], ["Diya Patel", "Patel Legal", 30, 7, "Joevita", 3], ["Aman Gupta", "Gupta Classes", 18, 8, "Ritesh", 5], ["Isha Reddy", "Reddy Skin", 35, 4, "Ritesh", 8]].forEach(([name, biz, ago, reached, mgr, payDays], i) => {
     const start = addDays(TODAY, -ago);
     const c = { id: uid("c"), name: "Sample: " + name, business: biz, email: name.split(" ")[0].toLowerCase() + "@example.com", phone: "98111" + String(20000 + i).slice(-5), plan: stallPlan.name, manager: mgr, startDate: start, firstLeadDate: "", endDate: termEnd(start, stallPlan.termDays), contractValue: num(stallPlan.price), adAccountId: "", status: "active", notes: "", createdAt: start };
     recs.clients.push(c);
@@ -2745,6 +2817,12 @@ function toggleNavGroup(g) {
   const set = new Set(navClosed()); set.has(g) ? set.delete(g) : set.add(g);
   try { localStorage.setItem("dt_navc", JSON.stringify([...set])); } catch (e) {}
   applyNavGroups();
+}
+// Each department sees only its own pages in the menu; Settings is for admins.
+function applyNavAccess() {
+  const dept = myDept();
+  document.querySelectorAll("#nav a[href^='#/']").forEach((a) => { const n = a.getAttribute("href").replace(/^#\/?/, ""); a.style.display = n === "settings" ? (isAdmin() ? "" : "none") : canSeeRoute(dept, n) ? "" : "none"; });
+  document.querySelectorAll("#nav .navgrp").forEach((g) => { g.style.display = [...g.querySelectorAll("a")].some((a) => a.style.display !== "none") ? "" : "none"; });
 }
 function applyNavGroups() {
   const closed = new Set(navClosed());
@@ -2854,7 +2932,7 @@ function pageSlice(id, list) {
 }
 
 // ---------- who leads the account now ----------
-// Before "Ads live" is done the first activation is shared (Ritesh, Jovita, Pawan); after it, Pawan runs the account.
+// Before "Ads live" is done the first activation is shared (Ritesh, Joevita, Pawan); after it, Pawan runs the account.
 // Named clientAdsLive (not adsLiveDone) so it doesn't replace logic.js's adsLiveDone(milestones), which the launch clock uses.
 function clientAdsLive(c) {
   const ms = clientMilestones(DB, c.id);
@@ -2865,7 +2943,7 @@ function accountLead(c) {
   const A = S.activation || DEFAULT_SETTINGS.activation || {};
   if (isInternal(c)) return { phase: "internal", people: [] };
   if (clientAdsLive(c)) return { phase: "post", people: [A.post || "Pawan"] };
-  return { phase: "pre", people: A.pre && A.pre.length ? A.pre : ["Ritesh", "Jovita", "Pawan"] };
+  return { phase: "pre", people: A.pre && A.pre.length ? A.pre : ["Ritesh", "Joevita", "Pawan"] };
 }
 function leadChips(c) {
   const l = accountLead(c); if (!l.people.length) return '<span class="muted">–</span>';
