@@ -453,7 +453,7 @@ assert.ok(sampleLogs.some((r) => r.activity_type === "call_audit"));
   assert.deepEqual(r.movedToday.map((c) => c.id), ["ticked"]);
   const shoot = r.items.find((x) => x.clientId === "shoot"), tech = r.items.find((x) => x.clientId === "tech");
   assert.equal(shoot.delayBy, "client"); assert.equal(shoot.delayLabel, "Client delayed"); assert.equal(shoot.owner, "Ritesh Maduriya");
-  assert.equal(tech.delayBy, "us"); assert.equal(tech.owner, "Pawan"); assert.equal(tech.delayLabel, "Delayed by Pawan");
+  assert.equal(tech.delayBy, "us"); assert.equal(tech.owner, "Jovita"); assert.equal(tech.delayLabel, "Delayed by Jovita");
   assert.equal(L.delayLabel("us", "Ritesh Maduriya"), "Delayed by Ritesh");
   // payments still exist for the Payments/Reminders pages, owned by the finance owner
   assert.ok(L.commandItems(db, T, S).filter((x) => x.kind === "payment").every((x) => x.owner === "Pawan"));
