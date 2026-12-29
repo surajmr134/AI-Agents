@@ -467,7 +467,7 @@ function clientNameMatch(db) {
 }
 // A Cashfree row still waiting for a person to pick the client: at or above the minimum, or with a suggested client.
 function cashfreeSuggestion(p) { var m = String(p.notes || "").match(/Possible client: (.*?) \(please check\)/); return m ? m[1] : ""; }
-function cashfreeWaiting(p, min) { return !p.clientId && /^p_cf_/.test(String(p.id)) && p.kind !== "ignored" && (num(p.amount) >= min || !!cashfreeSuggestion(p)); }
+function cashfreeWaiting(p, min) { return !p.clientId && /^p_cf_/.test(String(p.id)) && p.kind !== "ignored" && (num(p.amount) >= min || !!cashfreeSuggestion(p) || /\(refund /.test(String(p.notes || ""))); }
 function phone10(v) { var d = String(v || "").replace(/\D/g, ""); return d.length >= 10 ? d.slice(-10) : ""; }
 function cashfreeApply(db, txns, S) {
   var nameMatch = clientNameMatch(db), byName = function (n) { return nameMatch(n).id; }, byEmail = {}, byPhone = {};
@@ -500,7 +500,7 @@ function cashfreeApply(db, txns, S) {
         if (left <= 0) return;
         var use = Math.min(left, paymentOutstanding(p)); left -= use;
         var sl = paymentSlots(p); sl.push({ amount: use, date: t.date, method: "Cashfree" }); var np = withSlots(p, sl); p.slots = np.slots; p.paidAmount = np.paidAmount; p.paidDate = np.paidDate; p.method = p.method || "Cashfree";
-        p.notes = (p.notes ? p.notes + "; " : "") + label(t) + (use < num(t.amount) ? ", ₹" + use + " applied here" : "");
+        p.notes = (p.notes ? p.notes + "; " : "") + label(t) + (use < num(t.amount) ? ", ₹" + use + " applied here" : "") + (t.refundNote || "");
         touched[p.id] = p;
       });
     return left;
@@ -520,7 +520,7 @@ function cashfreeApply(db, txns, S) {
     matched++;
     var left = applyTo(cid, t);
     if (left > 0) {
-      var extra = { id: "p_cf_" + t.id, clientId: cid, kind: "other", description: "Cashfree payment", amount: left, dueDate: t.date, paidAmount: left, paidDate: t.date, method: "Cashfree", notes: label(t) + (left < num(t.amount) ? ", ₹" + left + " not owed on any charge" : ", nothing was owed when it came in") };
+      var extra = { id: "p_cf_" + t.id, clientId: cid, kind: "other", description: "Cashfree payment", amount: left, dueDate: t.date, paidAmount: left, paidDate: t.date, method: "Cashfree", notes: label(t) + (left < num(t.amount) ? ", ₹" + left + " not owed on any charge" : ", nothing was owed when it came in") + (t.refundNote || "") };
       pays.push(extra); touched[extra.id] = extra;
     }
   });
@@ -541,6 +541,68 @@ function cashfreeApply(db, txns, S) {
   });
   for (var k in touched) out.push(touched[k]);
   return { payments: out, matched: matched, unmatched: unmatched };
+}
+// ---------- Cashfree refunds ----------
+// refunds: successful refunds [{id, paymentId, orderId, amount, date, reversed}]. Each is taken off the payment it belongs to,
+// found by the "payment <id>" note cashfreeApply leaves on every row, and noted there so it is never taken off twice.
+// A refund on a client's fee waits for a person ("[check refund]"): only the team knows if the client still owes the money,
+// so no payment reminder goes out until they decide. If someone changed the paid amount by hand, it is only flagged.
+var REFUND_CHECK = " [check refund]";
+function refundToCheck(p) { return String((p && p.notes) || "").indexOf(REFUND_CHECK.trim()) >= 0; }
+function refundChecked(notes) { return String(notes || "").split(REFUND_CHECK).join(""); }
+function refundNoteOf(p, paymentId) { // carried along when a waiting payment is put on a client
+  return (String(p.notes || "").match(/\(refund [^,)]+/g) || []).map(function (x) { return "; refunded before it was matched " + x + ", payment " + paymentId + ")"; }).join("");
+}
+function hasTag(notes, tag) { // "payment 12" must not match "payment 123"
+  notes = String(notes || "");
+  for (var i = notes.indexOf(tag); i >= 0; i = notes.indexOf(tag, i + 1)) if (/[,)]/.test(notes.charAt(i + tag.length))) return true;
+  return false;
+}
+function cashfreeRefunds(payments, refunds) {
+  var rows = (payments || []).map(function (p) { var o = {}; for (var k in p) o[k] = p[k]; return o; }), touched = {}, n = 0;
+  var esc = function (s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); };
+  var flag = function (i) { if (!refundToCheck(rows[i])) rows[i].notes += REFUND_CHECK; touched[i] = 1; };
+  (refunds || []).forEach(function (r) {
+    if (!r || !r.id || !(num(r.amount) > 0)) return;
+    var idx = rows.map(function (p, i) { return i; }), pid = String(r.paymentId || "");
+    var done = idx.filter(function (i) { return hasTag(rows[i].notes, "refund " + r.id); });
+    if (r.reversed) { // the bank sent the refund back: tell the team, who add the money again
+      done.filter(function (i) { return rows[i].kind !== "ignored" && !hasTag(rows[i].notes, "reversed " + r.id); }).forEach(function (i) { rows[i].notes += "; Cashfree reversed this refund, add ₹" + num(r.amount) + " back if it applies (reversed " + r.id + ")"; flag(i); n++; });
+      return;
+    }
+    if (done.length) return;
+    if (!pid && r.orderId) idx.some(function (i) { var m = String(rows[i].notes || "").match(new RegExp("\\(payment ([^,)]+), order " + esc(r.orderId) + "\\)")); if (m) pid = m[1]; return !!m; });
+    if (!pid) return;
+    var mine = idx.filter(function (i) { return rows[i].kind !== "ignored" && hasTag(rows[i].notes, "payment " + pid); });
+    if (!mine.length) return; // not a client payment
+    // money that wasn't owed on any charge first, then the charge that is due last
+    var own = function (i) { return /^p_cf_/.test(String(rows[i].id)); };
+    mine.sort(function (a, b) { return own(a) !== own(b) ? (own(a) ? -1 : 1) : String(normDate(rows[a].dueDate) || "9999") < String(normDate(rows[b].dueDate) || "9999") ? 1 : -1; });
+    var left = num(r.amount), look = -1, tag = "(refund " + r.id + ", payment " + pid + ")";
+    mine.forEach(function (i) {
+      if (left <= 0) return;
+      var p = rows[i], m = String(p.notes || "").match(new RegExp("₹([\\d.]+) on (\\d{4}-\\d{2}-\\d{2}) \\(payment " + esc(pid) + "(?:, order [^)]*)?\\)(?:, ₹([\\d.]+) (?:applied here|not owed))?"));
+      if (!m) return;
+      var was = num(m[3] || m[1]); // what this payment put on this row, less earlier refunds of it
+      (String(p.notes).match(new RegExp("₹[\\d.]+ refunded on \\S+ \\(refund [^,)]+, payment " + esc(pid) + "\\)", "g")) || []).forEach(function (x) { was -= num(x.match(/₹([\d.]+)/)[1]); });
+      if (was <= 0.005) return;
+      var slots = paymentSlots(p), at = -1;
+      slots.forEach(function (s, k) { if (at < 0 && /cashfree/i.test(s.method || "") && s.date === m[2] && Math.abs(s.amount - was) < 0.01) at = k; });
+      if (at < 0) { if (look < 0) look = i; return; } // changed by hand
+      var use = Math.min(left, was); left = Math.round((left - use) * 100) / 100;
+      slots[at].amount = Math.round((slots[at].amount - use) * 100) / 100;
+      var np = withSlots(p, slots); p.slots = np.slots; p.paidAmount = np.paidAmount; p.paidDate = np.paidDate;
+      if (own(i)) p.amount = Math.round((num(p.amount) - use) * 100) / 100;
+      p.notes += "; ₹" + use + " refunded on " + r.date + " " + tag;
+      if (own(i)) { touched[i] = 1; if (!p.clientId && num(p.amount) <= 0) p.kind = "ignored"; } else flag(i);
+      n++;
+    });
+    if (left > 0) { // on the row changed by hand, else the client's fee
+      if (look < 0) look = mine.filter(function (i) { return !own(i); })[0]; if (look === undefined) look = mine[0];
+      rows[look].notes += "; ₹" + left + " refund on " + r.date + " NOT taken off, check the paid amount " + tag; flag(look); n++;
+    }
+  });
+  return { payments: Object.keys(touched).map(function (i) { return rows[i]; }), refunded: n };
 }
 function paymentOutstanding(p) { return Math.max(0, num(p.amount) - num(p.paidAmount)); }
 // Part payments ("slots") on one charge: stored as JSON in p.slots, e.g. [{"amount":75000,"date":"2026-11-17","method":"UPI"}].
@@ -870,7 +932,7 @@ function launchInfo(db, c, today, S) {
 }
 // days = today - dueDate: -3 means due in 3 days, 0 = due today, +5 = 5 days overdue.
 function paymentLadder(p, today) {
-  if (!p || paymentOutstanding(p) <= 0 || !p.dueDate) return null;
+  if (!p || paymentOutstanding(p) <= 0 || !p.dueDate || refundToCheck(p)) return null;
   var days = daysBetween(normDate(p.dueDate), today);
   var key = "later", label = "Upcoming", badge = "";
   if (days >= 7) { key = "vip"; label = "VIP Group Pause"; badge = "red"; }
@@ -1354,22 +1416,38 @@ function cashfreeUnique(rows) {
   return (rows || []).filter(function (r) { var k = String(r.orderId || r.id || ""); if (!k) return true; if (seen[k]) return false; seen[k] = 1; return true; });
 }
 // Cashfree API payments as hts_cashfree rows; skips any order already in the table (e.g. pasted from the Sales Tracker).
-function cashfreeHtsRows(existing, txns) {
-  var have = {};
+function cashfreeHtsRows(existing, txns, refunds) {
+  var have = {}, old = {}, byId = {};
+  (existing || []).forEach(function (r) { if (/^cfapi_/.test(String(r.id))) old[r.id] = r; });
   (existing || []).forEach(function (r) { if (r.orderId) have[String(r.orderId)] = 1; if (r.id) have["#" + r.id] = 1; });
   var out = [];
   (txns || []).forEach(function (t) {
     if (!t || !t.id || (t.orderId && have[String(t.orderId)] && !have["#cfapi_" + t.id])) return;
     out.push({ id: "cfapi_" + t.id, time: t.at || t.date, orderId: t.orderId || "", amount: num(t.amount), phone: String(t.phone || ""), mode: t.mode || "", status: "SUCCESS", failure: "", refunded: "false", txnAmount: num(t.amount), captured: 1 });
   });
+  // Refunds: txnAmount becomes what is left of the payment; the refund ids are kept in "failure" so each counts once.
+  out = out.map(function (r) { var o = old[r.id]; if (o && /\(refund /.test(String(o.failure))) { r.refunded = o.refunded; r.failure = o.failure; r.txnAmount = o.txnAmount; } byId[r.id] = r; return r; });
+  (refunds || []).forEach(function (f) {
+    if (f.reversed || !f.id) return;
+    var r = byId["cfapi_" + f.paymentId] || old["cfapi_" + f.paymentId];
+    if (!r && f.orderId) { for (var k in byId) if (String(byId[k].orderId) === String(f.orderId)) r = byId[k]; if (!r) for (k in old) if (String(old[k].orderId) === String(f.orderId)) r = old[k]; }
+    if (!r || hasTag(r.failure, "refund " + f.id)) return;
+    var c = {}; for (var q in r) c[q] = r[q];
+    c.txnAmount = Math.max(0, Math.round((cashfreeNet(r) - num(f.amount)) * 100) / 100);
+    c.refunded = c.txnAmount > 0 ? "part" : "true"; c.failure = String(r.failure || "") + "(refund " + f.id + ")";
+    if (byId[r.id]) out[out.indexOf(byId[r.id])] = c; else out.push(c);
+    byId[r.id] = c;
+  });
   return out;
 }
+// What was kept of a payment: txnAmount can be 0 after a full refund.
+function cashfreeNet(r) { return /\(refund /.test(String(r.failure || "")) ? num(r.txnAmount) : num(r.txnAmount || r.amount); }
 function cashfreeStats(rows) {
   var o = { total: 0, success: 0, failed: 0, refunded: 0, successAmt: 0, failAmt: 0, modes: {} };
   cashfreeUnique(rows).forEach(function (r) {
     o.total++;
     var st = String(r.status || "").toUpperCase();
-    var amt = num(r.txnAmount || r.amount);
+    var amt = cashfreeNet(r);
     if (/REFUND/.test(st) || yesish(r.refunded)) { o.refunded++; }
     if (st === "SUCCESS" || yesish(r.captured)) { o.success++; o.successAmt += amt; }
     else { o.failed++; o.failAmt += amt; }
@@ -1833,4 +1911,4 @@ function sampleCallAnalyserLogs(clients, today) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, mergeFormParts: mergeFormParts, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientNameMatch: clientNameMatch, cashfreeWaiting: cashfreeWaiting, cashfreeSuggestion: cashfreeSuggestion, sameCell: sameCell, rowChanges: rowChanges, planSave: planSave, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, DEPARTMENTS: DEPARTMENTS, DEFAULT_ACCESS: DEFAULT_ACCESS, DEPT_ROUTES: DEPT_ROUTES, DEPT_TABLES: DEPT_TABLES, accessMap: accessMap, deptOf: deptOf, deptLabel: deptLabel, canSeeRoute: canSeeRoute, homeRoute: homeRoute, canReadTable: canReadTable, canWriteTable: canWriteTable, dbForDept: dbForDept, withUs: withUs, delaySide: delaySide, teamUserFor: teamUserFor, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, dailyRowBlank: dailyRowBlank, mapGhlOpportunities: mapGhlOpportunities, ghlNotesField: ghlNotesField, preferGhlRows: preferGhlRows, htsMetaAccountId: htsMetaAccountId, GHL_DEFAULT_LOCATION_ID: GHL_DEFAULT_LOCATION_ID, GHL_DEFAULT_PIPELINE_ID: GHL_DEFAULT_PIPELINE_ID, HTS_META_ACCOUNT: HTS_META_ACCOUNT, CALL_ANALYSER_URL: CALL_ANALYSER_URL, leftProgram: leftProgram, usedAnalyserCodes: usedAnalyserCodes, newAnalyserCode: newAnalyserCode, ensureClientAnalyser: ensureClientAnalyser, analyserAccessState: analyserAccessState, checkClientAccess: checkClientAccess, analyserLogFromPayload: analyserLogFromPayload, analyserLogs: analyserLogs, clientPracticeStats: clientPracticeStats, groupPracticeStats: groupPracticeStats, sampleCallAnalyserLogs: sampleCallAnalyserLogs, sheetSafe: sheetSafe };
+if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, mergeFormParts: mergeFormParts, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, cashfreeRefunds: cashfreeRefunds, cashfreeHtsRows: cashfreeHtsRows, refundToCheck: refundToCheck, clientNameMatch: clientNameMatch, cashfreeWaiting: cashfreeWaiting, cashfreeSuggestion: cashfreeSuggestion, sameCell: sameCell, rowChanges: rowChanges, planSave: planSave, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, DEPARTMENTS: DEPARTMENTS, DEFAULT_ACCESS: DEFAULT_ACCESS, DEPT_ROUTES: DEPT_ROUTES, DEPT_TABLES: DEPT_TABLES, accessMap: accessMap, deptOf: deptOf, deptLabel: deptLabel, canSeeRoute: canSeeRoute, homeRoute: homeRoute, canReadTable: canReadTable, canWriteTable: canWriteTable, dbForDept: dbForDept, withUs: withUs, delaySide: delaySide, teamUserFor: teamUserFor, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, dailyRowBlank: dailyRowBlank, mapGhlOpportunities: mapGhlOpportunities, ghlNotesField: ghlNotesField, preferGhlRows: preferGhlRows, htsMetaAccountId: htsMetaAccountId, GHL_DEFAULT_LOCATION_ID: GHL_DEFAULT_LOCATION_ID, GHL_DEFAULT_PIPELINE_ID: GHL_DEFAULT_PIPELINE_ID, HTS_META_ACCOUNT: HTS_META_ACCOUNT, CALL_ANALYSER_URL: CALL_ANALYSER_URL, leftProgram: leftProgram, usedAnalyserCodes: usedAnalyserCodes, newAnalyserCode: newAnalyserCode, ensureClientAnalyser: ensureClientAnalyser, analyserAccessState: analyserAccessState, checkClientAccess: checkClientAccess, analyserLogFromPayload: analyserLogFromPayload, analyserLogs: analyserLogs, clientPracticeStats: clientPracticeStats, groupPracticeStats: groupPracticeStats, sampleCallAnalyserLogs: sampleCallAnalyserLogs, sheetSafe: sheetSafe };

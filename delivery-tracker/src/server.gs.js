@@ -18,7 +18,7 @@
 //   8. Onboarding form: new responses become clients on their own. FORM_ID (script property) defaults to the HT Syndicate form.
 //      Run "buildOnboardingForms" once to split it into 4 linked forms; the tracker then reads all 4 (FORM_PARTS).
 // Jobs set up by "setup": Meta ~7 AM, Zoom every 3 hours, onboarding form every 15 minutes, reminders + daily team nudge ~9 AM,
-// HTS Sales Tracker ~8 AM, and hourly GHL + Meta Ads + HTS Sales Tracker via syncAllSources.
+// and hourly GHL + HTS Meta Ads + Cashfree via syncAllSources.
 // After pasting a new version of this file, run "setup" once more (it keeps your data and passcode).
 // ===================================================================================
 
@@ -202,16 +202,40 @@ function json(o) { return ContentService.createTextOutput(JSON.stringify(o)).set
 // Who is calling. The team passcode is the admin key ("full"); SYNC_KEY is the scheduled Meta sync ("sync": read + Meta
 // writes only); a session token from a personal login is "full" for admins and "user" (one department) for everyone else.
 function whoIs(k) {
-  var p = props().getProperty("PASSCODE"), sk = props().getProperty("SYNC_KEY");
-  if (p && String(k) === p) return { role: "full", dept: "admin", uid: "" };
-  if (sk && String(k) === sk) return { role: "sync", dept: "", uid: "" };
+  k = String(k || "");
   var sess = sessionFor(k);
+  if (sess && !sess.u) return { role: "full", dept: "admin", uid: "" }; // logged in with the team password
   if (sess) {
     var S = settingsFrom({ settings: readTable("settings") });
     var dept = deptOf(S, sess.u);
     if (dept) return { role: dept === "admin" ? "full" : "user", dept: dept, uid: sess.u };
   }
+  if (!k || /^[0-9a-f]{64}$/.test(k)) throw new Error("Wrong passcode"); // an ended login, not a guess
+  var bad = passwordTries(k);
+  var p = props().getProperty("PASSCODE"), sk = props().getProperty("SYNC_KEY");
+  if (p && k === p) return { role: "full", dept: "admin", uid: "" };
+  if (sk && k === sk) return { role: "sync", dept: "", uid: "" };
+  bad();
   throw new Error("Wrong passcode");
+}
+// Ten different wrong team passwords lock it for 15 minutes, for everyone (a script can't see who is calling). People who
+// are already logged in keep working, and personal logins still work. The same wrong password again (a browser that still
+// has the old one) counts once.
+function passwordTries(k) {
+  var cache = CacheService.getScriptCache(), n = Number(cache.get("pw_bad") || 0);
+  if (n >= 10) throw new Error("Too many wrong passwords. Wait 15 minutes and try again.");
+  return function () {
+    var id = "pw_" + shortHash(k); if (cache.get(id)) return;
+    cache.put(id, "1", 900); cache.put("pw_bad", String(n + 1), 900);
+  };
+}
+function shortHash(v) { return Utilities.base64Encode(Utilities.computeHmacSha256Signature(String(v), "team")).slice(0, 16); }
+// Swaps the team password for a login token, so the browser never has to keep the password.
+function teamLoginApi(b) {
+  var k = String(b.password || ""), s = sessionFor(k);
+  if (s && !s.u) return { ok: true, token: k };
+  if (whoIs(k).role !== "full" || s) throw new Error("Wrong passcode");
+  return newSession({ id: "", name: "" }, "admin");
 }
 function checkKey(k) { return whoIs(k).role; }
 
@@ -232,7 +256,8 @@ function randomToken() { return Utilities.getUuid().replace(/-/g, "") + Utilitie
 function sessionFor(token) {
   token = String(token || ""); if (token.length < 40) return null;
   var all = sessionStore(), s = all[token];
-  return s && s.x > Date.now() && s.e === LOGIN_EPOCH ? s : null;
+  if (!s || !(s.x > Date.now()) || s.e !== LOGIN_EPOCH) return null;
+  return s.u || s.p === shortHash(props().getProperty("PASSCODE")) ? s : null; // a new team password ends the logins made with the old one
 }
 function teamUsers() {
   var db = { users: readTable("users"), settings: readTable("settings") };
@@ -289,7 +314,10 @@ function inviteInfoApi(b) {
 function newSession(u, dept) {
   var all = sessionStore(), now = Date.now();
   for (var t in all) if (!all[t] || all[t].x <= now) delete all[t];
+  // A Script property holds 9 KB: keep the 50 newest logins.
+  Object.keys(all).sort(function (a, b) { return all[b].x - all[a].x; }).slice(49).forEach(function (t) { delete all[t]; });
   var token = randomToken(); all[token] = { u: u.id, x: now + 30 * 864e5, e: LOGIN_EPOCH };
+  if (!u.id) all[token].p = shortHash(props().getProperty("PASSCODE"));
   props().setProperty("SESSIONS", JSON.stringify(all));
   return { ok: true, token: token, me: { id: u.id, name: u.name, dept: dept } };
 }
@@ -521,23 +549,28 @@ function doGet(e) {
     var action = e && e.parameter && e.parameter.action;
     if (action === "checkClientAccess" || action === "logCallAnalyser") return json({ ok: false, allowed: false, reason: "Use POST so the access code is not written into the URL." });
     if (action === "loginConfig") { var LS = settingsFrom({ settings: readTable("settings") }); return json({ ok: true, googleClientId: LS.googleClientId || "", personalLogins: true, signup: true }); }
-    var who = whoIs(e.parameter.key), role = who.role;
+    return json(loadApi(e.parameter.key));
+  } catch (err) { return json({ ok: false, error: String(err.message || err) }); }
+}
+// Everything the page shows. The page asks by POST, so its login is never part of a web address; GET stays for older pages.
+function loadApi(key) {
+    var who = whoIs(key), role = who.role;
     var teamKeys = {}; try { teamKeys = role !== "sync" ? JSON.parse(props().getProperty("TEAM_KEYS") || "{}") : {}; } catch (e2) { teamKeys = {}; }
     // Keys go only to the departments whose pages use them (Meta token: marketing; Claude key + form sync: Build foundation).
     if (role === "user") teamKeys = { metaToken: who.dept === "marketing" ? teamKeys.metaToken : "", claudeKey: canSeeRoute(who.dept, "foundation") ? teamKeys.claudeKey : "", formSyncUrl: canSeeRoute(who.dept, "foundation") ? teamKeys.formSyncUrl : "", formSyncKey: canSeeRoute(who.dept, "foundation") ? teamKeys.formSyncKey : "" };
     var data = readAll();
     if (role === "user") data = dbForDept(data, who.dept);
     var me = who.uid ? (teamUsers().filter(function (u) { return u.id === who.uid; })[0] || { id: who.uid }) : null;
-    return json({
+    return {
       ok: true, data: data, me: me ? { id: me.id, name: me.name, dept: who.dept } : { id: "", name: "", dept: role === "full" ? "admin" : "" },
       logins: role === "full" ? Object.keys(loginStore()) : null, signups: role === "full" ? signupsForAdmin() : null, metaToken: !!props().getProperty("META_TOKEN"), cashfree: !!props().getProperty("CASHFREE_CLIENT_ID"),
       zoom: !!props().getProperty("ZOOM_CLIENT_ID"), ghl: !!props().getProperty("GHL_API_TOKEN"), teamKeys: teamKeys,
-      scriptVersion: 10, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
+      scriptVersion: 11, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
       ghlLocationId: props().getProperty("GHL_LOCATION_ID") || GHL_DEFAULT_LOCATION_ID,
       ghlPipelineId: props().getProperty("GHL_PIPELINE_ID") || GHL_DEFAULT_PIPELINE_ID,
       htsMetaAccount: "act_" + htsMetaAccountId(props().getProperty("HTS_META_ACCOUNT") || HTS_META_ACCOUNT),
-    });
-  } catch (err) { return json({ ok: false, error: String(err.message || err) }); }
+      weakPasscode: role === "full" && String(props().getProperty("PASSCODE") || "").length < 10,
+    };
 }
 
 function doPost(e) {
@@ -554,6 +587,8 @@ function doPost(e) {
     if (b.action === "login") { lock.waitLock(20000); return json(loginApi(b)); }
     if (b.action === "googleLogin") { lock.waitLock(20000); return json(googleLoginApi(b)); }
     if (b.action === "signUp") { lock.waitLock(20000); return json(signUpApi(b)); }
+    if (b.action === "teamLogin") { lock.waitLock(20000); return json(teamLoginApi(b)); }
+    if (b.action === "load") return json(loadApi(b.key));
     if (b.action === "inviteInfo") return json(inviteInfoApi(b));
     if (b.action === "acceptInvite") { lock.waitLock(20000); return json(acceptInviteApi(b)); }
     if (b.action === "requestReset") { lock.waitLock(20000); return json(requestResetApi(b)); }
@@ -595,8 +630,9 @@ function doPost(e) {
     }
     if (b.action === "setPasscode") {
       if (role !== "full") throw new Error("Not allowed");
-      var np = String(b.passcode || "").trim(); if (np.length < 6) throw new Error("Use at least 6 characters");
-      props().setProperty("PASSCODE", np); return json({ ok: true });
+      var np = String(b.passcode || "").trim(); if (np.length < 10) throw new Error("Use at least 10 characters");
+      props().setProperty("PASSCODE", np);
+      return json(who.uid ? { ok: true } : newSession({ id: "", name: "" }, "admin")); // whoever changed it stays logged in
     }
     if (b.action === "setTeamKeys") {
       if (role !== "full") throw new Error("Not allowed");
@@ -622,7 +658,7 @@ function doPost(e) {
     if (b.action === "sendReminders") { lock.releaseLock(); return json({ ok: true, result: runReminders() }); }
     if (b.action === "repairTriggers") { lock.releaseLock(); return json({ ok: true, triggers: installTriggers() }); }
     if (b.action === "syncZoom") { lock.releaseLock(); return json({ ok: true, result: syncZoom() }); }
-    if (b.action === "syncCashfree") { lock.releaseLock(); return json({ ok: true, result: syncCashfree(true) }); }
+    if (b.action === "syncCashfree") { lock.releaseLock(); return json({ ok: true, result: cashfreeNow() }); }
     if (b.action === "syncForm") { lock.releaseLock(); return json({ ok: true, result: syncForm() }); }
     if (b.action === "formResponses") { // the Foundation Builder reads clients' answers from here
       if (role !== "full") throw new Error("Not allowed");
@@ -898,7 +934,8 @@ function repairTeamMatches(db, S, isTeam) {
 // ---------- Cashfree payments (hourly, piggybacks on the 15-minute form job; no new trigger needed) ----------
 // Script properties: CASHFREE_CLIENT_ID, CASHFREE_CLIENT_SECRET (Cashfree dashboard → Developers → API keys, Payment Gateway, production).
 // Uses the PG Reconciliation API to list every successful payment (links, forms, checkout) and applies it to the client's unpaid charges.
-function syncCashfreeNow() { return syncCashfree(true); }
+function syncCashfreeNow() { return cashfreeNow(); }
+function cashfreeNow() { try { return syncCashfree(true); } catch (e) { return cashfreeFailed("Cashfree: " + e.message); } }
 function syncCashfree(force) {
   var id = props().getProperty("CASHFREE_CLIENT_ID"), secret = props().getProperty("CASHFREE_CLIENT_SECRET");
   if (!id || !secret) return { error: "Add CASHFREE_CLIENT_ID and CASHFREE_CLIENT_SECRET in Apps Script → Project settings → Script properties." };
@@ -913,7 +950,7 @@ function syncCashfree(force) {
   // tried newest-to-oldest so an account on an older version still works.
   var iso = function (d) { return Utilities.formatDate(d, "UTC", "yyyy-MM-dd'T'HH:mm:ss'Z'"); };
   var versions = [props().getProperty("CASHFREE_API_VERSION") || "2023-08-01", "2025-01-01", "2026-01-01"].filter(function (v, i, a) { return a.indexOf(v) === i; });
-  var txns = [], seen = {}, lastErr = "", raw = 0, kinds = {};
+  var txns = [], refunds = [], seen = {}, lastErr = "", raw = 0, kinds = {}, failed = "", failed2 = false;
   var call = function (body, path) {
     for (var v = 0; v < versions.length; v++) {
       var res = UrlFetchApp.fetch("https://api.cashfree.com/pg/" + path, { method: "post", contentType: "application/json", muteHttpExceptions: true,
@@ -944,6 +981,14 @@ function syncCashfree(force) {
     var type = String(pick(f, ["event_type", "type", "transaction_type", "sale_type"]) || "PAYMENT").toUpperCase();
     var st = String(pick(f, ["payment_status", "event_status", "status", "order_status"]) || "").toUpperCase();
     raw++; var k = type + "/" + (st || "?"); kinds[k] = (kinds[k] || 0) + 1;
+    if (type === "REFUND" || type === "REFUND_REVERSAL") {
+      if (String(pick(f, ["event_status", "refund_status", "status"]) || "SUCCESS").toUpperCase() !== "SUCCESS") return;
+      var rid = String(pick(f, ["refund_id", "cf_refund_id", "event_id"])), rk = type + rid; if (!rid || seen[rk]) return; seen[rk] = 1;
+      var rw = new Date(pick(f, ["event_time", "refund_processed_at"]) || to); if (isNaN(rw.getTime())) rw = to;
+      refunds.push({ id: rid.replace(/[(),]/g, "_"), reversed: type === "REFUND_REVERSAL", paymentId: String(pick(f, ["cf_payment_id", "payment_id"])), orderId: String(pick(f, ["order_id"])),
+        amount: Math.abs(num(pick(f, ["event_amount", "refund_amount"]))), date: Utilities.formatDate(rw, "Asia/Kolkata", "yyyy-MM-dd") });
+      return;
+    }
     if (["PAYMENT", "SALE", "CREDIT"].indexOf(type) < 0) return;
     if (st && ["SUCCESS", "PAID", "CAPTURED", "SETTLED", "COMPLETED"].indexOf(st) < 0) return;
     var pid = String(pick(f, ["cf_payment_id", "payment_id", "event_id", "cf_order_id"])); if (!pid || seen[pid]) return; seen[pid] = 1;
@@ -968,12 +1013,17 @@ function syncCashfree(force) {
         var body = { pagination: { limit: 1000 }, filters: src.filters(iso(ws), iso(we)) };
         if (cursor) body.pagination.cursor = cursor;
         j = call(body, src.path);
-        if (!j) { if (si === 0) break; return { error: "Cashfree " + lastErr + " · " + src.path + " · dates " + iso(ws).slice(0, 10) + " to " + iso(we).slice(0, 10) }; }
+        if (!j) { failed = "Cashfree " + lastErr + " · " + src.path + " · dates " + iso(ws).slice(0, 10) + " to " + iso(we).slice(0, 10); if (si) failed2 = true; break; }
         (j.data || []).forEach(take);
         cursor = j.cursor || null;
       } while (cursor && (j.data || []).length && ++guard < 20);
     }
   }
+  if (raw && used.length > 1 && !failed2) failed = ""; // the first report has no data for this account, the second one worked
+  // Nothing came back and Cashfree reported an error: say so and keep the old "last sync" time, so the next run asks again.
+  if (failed && !raw) return cashfreeFailed(failed);
+  // The same refund can come with its reversal: then the money never left.
+  var back2 = {}; refunds.forEach(function (r) { if (r.reversed) back2[r.id] = 1; });
   return withLock(function () { // read, match and write in one go, so a payment the team marks meanwhile isn't undone
   var need = ["clients", "payments", "settings", "hts_bookings", "hts_leads", "hts_cashfree"];
   var db0 = readSome(need), S0 = settingsFrom(db0), min = num(S0.cashfreeMinAmount);
@@ -981,20 +1031,33 @@ function syncCashfree(force) {
   var cleared = deleteRowsWhere("payments", function (p) { return !(/^p_cf_/.test(String(p.id)) && !p.clientId && p.kind !== "ignored" && !cashfreeWaiting(p, min)); });
   if (cleared) db0 = readSome(need);
   var r2 = cashfreeApply(db0, txns, S0);
-  if (r2.payments.length) upsertMany("payments", r2.payments);
+  var now = {}; r2.payments.forEach(function (p) { now[p.id] = p; });
+  var known = {}; db0.payments.forEach(function (p) { known[p.id] = 1; });
+  var after = db0.payments.map(function (p) { return now[p.id] || p; }).concat(r2.payments.filter(function (p) { return !known[p.id]; }));
+  var rf = cashfreeRefunds(after, refunds.filter(function (r) { return r.reversed || !back2[r.id]; }));
+  rf.payments.forEach(function (p) { now[p.id] = p; });
+  var save = Object.keys(now).map(function (k) { return now[k]; });
+  if (save.length) upsertMany("payments", save);
   // Every successful payment (₹47 lead purchases included) also goes to hts_cashfree, so the HTS dashboard's
   // Finance numbers stay live without anyone exporting Cashfree into the Sales Tracker sheet.
-  var hc = cashfreeHtsRows(db0.hts_cashfree, txns);
+  var hc = cashfreeHtsRows(db0.hts_cashfree, txns, refunds.filter(function (r) { return !back2[r.id]; }));
   if (hc.length) upsertMany("hts_cashfree", hc);
-  props().setProperty("CF_LAST", to.toISOString());
-  return { payments: txns.length, matched: r2.matched, unmatched: r2.unmatched, updated: r2.payments.length, rows: raw, cleared: cleared, min: min, kinds: kinds, sources: used, from: iso(from).slice(0, 10), lastError: lastErr, sample: txns.length ? "" : sample };
+  if (failed) return cashfreeFailed(failed + ". Some payments were still added."); // part of the dates failed: ask for all of them again next time
+  props().setProperty("CF_LAST", to.toISOString()); props().setProperty("CF_ERROR", "");
+  return { refunded: rf.refunded, payments: txns.length, matched: r2.matched, unmatched: r2.unmatched, updated: r2.payments.length, rows: raw, cleared: cleared, min: min, kinds: kinds, sources: used, from: iso(from).slice(0, 10), lastError: lastErr, sample: txns.length ? "" : sample };
   });
+}
+
+// Remembers why a pull failed, so the page can show it, until one works again.
+function cashfreeFailed(msg) {
+  props().setProperty("CF_ERROR", JSON.stringify({ at: markSync("none"), error: String(msg).slice(0, 300) }));
+  return { error: String(msg) };
 }
 
 // ---------- Onboarding form → new clients (every 15 minutes) ----------
 var DEFAULT_FORM_ID = "1aHr-2uq5Kg5PwIAkzPhSMADptyX8_NYzAoDDSftogl4";
 function syncForm() {
-  try { if (props().getProperty("CASHFREE_CLIENT_ID")) syncCashfree(false); } catch (e) { Logger.log("Cashfree: " + e.message); }
+  try { if (props().getProperty("CASHFREE_CLIENT_ID")) syncCashfree(false); } catch (e) { cashfreeFailed(e.message); Logger.log("Cashfree: " + e.message); }
   var tz = settingsFrom(readSome(["settings"])).timezone || "Asia/Kolkata";
   var got;
   try { got = onboardingResponses(tz); } catch (e) { return { error: e.message }; }
@@ -1139,17 +1202,18 @@ function lastSyncStatus() {
     ghl: p.getProperty("LAST_SYNC_GHL") || "",
     meta: p.getProperty("LAST_SYNC_META_HTS") || "",
     sales: p.getProperty("LAST_SYNC_SALES") || "",
-    cashfree: p.getProperty("LAST_SYNC_CASHFREE") || p.getProperty("CF_LAST") || "",
+    cashfree: cashfreeLast(p.getProperty("CF_LAST")), // the last pull that worked
+    cashfreeError: (function () { try { return JSON.parse(p.getProperty("CF_ERROR") || "null"); } catch (e) { return null; } })(),
     all: p.getProperty("LAST_SYNC_ALL") || "",
     errors: (function () { try { return JSON.parse(p.getProperty("LAST_SYNC_ERRORS") || "{}"); } catch (e) { return {}; } })(),
   };
 }
+function cashfreeLast(iso) { var d = new Date(iso || ""); return isNaN(d.getTime()) ? "" : Utilities.formatDate(d, "Asia/Kolkata", "yyyy-MM-dd HH:mm"); }
 function markSync(which) {
   var now = Utilities.formatDate(new Date(), Session.getScriptTimeZone() || "Asia/Kolkata", "yyyy-MM-dd HH:mm");
   if (which === "ghl") props().setProperty("LAST_SYNC_GHL", now);
   if (which === "meta") props().setProperty("LAST_SYNC_META_HTS", now);
   if (which === "sales") props().setProperty("LAST_SYNC_SALES", now);
-  if (which === "cashfree") props().setProperty("LAST_SYNC_CASHFREE", now);
   if (which === "all") props().setProperty("LAST_SYNC_ALL", now);
   return now;
 }
@@ -1285,7 +1349,7 @@ function syncAllSources() {
   // The HTS Sales Tracker sheet is no longer kept (Suraj, 27 Dec): sales come from GHL, cash from Cashfree, ads from Meta.
   try { out.meta = syncHtsMeta(35); if (out.meta && out.meta.error) out.errors.push("Meta: " + out.meta.error); } catch (e) { out.errors.push("Meta: " + e.message); }
   try { out.ghl = syncGHL(); if (out.ghl && out.ghl.error) out.errors.push("GHL: " + out.ghl.error); } catch (e) { out.errors.push("GHL: " + e.message); }
-  try { if (props().getProperty("CASHFREE_CLIENT_ID")) { out.cashfree = syncCashfree(false); markSync("cashfree"); } } catch (e) { out.errors.push("Cashfree: " + e.message); }
+  try { if (props().getProperty("CASHFREE_CLIENT_ID")) { out.cashfree = syncCashfree(false); if (out.cashfree.error) out.errors.push(out.cashfree.error); } } catch (e) { cashfreeFailed(e.message); out.errors.push("Cashfree: " + e.message); }
   markSync("all");
   try { props().setProperty("LAST_SYNC_ERRORS", JSON.stringify({ at: markSync("none"), errors: out.errors.slice(0, 6) })); } catch (e) {}
   return out;

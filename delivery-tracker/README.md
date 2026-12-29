@@ -64,7 +64,9 @@ Each team member logs in with their **own name and password** and sees only thei
 
 - An admin sets each person's department and password in **Settings → Team & access → Team logins**. People change their own password from the side menu.
 - Passwords are stored hashed in the Apps Script's Script properties (`USER_LOGINS`), never in the Sheet or this repo. Logins last 30 days; six wrong tries lock that name for 15 minutes.
-- The team password still works as the **admin key**. Once everyone has a personal login, change the team password and keep it with the admins only.
+- The team password still works as the **admin key**. Once everyone has a personal login, change the team password (at least 10 characters) and keep it with the admins only. Changing it logs out everyone who logged in with the old one.
+- From script version 11, the browser swaps the team password for a 30-day login and doesn't keep the password, and the page never puts a login in a web address. Ten different wrong team passwords lock it for 15 minutes; people already logged in and personal logins are not affected.
+- Shared keys (Meta token, form sync, Claude key) are removed from a browser when it logs out, except keys typed in only there. When someone leaves the team, also replace the keys at Meta and Anthropic: a removed copy can still have been written down.
 - Needs the new `Code.gs` deployed (script version 6). Until then the page shows the old team-password login only.
 
 ### Sign-up without an invite email
@@ -105,7 +107,7 @@ After pasting a new `Code.gs`, run **setup** once more: it keeps your data and p
 
 ### HTS Sales Tracker (Pawan)
 
-The HTSyndicate page reads Pawan's **HTS Sales Tracker** (`1hOrC--NZopzKrAg8Pld4M1FJYQ-FdJnt1Op_JL-JF0c`) through the Delivery Tracker's Apps Script. Share that workbook with the Google account that owns the script, paste the new `Code.gs`, run **setup**, and deploy a new version. Then use **Sync All Now** on HTSyndicate, or wait for the hourly job. The script copies `Data - *`, `Sales - *`, `Leads`, `HTS - Call Booking`, `Cashfree - *` and `*Optin Form` into `hts_*` tabs. Blank daily rows (all spend / leads / calls / closes / revenue / cash empty) are skipped so end-of-month placeholders do not flatten the totals. The original 12 delivery tabs stay as they are. Until the Sheet is connected, **Load sample data** fills December funnel numbers so every view works.
+Since 27 December 2026 this sheet is **no longer synced**. The HTSyndicate page takes sales from GoHighLevel, cash from Cashfree and ads from Meta, every hour or with **Sync All Now**. The old import is still in the script (`syncSales`) and runs only if someone starts it by hand: it reads the workbook set as the Sales Tracker Sheet ID, which must be shared with the Google account that owns the script. It copies `Data - *`, `Sales - *`, `Leads`, `HTS - Call Booking`, `Cashfree - *` and `*Optin Form` into `hts_*` tabs. Blank daily rows (all spend / leads / calls / closes / revenue / cash empty) are skipped so end-of-month placeholders do not flatten the totals. The original 12 delivery tabs stay as they are. Until the Sheet is connected, **Load sample data** fills invented numbers so every view works.
 
 ### Sales Call Analyser (client practice)
 
@@ -118,7 +120,7 @@ The Call Analyser checks access on this Sheet's web app **without** the team pas
 
 After pasting a new `Code.gs`, run **setup** once more so the `call_analyser_logs` tab and the `analyser_code` / `analyser_access` columns are added.
 
-Hourly `syncAllSources` also pulls:
+Hourly `syncAllSources` pulls Cashfree (see below) and:
 - **GoHighLevel** opportunities + notes for location `jx2ii2eT5tFVIa9Hi8Lt`, pipeline `VSU3QJFyvf0qTEPZNZYw` (`location_id`, `pipeline_id`, `getNotes=true`). Set `GHL_API_TOKEN` in Apps Script Script properties or HTSyndicate → Settings. Never commit the token.
 - **Meta Ads** for HTSyndicate account `act_852524426835843` only (never GRYD CO `act_230070519735025`): daily spend, impressions, reach, clicks, CPC, leads and CPL into `hts_daily`. Needs `META_TOKEN`.
 
@@ -129,7 +131,7 @@ They all run inside the Sheet's Apps Script and need keys in **Project Settings 
 | What | When | Script properties |
 |---|---|---|
 | Meta ads data per client (optional: only if you also want the Sheet to pull Meta without the page open) | every morning ~7 AM | `META_TOKEN`: a system-user token from the Business Manager that has access to the clients' ad accounts (Business settings → Users → System users → Generate token, with `ads_read`). Put each client's ad account ID on the client. HTSyndicate marketing uses `act_852524426835843` only. |
-| GHL opportunities, setter/closer notes, HTS Meta ads and Sales Tracker | every hour (`syncAllSources`) | `GHL_API_TOKEN`, optional `GHL_LOCATION_ID` / `GHL_PIPELINE_ID`, `META_TOKEN`, sales Sheet share. |
+| GHL opportunities, setter/closer notes, HTS Meta ads and Cashfree | every hour (`syncAllSources`) | `GHL_API_TOKEN`, optional `GHL_LOCATION_ID` / `GHL_PIPELINE_ID`, `META_TOKEN`, Cashfree keys (see below). |
 | Zoom attendance for live calls and mock rooms | every 3 hours | `ZOOM_ACCOUNT_ID`, `ZOOM_CLIENT_ID`, `ZOOM_CLIENT_SECRET` from a Zoom **Server-to-Server OAuth** app (scopes to read past meetings and participants). Put each recurring meeting ID in Settings → Attendance. Clients are matched by email or name; add other names they join with on the client. |
 | Reminder emails | every morning ~9 AM, plus **Send today's reminders now** | none (sent from the Sheet owner's Gmail; 100 a day on a free Gmail, 1,500 on Workspace) |
 
@@ -159,6 +161,10 @@ node delivery-tracker/build.mjs
 ## Cashfree payments
 
 The Sheet's script pulls every successful Cashfree payment (payment links, forms, checkout) once an hour, using Cashfree's PG Reconciliation API, and marks it against the client's unpaid charges, oldest first. Clients are matched by email, then phone, then exact name (or an alias saved on the client). A name that is only similar, or shared by two clients, is never credited: the payment waits at the top of the Payments page with the similar client as a suggestion, and you pick the client.
+
+If a pull fails, the Payments page says so with Cashfree's error, the "last sync" time stays at the last pull that worked, and the next hourly run asks for the missed days again.
+
+**Refunds** are taken off the payment they belong to (script version 11). On a client's fee they also appear under **Refunds to check** on the Payments page: choose **Still owed** or **Nothing more owed**. No payment reminder goes out for that fee until someone chooses. If the paid amount was changed by hand before the refund arrived, the tracker leaves it alone and only asks you to check. Refunds older than 45 days on the first pull are not picked up. Disputes and chargebacks are not handled.
 
 Set up once:
 1. Cashfree dashboard → Developers → API keys (Payment Gateway, **production**): generate a key pair.

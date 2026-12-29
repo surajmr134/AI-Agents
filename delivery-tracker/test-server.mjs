@@ -42,7 +42,7 @@ export function makeServer(passcode = "secret-pass") {
     Session: { getScriptTimeZone: () => "Asia/Kolkata" },
     ScriptApp: { getProjectTriggers: () => [] },
     MailApp: { sendEmail() {}, getRemainingDailyQuota: () => 100 },
-    UrlFetchApp: { fetch: (url, o) => { const j = reply(url, o); return { getResponseCode: () => 200, getContentText: () => JSON.stringify(j) }; } },
+    UrlFetchApp: { fetch: (url, o) => { const j = reply(url, o); return { getResponseCode: () => (j && j.__code) || 200, getContentText: () => JSON.stringify(j) }; } },
     Utilities: {
       getUuid: () => randomUUID(), base64Encode: (b) => Buffer.from(b).toString("base64"),
       computeHmacSha256Signature: (v, k) => [...createHmac("sha256", Buffer.from(k)).update(Buffer.from(v)).digest()], newBlob: (s) => ({ getBytes: () => [...Buffer.from(s)] }),
@@ -52,7 +52,7 @@ export function makeServer(passcode = "secret-pass") {
   vm.createContext(env);
   vm.runInContext(readFileSync(new URL("./apps-script/Code.gs", import.meta.url), "utf8"), env);
   return {
-    props, lock,
+    props, lock, cache,
     setReply: (f) => { reply = f; },
     call: (f, ...a) => env[f](...a),
     api: (b) => JSON.parse(env.doPost({ postData: { contents: JSON.stringify(b) } }).t),

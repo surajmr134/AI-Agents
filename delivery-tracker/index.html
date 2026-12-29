@@ -1013,7 +1013,7 @@ function clientNameMatch(db) {
 }
 // A Cashfree row still waiting for a person to pick the client: at or above the minimum, or with a suggested client.
 function cashfreeSuggestion(p) { var m = String(p.notes || "").match(/Possible client: (.*?) \(please check\)/); return m ? m[1] : ""; }
-function cashfreeWaiting(p, min) { return !p.clientId && /^p_cf_/.test(String(p.id)) && p.kind !== "ignored" && (num(p.amount) >= min || !!cashfreeSuggestion(p)); }
+function cashfreeWaiting(p, min) { return !p.clientId && /^p_cf_/.test(String(p.id)) && p.kind !== "ignored" && (num(p.amount) >= min || !!cashfreeSuggestion(p) || /\(refund /.test(String(p.notes || ""))); }
 function phone10(v) { var d = String(v || "").replace(/\D/g, ""); return d.length >= 10 ? d.slice(-10) : ""; }
 function cashfreeApply(db, txns, S) {
   var nameMatch = clientNameMatch(db), byName = function (n) { return nameMatch(n).id; }, byEmail = {}, byPhone = {};
@@ -1046,7 +1046,7 @@ function cashfreeApply(db, txns, S) {
         if (left <= 0) return;
         var use = Math.min(left, paymentOutstanding(p)); left -= use;
         var sl = paymentSlots(p); sl.push({ amount: use, date: t.date, method: "Cashfree" }); var np = withSlots(p, sl); p.slots = np.slots; p.paidAmount = np.paidAmount; p.paidDate = np.paidDate; p.method = p.method || "Cashfree";
-        p.notes = (p.notes ? p.notes + "; " : "") + label(t) + (use < num(t.amount) ? ", ₹" + use + " applied here" : "");
+        p.notes = (p.notes ? p.notes + "; " : "") + label(t) + (use < num(t.amount) ? ", ₹" + use + " applied here" : "") + (t.refundNote || "");
         touched[p.id] = p;
       });
     return left;
@@ -1066,7 +1066,7 @@ function cashfreeApply(db, txns, S) {
     matched++;
     var left = applyTo(cid, t);
     if (left > 0) {
-      var extra = { id: "p_cf_" + t.id, clientId: cid, kind: "other", description: "Cashfree payment", amount: left, dueDate: t.date, paidAmount: left, paidDate: t.date, method: "Cashfree", notes: label(t) + (left < num(t.amount) ? ", ₹" + left + " not owed on any charge" : ", nothing was owed when it came in") };
+      var extra = { id: "p_cf_" + t.id, clientId: cid, kind: "other", description: "Cashfree payment", amount: left, dueDate: t.date, paidAmount: left, paidDate: t.date, method: "Cashfree", notes: label(t) + (left < num(t.amount) ? ", ₹" + left + " not owed on any charge" : ", nothing was owed when it came in") + (t.refundNote || "") };
       pays.push(extra); touched[extra.id] = extra;
     }
   });
@@ -1087,6 +1087,68 @@ function cashfreeApply(db, txns, S) {
   });
   for (var k in touched) out.push(touched[k]);
   return { payments: out, matched: matched, unmatched: unmatched };
+}
+// ---------- Cashfree refunds ----------
+// refunds: successful refunds [{id, paymentId, orderId, amount, date, reversed}]. Each is taken off the payment it belongs to,
+// found by the "payment <id>" note cashfreeApply leaves on every row, and noted there so it is never taken off twice.
+// A refund on a client's fee waits for a person ("[check refund]"): only the team knows if the client still owes the money,
+// so no payment reminder goes out until they decide. If someone changed the paid amount by hand, it is only flagged.
+var REFUND_CHECK = " [check refund]";
+function refundToCheck(p) { return String((p && p.notes) || "").indexOf(REFUND_CHECK.trim()) >= 0; }
+function refundChecked(notes) { return String(notes || "").split(REFUND_CHECK).join(""); }
+function refundNoteOf(p, paymentId) { // carried along when a waiting payment is put on a client
+  return (String(p.notes || "").match(/\(refund [^,)]+/g) || []).map(function (x) { return "; refunded before it was matched " + x + ", payment " + paymentId + ")"; }).join("");
+}
+function hasTag(notes, tag) { // "payment 12" must not match "payment 123"
+  notes = String(notes || "");
+  for (var i = notes.indexOf(tag); i >= 0; i = notes.indexOf(tag, i + 1)) if (/[,)]/.test(notes.charAt(i + tag.length))) return true;
+  return false;
+}
+function cashfreeRefunds(payments, refunds) {
+  var rows = (payments || []).map(function (p) { var o = {}; for (var k in p) o[k] = p[k]; return o; }), touched = {}, n = 0;
+  var esc = function (s) { return String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); };
+  var flag = function (i) { if (!refundToCheck(rows[i])) rows[i].notes += REFUND_CHECK; touched[i] = 1; };
+  (refunds || []).forEach(function (r) {
+    if (!r || !r.id || !(num(r.amount) > 0)) return;
+    var idx = rows.map(function (p, i) { return i; }), pid = String(r.paymentId || "");
+    var done = idx.filter(function (i) { return hasTag(rows[i].notes, "refund " + r.id); });
+    if (r.reversed) { // the bank sent the refund back: tell the team, who add the money again
+      done.filter(function (i) { return rows[i].kind !== "ignored" && !hasTag(rows[i].notes, "reversed " + r.id); }).forEach(function (i) { rows[i].notes += "; Cashfree reversed this refund, add ₹" + num(r.amount) + " back if it applies (reversed " + r.id + ")"; flag(i); n++; });
+      return;
+    }
+    if (done.length) return;
+    if (!pid && r.orderId) idx.some(function (i) { var m = String(rows[i].notes || "").match(new RegExp("\\(payment ([^,)]+), order " + esc(r.orderId) + "\\)")); if (m) pid = m[1]; return !!m; });
+    if (!pid) return;
+    var mine = idx.filter(function (i) { return rows[i].kind !== "ignored" && hasTag(rows[i].notes, "payment " + pid); });
+    if (!mine.length) return; // not a client payment
+    // money that wasn't owed on any charge first, then the charge that is due last
+    var own = function (i) { return /^p_cf_/.test(String(rows[i].id)); };
+    mine.sort(function (a, b) { return own(a) !== own(b) ? (own(a) ? -1 : 1) : String(normDate(rows[a].dueDate) || "9999") < String(normDate(rows[b].dueDate) || "9999") ? 1 : -1; });
+    var left = num(r.amount), look = -1, tag = "(refund " + r.id + ", payment " + pid + ")";
+    mine.forEach(function (i) {
+      if (left <= 0) return;
+      var p = rows[i], m = String(p.notes || "").match(new RegExp("₹([\\d.]+) on (\\d{4}-\\d{2}-\\d{2}) \\(payment " + esc(pid) + "(?:, order [^)]*)?\\)(?:, ₹([\\d.]+) (?:applied here|not owed))?"));
+      if (!m) return;
+      var was = num(m[3] || m[1]); // what this payment put on this row, less earlier refunds of it
+      (String(p.notes).match(new RegExp("₹[\\d.]+ refunded on \\S+ \\(refund [^,)]+, payment " + esc(pid) + "\\)", "g")) || []).forEach(function (x) { was -= num(x.match(/₹([\d.]+)/)[1]); });
+      if (was <= 0.005) return;
+      var slots = paymentSlots(p), at = -1;
+      slots.forEach(function (s, k) { if (at < 0 && /cashfree/i.test(s.method || "") && s.date === m[2] && Math.abs(s.amount - was) < 0.01) at = k; });
+      if (at < 0) { if (look < 0) look = i; return; } // changed by hand
+      var use = Math.min(left, was); left = Math.round((left - use) * 100) / 100;
+      slots[at].amount = Math.round((slots[at].amount - use) * 100) / 100;
+      var np = withSlots(p, slots); p.slots = np.slots; p.paidAmount = np.paidAmount; p.paidDate = np.paidDate;
+      if (own(i)) p.amount = Math.round((num(p.amount) - use) * 100) / 100;
+      p.notes += "; ₹" + use + " refunded on " + r.date + " " + tag;
+      if (own(i)) { touched[i] = 1; if (!p.clientId && num(p.amount) <= 0) p.kind = "ignored"; } else flag(i);
+      n++;
+    });
+    if (left > 0) { // on the row changed by hand, else the client's fee
+      if (look < 0) look = mine.filter(function (i) { return !own(i); })[0]; if (look === undefined) look = mine[0];
+      rows[look].notes += "; ₹" + left + " refund on " + r.date + " NOT taken off, check the paid amount " + tag; flag(look); n++;
+    }
+  });
+  return { payments: Object.keys(touched).map(function (i) { return rows[i]; }), refunded: n };
 }
 function paymentOutstanding(p) { return Math.max(0, num(p.amount) - num(p.paidAmount)); }
 // Part payments ("slots") on one charge: stored as JSON in p.slots, e.g. [{"amount":75000,"date":"2026-11-17","method":"UPI"}].
@@ -1416,7 +1478,7 @@ function launchInfo(db, c, today, S) {
 }
 // days = today - dueDate: -3 means due in 3 days, 0 = due today, +5 = 5 days overdue.
 function paymentLadder(p, today) {
-  if (!p || paymentOutstanding(p) <= 0 || !p.dueDate) return null;
+  if (!p || paymentOutstanding(p) <= 0 || !p.dueDate || refundToCheck(p)) return null;
   var days = daysBetween(normDate(p.dueDate), today);
   var key = "later", label = "Upcoming", badge = "";
   if (days >= 7) { key = "vip"; label = "VIP Group Pause"; badge = "red"; }
@@ -1900,22 +1962,38 @@ function cashfreeUnique(rows) {
   return (rows || []).filter(function (r) { var k = String(r.orderId || r.id || ""); if (!k) return true; if (seen[k]) return false; seen[k] = 1; return true; });
 }
 // Cashfree API payments as hts_cashfree rows; skips any order already in the table (e.g. pasted from the Sales Tracker).
-function cashfreeHtsRows(existing, txns) {
-  var have = {};
+function cashfreeHtsRows(existing, txns, refunds) {
+  var have = {}, old = {}, byId = {};
+  (existing || []).forEach(function (r) { if (/^cfapi_/.test(String(r.id))) old[r.id] = r; });
   (existing || []).forEach(function (r) { if (r.orderId) have[String(r.orderId)] = 1; if (r.id) have["#" + r.id] = 1; });
   var out = [];
   (txns || []).forEach(function (t) {
     if (!t || !t.id || (t.orderId && have[String(t.orderId)] && !have["#cfapi_" + t.id])) return;
     out.push({ id: "cfapi_" + t.id, time: t.at || t.date, orderId: t.orderId || "", amount: num(t.amount), phone: String(t.phone || ""), mode: t.mode || "", status: "SUCCESS", failure: "", refunded: "false", txnAmount: num(t.amount), captured: 1 });
   });
+  // Refunds: txnAmount becomes what is left of the payment; the refund ids are kept in "failure" so each counts once.
+  out = out.map(function (r) { var o = old[r.id]; if (o && /\(refund /.test(String(o.failure))) { r.refunded = o.refunded; r.failure = o.failure; r.txnAmount = o.txnAmount; } byId[r.id] = r; return r; });
+  (refunds || []).forEach(function (f) {
+    if (f.reversed || !f.id) return;
+    var r = byId["cfapi_" + f.paymentId] || old["cfapi_" + f.paymentId];
+    if (!r && f.orderId) { for (var k in byId) if (String(byId[k].orderId) === String(f.orderId)) r = byId[k]; if (!r) for (k in old) if (String(old[k].orderId) === String(f.orderId)) r = old[k]; }
+    if (!r || hasTag(r.failure, "refund " + f.id)) return;
+    var c = {}; for (var q in r) c[q] = r[q];
+    c.txnAmount = Math.max(0, Math.round((cashfreeNet(r) - num(f.amount)) * 100) / 100);
+    c.refunded = c.txnAmount > 0 ? "part" : "true"; c.failure = String(r.failure || "") + "(refund " + f.id + ")";
+    if (byId[r.id]) out[out.indexOf(byId[r.id])] = c; else out.push(c);
+    byId[r.id] = c;
+  });
   return out;
 }
+// What was kept of a payment: txnAmount can be 0 after a full refund.
+function cashfreeNet(r) { return /\(refund /.test(String(r.failure || "")) ? num(r.txnAmount) : num(r.txnAmount || r.amount); }
 function cashfreeStats(rows) {
   var o = { total: 0, success: 0, failed: 0, refunded: 0, successAmt: 0, failAmt: 0, modes: {} };
   cashfreeUnique(rows).forEach(function (r) {
     o.total++;
     var st = String(r.status || "").toUpperCase();
-    var amt = num(r.txnAmount || r.amount);
+    var amt = cashfreeNet(r);
     if (/REFUND/.test(st) || yesish(r.refunded)) { o.refunded++; }
     if (st === "SUCCESS" || yesish(r.captured)) { o.success++; o.successAmt += amt; }
     else { o.failed++; o.failAmt += amt; }
@@ -2379,7 +2457,7 @@ function sampleCallAnalyserLogs(clients, today) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, mergeFormParts: mergeFormParts, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientNameMatch: clientNameMatch, cashfreeWaiting: cashfreeWaiting, cashfreeSuggestion: cashfreeSuggestion, sameCell: sameCell, rowChanges: rowChanges, planSave: planSave, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, DEPARTMENTS: DEPARTMENTS, DEFAULT_ACCESS: DEFAULT_ACCESS, DEPT_ROUTES: DEPT_ROUTES, DEPT_TABLES: DEPT_TABLES, accessMap: accessMap, deptOf: deptOf, deptLabel: deptLabel, canSeeRoute: canSeeRoute, homeRoute: homeRoute, canReadTable: canReadTable, canWriteTable: canWriteTable, dbForDept: dbForDept, withUs: withUs, delaySide: delaySide, teamUserFor: teamUserFor, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, dailyRowBlank: dailyRowBlank, mapGhlOpportunities: mapGhlOpportunities, ghlNotesField: ghlNotesField, preferGhlRows: preferGhlRows, htsMetaAccountId: htsMetaAccountId, GHL_DEFAULT_LOCATION_ID: GHL_DEFAULT_LOCATION_ID, GHL_DEFAULT_PIPELINE_ID: GHL_DEFAULT_PIPELINE_ID, HTS_META_ACCOUNT: HTS_META_ACCOUNT, CALL_ANALYSER_URL: CALL_ANALYSER_URL, leftProgram: leftProgram, usedAnalyserCodes: usedAnalyserCodes, newAnalyserCode: newAnalyserCode, ensureClientAnalyser: ensureClientAnalyser, analyserAccessState: analyserAccessState, checkClientAccess: checkClientAccess, analyserLogFromPayload: analyserLogFromPayload, analyserLogs: analyserLogs, clientPracticeStats: clientPracticeStats, groupPracticeStats: groupPracticeStats, sampleCallAnalyserLogs: sampleCallAnalyserLogs, sheetSafe: sheetSafe };
+if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, mergeFormParts: mergeFormParts, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, cashfreeRefunds: cashfreeRefunds, cashfreeHtsRows: cashfreeHtsRows, refundToCheck: refundToCheck, clientNameMatch: clientNameMatch, cashfreeWaiting: cashfreeWaiting, cashfreeSuggestion: cashfreeSuggestion, sameCell: sameCell, rowChanges: rowChanges, planSave: planSave, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, DEPARTMENTS: DEPARTMENTS, DEFAULT_ACCESS: DEFAULT_ACCESS, DEPT_ROUTES: DEPT_ROUTES, DEPT_TABLES: DEPT_TABLES, accessMap: accessMap, deptOf: deptOf, deptLabel: deptLabel, canSeeRoute: canSeeRoute, homeRoute: homeRoute, canReadTable: canReadTable, canWriteTable: canWriteTable, dbForDept: dbForDept, withUs: withUs, delaySide: delaySide, teamUserFor: teamUserFor, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, dailyRowBlank: dailyRowBlank, mapGhlOpportunities: mapGhlOpportunities, ghlNotesField: ghlNotesField, preferGhlRows: preferGhlRows, htsMetaAccountId: htsMetaAccountId, GHL_DEFAULT_LOCATION_ID: GHL_DEFAULT_LOCATION_ID, GHL_DEFAULT_PIPELINE_ID: GHL_DEFAULT_PIPELINE_ID, HTS_META_ACCOUNT: HTS_META_ACCOUNT, CALL_ANALYSER_URL: CALL_ANALYSER_URL, leftProgram: leftProgram, usedAnalyserCodes: usedAnalyserCodes, newAnalyserCode: newAnalyserCode, ensureClientAnalyser: ensureClientAnalyser, analyserAccessState: analyserAccessState, checkClientAccess: checkClientAccess, analyserLogFromPayload: analyserLogFromPayload, analyserLogs: analyserLogs, clientPracticeStats: clientPracticeStats, groupPracticeStats: groupPracticeStats, sampleCallAnalyserLogs: sampleCallAnalyserLogs, sheetSafe: sheetSafe };
 
 </script>
 <script>
@@ -2519,7 +2597,7 @@ async function runQueue() {
       if (lost.length) { SYNC.reload = true; toast(clashText(job, j), true); }
     }
     catch (e) {
-      const fatal = /wrong passcode|unknown table|unknown action|sync key/i.test(e.message);
+      const fatal = /wrong passcode|not allowed|unknown table|unknown action|sync key/i.test(e.message);
       if (fatal || ++SYNC.tries >= 5) { SYNC.q.shift(); SYNC.tries = 0; SYNC.clash = true; unsaved(job); SYNC.lastError = "Not saved to the Google Sheet: " + e.message; toast(SYNC.lastError, true); }
       else { syncBadge(); await new Promise((r) => setTimeout(r, 1500 * SYNC.tries)); }
     }
@@ -2559,7 +2637,7 @@ function normalise() {
 let SHEET_FRESH = false;
 async function persistAnalyserCodes() {
   // Never write generated codes from a stale cache or an old Apps Script: those writes can clobber live client rows.
-  if (isSheet() && (!SHEET_FRESH || SCRIPT_OUTDATED || SCRIPT_VERSION < 4)) return;
+  if (!canSave("clients") || (isSheet() && (!SHEET_FRESH || SCRIPT_OUTDATED || SCRIPT_VERSION < 4))) return;
   const used = usedAnalyserCodes(DB.clients);
   const dirty = [];
   (DB.clients || []).forEach((c) => {
@@ -2584,6 +2662,18 @@ function mustLoginAgain(epoch) {
   FRESH_LOGIN = false; localStorage.setItem("dt_login_epoch", epoch);
   return old;
 }
+// All data. Sent as a POST so the login is never part of a web address; an Apps Script older than version 11 only knows GET.
+let GET_ONLY = false;
+async function fetchAll(url, key) {
+  if (!GET_ONLY) {
+    const r = await fetch(url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ key, action: "load" }) });
+    const j = await r.json(); if (!/unknown action|sync key/i.test(j.error || "")) return j;
+    GET_ONLY = true;
+  }
+  const j = await (await fetch(url + "?key=" + encodeURIComponent(key))).json();
+  if (num(j.scriptVersion) >= 11) GET_ONLY = false; // the new script was deployed meanwhile
+  return j;
+}
 async function loadAll() {
   SHEET_FRESH = false;
   if (isSheet()) {
@@ -2591,19 +2681,20 @@ async function loadAll() {
       let j, n, tries = 0;
       do { // a change saved while the data was on its way would be missing from it: load again
         await synced(); n = SYNC.queued;
-        const r = await fetch(CONN.url + "?key=" + encodeURIComponent(CONN.key));
-        j = await r.json();
+        j = await fetchAll(CONN.url, CONN.key);
         if (!j.ok) throw new Error(j.error);
       } while (n !== SYNC.queued && ++tries < 4);
-      if (mustLoginAgain(j.loginEpoch)) { CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe(null); delLocal("dt_cache"); DB = emptyDb(); normalise(); setTimeout(() => toast("Please log in again. New here? Press Sign up."), 300); return; }
+      if (mustLoginAgain(j.loginEpoch)) { noteSharedKeys(j.teamKeys); forgetSharedKeys(); CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe(null); delLocal("dt_cache"); DB = emptyDb(); normalise(); setTimeout(() => toast("Please log in again. New here? Press Sign up."), 300); return; }
+      // logged in before the script had tokens: swap the kept team password for one
+      if (num(j.scriptVersion) >= 11 && j.me && !j.me.id && j.me.dept === "admin" && !/^[0-9a-f]{64}$/.test(CONN.key)) { try { CONN.key = await teamToken(CONN.url, CONN.key); localStorage.setItem("dt_conn", JSON.stringify(CONN)); } catch (e) { /* next load */ } }
       setBase(j.data);
       DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom; CASHFREE = !!j.cashfree; GHL = !!j.ghl; SCRIPT_VERSION = num(j.scriptVersion); LAST_SYNC = j.lastSync || {}; ZOOM_STATUS = j.zoomStatus || {}; TRIGGERS = Array.isArray(j.triggers) ? j.triggers : null; SCRIPT_OUTDATED = isSheet() && num(j.scriptVersion) < 4; SOURCE_META = { ghlLocationId: j.ghlLocationId, ghlPipelineId: j.ghlPipelineId, htsMetaAccount: j.htsMetaAccount }; applyTeamKeys(j.teamKeys);
-      setMe(j.me && j.me.dept ? j.me : { id: "", name: "", dept: "admin" }); LOGINS = Array.isArray(j.logins) ? j.logins : null; SIGNUPS = Array.isArray(j.signups) ? j.signups : [];
+      setMe(j.me && j.me.dept ? j.me : { id: "", name: "", dept: "admin" }); LOGINS = Array.isArray(j.logins) ? j.logins : null; SIGNUPS = Array.isArray(j.signups) ? j.signups : []; WEAK_PASSCODE = !!j.weakPasscode;
       if (ME && ME.id) { try { localStorage.setItem("dt_acting", ME.id); } catch (e) {} }
       persistLocal();
       SHEET_FRESH = true;
     } catch (e) {
-      if (/wrong passcode/i.test(e.message)) { const personal = ME && ME.id; CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe(null); delLocal("dt_cache"); DB = emptyDb(); setTimeout(() => toast(personal ? "Your login has ended. Please log in again." : "The team password has changed. Enter the new one.", true), 300); return; }
+      if (/wrong passcode/i.test(e.message)) { const personal = ME && ME.id; forgetSharedKeys(); CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe(null); delLocal("dt_cache"); DB = emptyDb(); setTimeout(() => toast(personal ? "Your login has ended. Please log in again." : "The team password has changed. Enter the new one.", true), 300); return; }
       if (!SYNC.queued) { DB = Object.assign(emptyDb(), (await readLocal("dt_cache")) || {}); setBase(DB); } // else keep what is on screen: it is newer
       setTimeout(() => toast("Couldn't reach the Google Sheet (" + e.message + "). Showing the last saved copy.", true), 300);
     }
@@ -2611,7 +2702,11 @@ async function loadAll() {
   normalise();
   if (!needsLogin()) await persistAnalyserCodes();
 }
+// May this login change this table? (The Apps Script checks it too.) Automatic steps are skipped when it can't.
+function canSave(table) { return !isSheet() || canWriteTable(myDept(), table); }
+function refused(table) { setTimeout(() => toast(`Your login can't change ${table === "payments" ? "payments" : table === "clients" ? "client details" : "this"}, so nothing was saved. Ask an admin.`, true), 50); return false; }
 async function saveRecs(table, recs, opts) {
+  if (!canSave(table)) return refused(table);
   const pos = new Map(); DB[table].forEach((r, i) => pos.set(r.id, i)); // one pass instead of searching the whole table for every row
   recs.forEach((rec) => { const i = pos.get(rec.id); if (i !== undefined) DB[table][i] = rec; else { pos.set(rec.id, DB[table].length); DB[table].push(rec); } });
   if (table === "settings") S = settingsFrom(DB);
@@ -2630,6 +2725,7 @@ async function saveRecs(table, recs, opts) {
 }
 async function save(table, rec) { return saveRecs(table, [rec]); }
 async function remove(table, id, opts) {
+  if (!canSave(table)) return refused(table);
   DB[table] = DB[table].filter((r) => r.id !== id); persistLocal();
   if (isSheet()) { if (BASE[table]) BASE[table].delete(String(id)); queueSheet(Object.assign({ action: "delete", table, id }, opts)); }
 }
@@ -3331,7 +3427,7 @@ function editClient(id, prefill, after) {
     { k: "aliases", label: "Other names / emails they join calls with", help: "Comma separated. Used to match call attendance." },
     { k: "status", label: "Account status", type: "select", options: [["active", "Active"], ["paused", "Paused"], ["churned", "Churned (left)"], ["cancelled", "Cancelled"]], def: "active", help: "Paused, cancelled or churned automatically revokes Call Analyser access." },
   ];
-  if (isNew) fields.push({ k: "invoice", label: "Add the contract value as a payment due on the start date", type: "checkbox", def: true, full: 1 });
+  if (isNew && canSave("payments")) fields.push({ k: "invoice", label: "Add the contract value as a payment due on the start date", type: "checkbox", def: true, full: 1 });
   fields.push({ k: "notes", label: "Notes", type: "textarea", rows: 3 });
   openForm(isNew ? "Add client" : "Edit " + c.name, fields, c || prefill || {}, async (v) => {
     const plan = planOf(S, v.plan);
@@ -3787,6 +3883,7 @@ function renewClient(id) {
     const amount = v.amount === "" ? num(plan.price) : num(v.amount);
     const kind = v.plan !== c.plan ? "upgrade" : "renewal";
     await save("clients", Object.assign({}, c, { plan: v.plan, endDate: end, status: "active", contractValue: num(c.contractValue) + amount, notes: (c.notes ? c.notes + "\n" : "") + `${TODAY}: ${kind} to ${v.plan}, ${fmtDate(v.from)} to ${fmtDate(end)}` }));
+    if (amount > 0 && !canSave("payments")) return toast(`Renewed until ${fmtDate(end)}. Ask Accounts to add the ${fmtMoney(amount)} fee: your login can't add payments.`);
     if (amount > 0) await save("payments", { id: uid("p"), clientId: c.id, kind, description: `${v.plan} ${kind}`, amount, dueDate: v.from, paidAmount: "", paidDate: "", method: "", notes: "" });
     toast("Renewed until " + fmtDate(end));
   }, { saveLabel: "Renew" });
@@ -3885,7 +3982,7 @@ async function metaPull(opts) {
   finally { metaPull.busy = false; if (["meta", "meta-connect", "client", "hts"].includes(route().name)) (opts.quiet ? softRerender() : rerender()); }
 }
 // pull automatically when the tracker opens, at most every 3 hours
-function metaAutoPull() { if (needsLogin()) return; if (metaToken() && (!metaLastPull() || Date.now() - Date.parse(metaLastPull()) > 3 * 3600e3)) metaPull({ quiet: true }); }
+function metaAutoPull() { if (needsLogin() || !canSave("meta") || !canSave("clients")) return; if (metaToken() && (!metaLastPull() || Date.now() - Date.parse(metaLastPull()) > 3 * 3600e3)) metaPull({ quiet: true }); }
 function normAcctName(s) { return normName(s).replace(/\b(ad|ads|account|new|read only|the|x|ht syndicate|hts)\b/g, " ").replace(/\s+/g, " ").trim(); }
 function suggestAccount(c) {
   const n = normAcctName(c.name + " " + (c.business || ""));
@@ -4201,7 +4298,7 @@ function cfMin() { return S.cashfreeMinAmount !== undefined && S.cashfreeMinAmou
 // payments before that table existed (same Cashfree payment id is counted once).
 function cfPayments() {
   const api = (DB.hts_cashfree || []).filter((r) => /^cfapi_/.test(r.id) && String(r.status || "").toUpperCase() === "SUCCESS")
-    .map((r) => ({ id: String(r.id).slice(6), date: cfDay(r), amount: num(r.txnAmount || r.amount), phone: phone10(r.phone), email: "", mode: r.mode || "" }));
+    .map((r) => ({ id: String(r.id).slice(6), date: cfDay(r), amount: cashfreeNet(r), phone: phone10(r.phone), email: "", mode: r.mode || "" }));
   const seen = {}; api.forEach((x) => (seen[x.id] = 1));
   const fromPays = [];
   (DB.payments || []).forEach((p) => {
@@ -4279,7 +4376,7 @@ function htsSourceBar() {
     <div class="src-grid">
       ${sourceChip(ghlOk, "GHL (Sales, Setting & Closing + Notes)", ghlOk ? `Connected · last sync ${fmtSyncAt(LAST_SYNC.ghl)}` : sheetOn ? "Add GHL_API_TOKEN in Settings" : "Connect the Google Sheet")}
       ${(() => { const c = htsClient(), last = c ? byClient(DB, "meta", c.id).map((r) => normDate(r.date)).sort().pop() : ""; const ok = !!(c && c.adAccountId); return sourceChip(ok && !!last, "Meta Ads Manager" + (c && c.adAccountId ? " (" + c.adAccountId + ")" : ""), ok ? (last ? `Spend and leads up to ${fmtDate(last)} · <a href="#/meta">Meta Command Centre</a>` : `No numbers yet · <a href="#/meta">pull on Meta Command Centre</a>`) : `<a href="#/meta-connect">Link HT Syndicate's ad account</a>`); })()}
-      ${sourceChip(sheetOn && CASHFREE, "Cashfree", sheetOn && CASHFREE ? `Connected · last sync ${fmtSyncAt(LAST_SYNC.cashfree)}` : sheetOn ? "Add Cashfree keys in Script properties" : "Connect the Google Sheet")}
+      ${sourceChip(sheetOn && CASHFREE && !LAST_SYNC.cashfreeError, "Cashfree", sheetOn && CASHFREE ? `${LAST_SYNC.cashfreeError ? "Last pull failed" : "Connected"} · last sync ${fmtSyncAt(LAST_SYNC.cashfree)}` : sheetOn ? "Add Cashfree keys in Script properties" : "Connect the Google Sheet")}
     </div>
   </div>`;
 }
@@ -4288,7 +4385,7 @@ function outdatedScriptBanner() {
   return `<div class="notice warn script-banner"><b>The connected Apps Script is outdated.</b> The live HTS page needs the new Code.gs before GHL, Meta and date parsing work.
     <ol><li>Open the Delivery Tracker Sheet → Extensions → Apps Script. Delete the old code and paste the new <code>delivery-tracker/apps-script/Code.gs</code>.</li>
     <li>Deploy → Manage deployments → pencil → Version: <b>New version</b> → Deploy. The web app URL stays the same.</li>
-    <li>Run <b>setup</b> once (it keeps your data and passcode) so the hourly GHL + Meta + Sales Tracker jobs are scheduled.</li></ol></div>`;
+    <li>Run <b>setup</b> once (it keeps your data and passcode) so the hourly GHL, Meta and Cashfree jobs are scheduled.</li></ol></div>`;
 }
 function htsPeriodKey() {
   const g = UI.htsGran || "month";
@@ -4401,8 +4498,8 @@ async function syncSalesNow() {
   catch (e) { if (/unknown action/i.test(e.message)) SCRIPT_OUTDATED = true; toast(/unknown action/i.test(e.message) ? "Paste the new Code.gs and deploy a new version, then run setup." : e.message, true); rerender(); }
 }
 async function syncAllNow() {
-  if (!isSheet()) return toast("Connect the Google Sheet first, then Sync All Now can pull GHL, Meta and the Sales Tracker.", true);
-  toast("Syncing GHL, Meta Ads and the HTS Sales Tracker…");
+  if (!isSheet()) return toast("Connect the Google Sheet first, then Sync All Now can pull GHL, Meta and Cashfree.", true);
+  toast("Syncing GHL, Meta Ads and Cashfree…");
   try {
     const r = await api({ action: "syncAllSources" });
     await loadAll(); rerender();
@@ -4410,7 +4507,7 @@ async function syncAllNow() {
     const bits = [];
     if (x.ghl) bits.push(x.ghl.error ? "GHL: " + x.ghl.error : `GHL ${x.ghl.opportunities || 0} opportunities`);
     if (x.meta) bits.push(x.meta.error ? "Meta: " + x.meta.error : `Meta ${x.meta.rows || 0} days`);
-    if (x.sales) bits.push(x.sales.error ? "Sheet: " + x.sales.error : `Sheet ${x.sales.rows || 0} rows`);
+    if (x.cashfree && !x.cashfree.error) bits.push(x.cashfree.skipped ? "Cashfree is up to date" : `Cashfree ${x.cashfree.payments || 0} payments`);
     toast((x.errors && x.errors.length ? x.errors.join(" · ") : bits.join(" · ")) || "Sync finished", !!(x.errors && x.errors.length));
   } catch (e) {
     if (/unknown action/i.test(e.message)) { SCRIPT_OUTDATED = true; rerender(); return toast("The Sheet is still running the old script. Paste the new Code.gs, deploy a New version, then run setup.", true); }
@@ -4641,8 +4738,26 @@ async function syncCashfreeNow() {
   try {
     const r = await api({ action: "syncCashfree" }).catch((e) => { throw /Unknown action/.test(e.message) ? new Error("The Sheet is still running the old script. In Apps Script: Deploy → Manage deployments → pencil → Version: New version → Deploy. Then try again.") : e; });
     await loadAll(); rerender();
-    const x = r.result; toast(x.error || `Cashfree: ${x.payments} payments checked, ${x.matched} matched to clients, ${x.unmatched} need a client` + (x.rows !== undefined && !x.payments ? ` · Cashfree returned ${x.rows} rows since ${x.from} (${Object.entries(x.kinds || {}).map(([k, n]) => k + " ×" + n).join(", ") || "none"}; checked ${(x.sources || []).join(" + ")})${x.lastError ? " · last error: " + x.lastError : ""}${x.sample ? " · fields: " + x.sample : ""}` : "") + (x.cleared ? ` · cleared ${x.cleared} payments under ${fmtMoney(x.min)}` : ""), !!x.error);
+    const x = r.result; toast(x.error || `Cashfree: ${x.payments} payments checked, ${x.matched} matched to clients, ${x.unmatched} need a client${x.refunded ? `, ${x.refunded} refund(s) taken off` : ""}` + (x.rows !== undefined && !x.payments ? ` · Cashfree returned ${x.rows} rows since ${x.from} (${Object.entries(x.kinds || {}).map(([k, n]) => k + " ×" + n).join(", ") || "none"}; checked ${(x.sources || []).join(" + ")})${x.lastError ? " · last error: " + x.lastError : ""}${x.sample ? " · fields: " + x.sample : ""}` : "") + (x.cleared ? ` · cleared ${x.cleared} payments under ${fmtMoney(x.min)}` : ""), !!x.error);
   } catch (e) { toast(e.message, true); }
+}
+// Shown until a pull works again.
+function cashfreeProblem() {
+  const e = isSheet() && CASHFREE && LAST_SYNC.cashfreeError; if (!e) return "";
+  return `<div class="notice warn"><b>The last Cashfree pull failed</b> (${h(fmtSyncAt(e.at))}), so new payments may be missing. Last pull that worked: ${fmtSyncAt(LAST_SYNC.cashfree)}. It is tried again every hour, or press Pull from Cashfree.<div class="small muted">${h(e.error)}</div></div>`;
+}
+// Refunds Cashfree reported on client fees. No reminder goes to the client until someone decides here.
+function refundsPanel() {
+  const list = clientPays().filter(refundToCheck); if (!list.length) return "";
+  return `<div class="panel" style="margin:0 0 18px"><h2 style="margin-top:0">Refunds to check (${list.length})</h2><p class="help">Cashfree refunded these payments. Does the client still owe the money? Payment reminders wait until you choose.</p>
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th><th>What happened</th><th class="n">Paid now</th><th class="n">Still due</th><th></th></tr></thead><tbody>${list.map((p) => `<tr><td><b>${h(clientName(p.clientId))}</b></td><td>${(String(p.notes).match(/₹[\d.]+ refund(?:ed)? on [^;[]*|Cashfree reversed[^;[]*/g) || []).map((x) => h(x.replace(/\s*\((?:refund|reversed) [^)]*\)/, ""))).join("<br>")}</td><td class="n">${fmtMoney(num(p.paidAmount))}</td><td class="n">${fmtMoney(paymentOutstanding(p))}</td>
+  <td class="actbtns"><button class="sm" onclick="settleRefund('${h(p.id)}',true)">Still owed</button><button class="sm" onclick="settleRefund('${h(p.id)}',false)">Nothing more owed</button><button class="sm" onclick="editPayment('${h(p.clientId)}','${h(p.id)}')">Edit</button></td></tr>`).join("")}</tbody></table></div></div>`;
+}
+async function settleRefund(id, owed) {
+  const p = DB.payments.find((x) => x.id === id); if (!p) return;
+  if (!owed && paymentOutstanding(p) > 0 && !confirm(`Lower this fee to ${fmtMoney(num(p.paidAmount))}, so ${clientName(p.clientId)} owes nothing more on it?`)) return;
+  await save("payments", Object.assign({}, p, { notes: refundChecked(p.notes) }, owed ? {} : { amount: Math.min(num(p.amount), num(p.paidAmount)) }));
+  toast(owed ? "Kept as still owed" : "Nothing more owed"); rerender();
 }
 function cashfreePanel() {
   const minCf = num(S.cashfreeMinAmount === undefined || S.cashfreeMinAmount === "" ? 5000 : S.cashfreeMinAmount);
@@ -4665,7 +4780,7 @@ async function assignCashfree(pid, cid) {
   const p = DB.payments.find((x) => x.id === pid), c = clientById(cid); if (!p || !c) return;
   const who = p.description.replace(/^Cashfree payment from /, "").split(" · ");
   const email = who.find((x) => /@/.test(x)) || "", phone = who.find((x) => /\d{10}/.test(x.replace(/\D/g, ""))) || "";
-  const t = { id: pid.replace(/^p_cf_/, ""), amount: num(p.amount), date: normDate(p.paidDate), name: who[0], email, phone, orderId: ((p.notes || "").match(/order ([^)]+)\)/) || [])[1] || "", mode: "", clientId: cid };
+  const t = { id: pid.replace(/^p_cf_/, ""), amount: num(p.amount), date: normDate(p.paidDate), name: who[0], email, phone, orderId: ((p.notes || "").match(/order ([^)]+)\)/) || [])[1] || "", mode: "", clientId: cid, refundNote: refundNoteOf(p, pid.replace(/^p_cf_/, "")) };
   // Save the fee first and delete the waiting row only if that worked, so the payment can't disappear.
   const r = cashfreeApply(Object.assign({}, DB, { payments: DB.payments.filter((x) => x.id !== pid) }), [t], S);
   if (r.payments.length) await saveRecs("payments", r.payments, { atomic: true });
@@ -4717,7 +4832,7 @@ function pagePayments() {
   const nLad = (fn) => pays.filter((p) => { const l = paymentLadder(p, TODAY); return l && fn(l); }).length;
   const byPlan = (S.plans || []).map((pl) => { const ids = DB.clients.filter((c) => c.plan === pl.name).map((c) => c.id); const ps = DB.payments.filter((p) => ids.includes(p.clientId) && FEE_KINDS.includes(p.kind)); return { name: pl.name, n: ids.length, total: sum(ps, "amount"), cash: sum(ps, "paidAmount"), left: sum(ps, (p) => paymentOutstanding(p)) }; });
   return `<div class="head"><div><h1>Payments</h1><p class="sub">What clients owe ${h(S.agencyName)} and what has actually been collected. Late payments follow the Day -3 / 0 / +2 / +3 / +5 / +7 ladder.</p></div><div class="row"><button onclick="syncCashfreeNow()">${ic("refresh")}Pull from Cashfree</button><button class="primary" onclick="editPayment('${h((DB.clients[0] || {}).id || "")}')">${ic("plus")}Add payment</button></div></div>
-  ${cashfreePanel()}${needsDueDate(noDue)}<div class="row" style="margin:10px 0"><label class="q" style="margin:0">Program</label><select onchange="UI.filters.payPlan=this.value;rerender()"><option value="">All programs</option>${planOptions().map(([v]) => `<option ${prog === v ? "selected" : ""}>${h(v)}</option>`).join("")}</select></div>${periodControls()}
+  ${cashfreeProblem()}${refundsPanel()}${cashfreePanel()}${needsDueDate(noDue)}<div class="row" style="margin:10px 0"><label class="q" style="margin:0">Program</label><select onchange="UI.filters.payPlan=this.value;rerender()"><option value="">All programs</option>${planOptions().map(([v]) => `<option ${prog === v ? "selected" : ""}>${h(v)}</option>`).join("")}</select></div>${periodControls()}
   <div class="tiles">${dgroup("pay", "Payments") && ""}${dtile("pay", "due", "Fees due", fmtMoney(billed(sel), true), "ticket sizes due in " + periodLabel(sel, g), "", () => revenueDetail("due", pays))}${dtile("pay", "received", "Received", fmtMoney(cash(sel), true), change(cash(sel), cash(prevK)) + " vs prev", "", () => revenueDetail("received", pays))}${dtile("pay", "outstanding", "Still due", fmtMoney(sum(pays, (p) => paymentOutstanding(p)), true), (prog || "all programs") + ", all time", "", () => revenueDetail("outstanding", pays))}${dtile("pay", "overdue", "Overdue", fmtMoney(sum(overdue, (p) => paymentOutstanding(p)), true), overdue.length + " payments", overdue.length ? "alert" : "", () => revenueDetail("overdue", pays))}${tile("Day +3 Pawan call", nLad((l) => l.crossed3), "", nLad((l) => l.crossed3) ? "alert" : "", "UI.filters.payLadder='pawan';rerender()")}${tile("Day +5 pause", nLad((l) => l.crossed5), "Delivery / Ads / 1:1", nLad((l) => l.crossed5) ? "alert" : "", "UI.filters.payLadder='pause';rerender()")}${tile("Day +7 VIP pause", nLad((l) => l.crossed7), "", nLad((l) => l.crossed7) ? "alert" : "", "UI.filters.payLadder='vip';rerender()")}</div>
   <div class="chips" style="margin-top:14px">${[["", "All outstanding"], ["soon", "Day -3 reminder"], ["due", "Day 0 due today"], ["d0", "Crossed Day 0"], ["plus2", "Day +2 reminder"], ["pawan", "Day +3 Pawan call"], ["pause", "Day +5 Pause"], ["vip", "Day +7 VIP pause"]].map(([v, l]) => `<button class="${ladder === v ? "on" : ""}" onclick="UI.filters.payLadder='${v}';rerender()">${l}</button>`).join("")}</div>
   <div style="margin-top:16px">${barChart("Received by " + g, keys.map((k) => ({ label: periodLabel(k, g), short: shortLabel(k, g), value: cash(k), cur: k === sel })), "money")}</div>
@@ -4792,17 +4907,18 @@ function pageSettings() {
   ${isSheet() ? `<div class="panel"><h2 style="margin-top:0">Team access</h2>
     <p class="muted small">Your team opens the tracker with the <b>team link</b> and types the <b>team password</b> once. No web app URL, passcode or tokens needed. Everyone sees the same live data from the Google Sheet.</p>
     <div class="row"><button class="primary" onclick="copyTeamLink()">Copy team link</button><button onclick="logout()">Log out on this browser</button></div>
-    <div class="kv" style="margin-top:14px"><label><b>New team password</b><div class="help">at least 6 characters</div></label><input type="password" id="tp_new" autocomplete="new-password">
+    <div class="kv" style="margin-top:14px"><label><b>New team password</b><div class="help">at least 10 characters. Everyone who logged in with the old one has to log in again.</div></label><input type="password" id="tp_new" autocomplete="new-password">
     <label><b>Type it again</b></label><input type="password" id="tp_new2" autocomplete="new-password"></div>
     <div class="row" style="margin-top:10px"><button onclick="changeTeamPassword()">Change team password</button></div>
+    ${WEAK_PASSCODE ? `<p class="small down">The team password is short and opens everything. Please change it to at least 10 characters.</p>` : ""}
     <h3 style="margin-top:22px">Keys for the team</h3>
-    <p class="muted small">Share this browser's keys once and everyone who logs in with the team password gets them automatically. No one else has to set anything up in Settings.<br>This browser has: ${keysLine(myKeys())}<br>Shared with the team now: ${Object.keys(TEAM_KEYS || {}).some((x) => TEAM_KEYS[x]) ? keysLine(TEAM_KEYS) : "nothing"}</p>
+    <p class="muted small">Share this browser's keys once and everyone who logs in with the team password gets them automatically. No one else has to set anything up in Settings. They are removed from a browser when it logs out; when someone leaves the team, also replace the keys themselves.<br>This browser has: ${keysLine(myKeys())}<br>Shared with the team now: ${Object.keys(TEAM_KEYS || {}).some((x) => TEAM_KEYS[x]) ? keysLine(TEAM_KEYS) : "nothing"}</p>
     <div class="row"><button class="primary" onclick="shareKeys()">Share this browser's keys with the team</button>${Object.keys(TEAM_KEYS || {}).some((x) => TEAM_KEYS[x]) ? `<button onclick="shareKeys(true)">Stop sharing</button>` : ""}</div>
     ${teamLoginsPanel()}</div>` : ""}
   <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">Connection to the Google Sheet</h2>
     <p class="muted small">Status: ${isSheet() ? '<b class="ok">Connected</b>' : "<b>Not connected</b>, data is in this browser only"}. Set-up steps are in the <a href="https://github.com/surajmr134/AI-Agents/tree/main/delivery-tracker#readme" target="_blank">README</a>: create a Sheet, paste the Apps Script, run setup, deploy as a web app.</p>
     <div class="kv"><label><b>Web app URL</b></label><input type="url" id="c_url" value="${h(CONN.url || "")}" placeholder="https://script.google.com/macros/s/…/exec">
-    <label><b>Team password</b></label><input type="password" id="c_key" value="${h(CONN.key || "")}" placeholder="shown when you run setup"></div>
+    <label><b>Team password</b></label><input type="password" id="c_key" autocomplete="off" placeholder="${CONN.key ? "connected · type a password only to change it" : "shown when you run setup"}"></div>
     <div class="row" style="margin-top:14px"><button class="primary" onclick="connectSheet()">Save and connect</button>${isSheet() ? `<button onclick="disconnectSheet()">Disconnect</button>` : ""}${!isSheet() && DB.clients.length ? `<span class="muted small">After connecting, use "Copy this browser's data to the Sheet" below to move what you've entered.</span>` : ""}</div></div>
   </section>
   <section class="stab" data-tab="connect" ${stab === "connect" ? "" : "hidden"}>
@@ -5081,11 +5197,20 @@ function pageNoLink() {
   return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>Open your invite link</h1><p class="muted">To get in, open the invite email an admin sent you and press the link in it. No invite? Open the team link once (it ends in <code>#join=…</code>), then log in or sign up.</p>
   <p class="auth-foot"><a href="javascript:void 0" onclick="localStorage.setItem('dt_local_ok','1');render()">Use the tracker on this browser only</a> · <a href="#/settings">Settings</a></p></div></div>`;
 }
+// The team password is swapped for a login token, so this browser never keeps the password itself. An Apps Script older
+// than version 11 has no tokens: there the password is used as before.
+async function teamToken(url, password) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ action: "teamLogin", password, key: password }) });
+  const j = await r.json();
+  if (j.ok) return j.token;
+  if (/unknown action/i.test(j.error || "")) return password;
+  throw new Error(j.error || "Request failed");
+}
 async function teamLogin() {
   const key = document.getElementById("team_pw").value.trim(); if (!key) return;
-  try { const r = await fetch(CONN.url + "?key=" + encodeURIComponent(key)); const j = await r.json(); if (!j.ok) throw new Error(j.error); }
-  catch (e) { const msg = /wrong passcode/i.test(e.message) ? "That password isn't right. Check it with Suraj (it's case-sensitive)." : "Couldn't reach the tracker's Google Sheet (" + e.message + "). Ask Suraj to check the Apps Script is deployed with access set to “Anyone”."; const el = document.getElementById("login_err"); if (el) el.textContent = msg; return toast(msg, true); }
-  FRESH_LOGIN = true; CONN.key = key; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe({ id: "", name: "", dept: "admin" }); UI.adminLogin = false;
+  let token; try { token = await teamToken(CONN.url, key); }
+  catch (e) { const msg = /too many/i.test(e.message) ? e.message : /wrong passcode/i.test(e.message) ? "That password isn't right. Check it with Suraj (it's case-sensitive)." : "Couldn't reach the tracker's Google Sheet (" + e.message + "). Ask Suraj to check the Apps Script is deployed with access set to “Anyone”."; const el = document.getElementById("login_err"); if (el) el.textContent = msg; return toast(msg, true); }
+  FRESH_LOGIN = true; CONN.key = token; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe({ id: "", name: "", dept: "admin" }); UI.adminLogin = false;
   await loadAll(); render(); addWhatsappCharges(); toast("Welcome in");
 }
 // ---------- shared team keys ----------
@@ -5096,6 +5221,23 @@ function myKeys() {
   const form = formSync();
   return { metaToken: metaToken(), formSyncUrl: form.url || "", formSyncKey: form.key || "", claudeKey: fb.apiKey || "" };
 }
+// Which of this browser's keys came from (or are the same as) the team's shared ones: those are removed at log out and come
+// back at the next login. Keys someone typed in only here are theirs and stay.
+function noteSharedKeys(k) {
+  if (!k || typeof k !== "object") return;
+  const mine = myKeys(), had = sharedKeys();
+  const on = { meta: k.metaToken ? k.metaToken === mine.metaToken : had.meta, form: k.formSyncKey ? k.formSyncKey === mine.formSyncKey : had.form, claude: k.claudeKey ? k.claudeKey === mine.claudeKey : had.claude };
+  localStorage.setItem("dt_shared_keys", JSON.stringify(on));
+}
+function sharedKeys() { try { return JSON.parse(localStorage.getItem("dt_shared_keys") || "{}"); } catch (e) { return {}; } }
+function forgetSharedKeys() {
+  const on = sharedKeys(); let fb = {}; try { fb = JSON.parse(localStorage.getItem("fb.settings") || "{}"); } catch (e) { fb = {}; }
+  if (on.meta) localStorage.removeItem("dt_meta_token");
+  if (on.form) { localStorage.removeItem("dt_form"); delete fb.formSyncUrl; delete fb.formSyncKey; }
+  if (on.claude) delete fb.apiKey;
+  if (on.form || on.claude) localStorage.setItem("fb.settings", JSON.stringify(fb));
+  localStorage.removeItem("dt_shared_keys"); TEAM_KEYS = {};
+}
 function applyTeamKeys(k) {
   if (!k || typeof k !== "object") return;
   if (k.metaToken && k.metaToken !== metaToken()) localStorage.setItem("dt_meta_token", k.metaToken);
@@ -5105,41 +5247,44 @@ function applyTeamKeys(k) {
   if (k.claudeKey && fb.apiKey !== k.claudeKey) { patch.apiKey = k.claudeKey; patch.practice = false; }
   if (k.formSyncUrl && k.formSyncKey && (fb.formSyncUrl !== k.formSyncUrl || fb.formSyncKey !== k.formSyncKey)) { patch.formSyncUrl = k.formSyncUrl; patch.formSyncKey = k.formSyncKey; }
   if (Object.keys(patch).length) localStorage.setItem("fb.settings", JSON.stringify(Object.assign(fb, patch)));
-  TEAM_KEYS = k;
+  TEAM_KEYS = k; noteSharedKeys(k);
 }
-let TEAM_KEYS = {};
+let TEAM_KEYS = {}, WEAK_PASSCODE = false;
 async function shareKeys(off) {
   const k = off ? {} : myKeys();
   if (!off && !k.metaToken && !k.claudeKey && !k.formSyncUrl) return toast("This browser has no keys saved yet (Meta token, form sync or Claude API key).", true);
-  if (!confirm(off ? "Stop sharing keys? Team browsers keep the keys they already have until you change them." : "Share this browser's keys with everyone who has the team password?")) return;
+  if (!confirm(off ? "Stop sharing keys? Browsers that have them keep them until they log out." : "Share this browser's keys with everyone who has the team password?")) return;
   try { await api({ action: "setTeamKeys", keys: k }); } catch (e) { return toast(/unknown action/i.test(e.message) ? "The Sheet is running the old script. Paste the new Code.gs and deploy a new version first." : e.message, true); }
-  TEAM_KEYS = k; toast(off ? "Keys no longer shared" : "Keys shared: team browsers pick them up next time they open the tracker"); rerender();
+  TEAM_KEYS = k; if (off) localStorage.removeItem("dt_shared_keys"); else noteSharedKeys(k); // when sharing stops, the keys in this browser are its own again
+  toast(off ? "Keys no longer shared" : "Keys shared: team browsers pick them up next time they open the tracker"); rerender();
 }
 function keysLine(k) { return [["Meta token", k.metaToken], ["Onboarding form sync", k.formSyncUrl], ["Claude API key (Build foundation)", k.claudeKey]].map(([n, v]) => `${v ? "✓" : "✗"} ${n}`).join(" · "); }
 function teamLink() { return location.origin + location.pathname + "#join=" + encodeURIComponent(CONN.url); }
 async function copyTeamLink() { try { await navigator.clipboard.writeText(teamLink()); toast("Team link copied. Send it to your team with the password."); } catch (e) { prompt("Copy this link:", teamLink()); } }
 async function changeTeamPassword() {
   const a = document.getElementById("tp_new").value.trim(), b = document.getElementById("tp_new2").value.trim();
-  if (a.length < 6) return toast("Use at least 6 characters", true);
+  if (a.length < 10) return toast("Use at least 10 characters", true);
   if (a !== b) return toast("The two passwords don't match", true);
   if (!confirm("Change the team password? Everyone else will be asked for the new one next time they open the tracker.")) return;
-  try { await api({ action: "setPasscode", passcode: a }); } catch (e) { return toast(/unknown action/i.test(e.message) ? "The Sheet is running the old script. Paste the new Code.gs and deploy a new version first." : e.message, true); }
-  CONN.key = a; localStorage.setItem("dt_conn", JSON.stringify(CONN)); toast("Team password changed"); rerender();
+  let j; try { j = await api({ action: "setPasscode", passcode: a }); } catch (e) { return toast(/unknown action/i.test(e.message) ? "The Sheet is running the old script. Paste the new Code.gs and deploy a new version first." : e.message, true); }
+  if (j.token) CONN.key = j.token; else if (!(ME && ME.id)) CONN.key = a;
+  WEAK_PASSCODE = false; localStorage.setItem("dt_conn", JSON.stringify(CONN)); toast("Team password changed"); rerender();
 }
 function logout() {
   if (!confirm("Log out of the tracker on this browser?")) return;
-  if (ME && ME.id) apiNow({ action: "logout" }).catch(() => {});
-  CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe(null); delLocal("dt_cache"); DB = emptyDb(); normalise(); render();
+  if (/^[0-9a-f]{64}$/.test(CONN.key)) apiNow({ action: "logout" }).catch(() => {});
+  forgetSharedKeys(); CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe(null); delLocal("dt_cache"); DB = emptyDb(); normalise(); render();
 }
 async function connectSheet() {
-  const url = document.getElementById("c_url").value.trim(), key = document.getElementById("c_key").value.trim();
+  const url = document.getElementById("c_url").value.trim(), typed = document.getElementById("c_key").value.trim();
+  let key = typed || (url === CONN.url ? CONN.key : "");
   if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) return toast("That doesn't look like an Apps Script web app URL", true);
-  try { const r = await fetch(url + "?key=" + encodeURIComponent(key)); const j = await r.json(); if (!j.ok) throw new Error(j.error); }
+  try { if (typed) key = await teamToken(url, typed); GET_ONLY = false; const j = await fetchAll(url, key); if (!j.ok) throw new Error(j.error); }
   catch (e) { return toast("Couldn't connect: " + e.message, true); }
   FRESH_LOGIN = true; CONN = { url, key }; localStorage.setItem("dt_conn", JSON.stringify(CONN));
   await loadAll(); render(); toast("Connected to the Google Sheet");
 }
-function disconnectSheet() { if (!confirm("Disconnect? The page will go back to data saved in this browser.")) return; CONN = {}; localStorage.removeItem("dt_conn"); loadAll().then(render); }
+function disconnectSheet() { if (!confirm("Disconnect? The page will go back to data saved in this browser.")) return; forgetSharedKeys(); CONN = {}; localStorage.removeItem("dt_conn"); loadAll().then(render); }
 async function pushLocalToSheet() {
   const local = (await readLocal("dt_db")) || {};
   if (!confirm("Copy everything saved in this browser into the Google Sheet? Records with the same id are overwritten.")) return;
@@ -5217,6 +5362,7 @@ function formSync() {
 }
 async function pullForm(quiet) {
   if (needsLogin()) return;
+  if (!["clients", "milestones", "payments"].every(canSave)) { if (!quiet) toast("The Sheet adds new form responses by itself every 15 minutes."); return; } // this login can't save all of a new client
   const f = formSync(); if (!f.url || !f.key || pullForm.busy) return;
   pullForm.busy = true;
   try {
@@ -5569,12 +5715,12 @@ async function liveRefresh() {
   try { await loadAll(); softRerender(); refreshDetail(); } catch (e) { /* stay on the copy we have */ }
 }
 async function fixUsersOnce() {
-  if (!normalise.fixUsers || (isSheet() && !SHEET_FRESH)) return;
+  if (!normalise.fixUsers || !canSave("users") || (isSheet() && !SHEET_FRESH)) return;
   normalise.fixUsers = false;
   const u = (S.users || []).find((x) => x.id === "USR-005");
   if (u) await saveRecs("users", [Object.assign({}, u, { active: u.active === false || u.active === "false" ? "false" : "true" })]);
 }
-async function addWhatsappCharges() { const wa = whatsappCharges(DB, S, TODAY); if (wa.length) { await saveRecs("payments", wa); rerender(); } }
+async function addWhatsappCharges() { if (!canSave("payments")) return; const wa = whatsappCharges(DB, S, TODAY); if (wa.length) { await saveRecs("payments", wa); rerender(); } }
 (async function start() {
   // Open instantly from the copy in this browser, then refresh from the Google Sheet in the background.
   const cached = isSheet() && CONN.key ? await readLocal("dt_cache") : null;
