@@ -1,0 +1,70 @@
+// Runs the built Apps Script against the stand-in: sign-ups from the login page wait for an admin, by password and by Google.
+import assert from "node:assert/strict";
+import { makeServer } from "./test-server.mjs";
+
+const { api, get, rows, props, setReply } = makeServer();
+const KEY = "secret-pass", admin = (b) => api(Object.assign({ key: KEY }, b)), names = () => rows("users").map((u) => u.name);
+const signUp = (name, username, password = "longenough") => api({ action: "signUp", name, username, password });
+
+// bad input and names already used on the team are refused
+assert.equal(signUp("A", "someone").ok, false);
+assert.equal(signUp("Asha Rao", "a b").ok, false);
+assert.equal(signUp("Asha Rao", "asha", "short").ok, false);
+assert.match(signUp("Not Suraj", "suraj").error, /taken/);
+
+// a sign-up gives no access: no token, no login, and the admin's list has no password hash
+let r = signUp("=Asha <b>Rao", "Asha");
+assert.deepEqual([r.ok, r.pending, r.token], [true, true, undefined]);
+assert.match(signUp("Other", "asha").error, /taken/);
+assert.match(api({ action: "login", user: "asha", password: "longenough" }).error, /waiting/);
+assert.match(api({ action: "login", user: "asha", password: "wrong-one" }).error, /isn't right/);
+let list = get(KEY).signups;
+assert.deepEqual(Object.keys(list[0]).sort(), ["at", "email", "id", "name", "username"]);
+assert.equal(list[0].name, "Asha b Rao");
+
+// only an admin can approve, and only with a real department
+assert.equal(api({ action: "approveSignup", id: list[0].id, dept: "admin" }).ok, false);
+assert.match(admin({ action: "approveSignup", id: list[0].id, dept: "" }).error, /department/);
+assert.equal(admin({ action: "approveSignup", id: list[0].id, dept: "tech" }).ok, true);
+assert.ok(names().includes("Asha b Rao") && names().includes("Suraj More"), "the rest of the team stays on the list");
+r = api({ action: "login", user: "asha", password: "longenough" });
+assert.equal(r.me.dept, "tech");
+const mine = get(r.token);
+assert.deepEqual([mine.me.dept, mine.signups, mine.logins], ["tech", null, null]);
+assert.equal(api({ key: r.token, action: "approveSignup", id: "x", dept: "admin" }).error, "Not allowed");
+assert.equal(admin({ action: "approveSignup", id: list[0].id, dept: "tech" }).ok, false);
+
+// approved as someone already on the list: no second person, and an existing login is never replaced
+signUp("Joevita J", "joe.v");
+r = admin({ action: "approveSignup", id: get(KEY).signups[0].id, dept: "admin", userId: "USR-004" });
+assert.equal(r.name, "Joevita");
+assert.equal(api({ action: "login", user: "joe.v", password: "longenough" }).me.id, "USR-004");
+signUp("Joevita again", "joe.two");
+list = get(KEY).signups;
+assert.match(admin({ action: "approveSignup", id: list[0].id, dept: "admin", userId: "USR-004" }).error, /already has a login/);
+assert.deepEqual(admin({ action: "rejectSignup", id: list[0].id }).signups, []);
+assert.match(api({ action: "login", user: "joe.two", password: "longenough" }).error, /isn't right/);
+
+// Google: an unknown account becomes one request; once approved it gets in; a token for another site is refused
+const S = JSON.parse(rows("settings")[0].json); S.googleClientId = "1-a.apps.googleusercontent.com";
+admin({ action: "upsert", table: "settings", record: { id: "main", json: JSON.stringify(S) } });
+let who = { aud: S.googleClientId, email: "New@gmail.com", email_verified: "true", exp: Date.now() / 1000 + 600, name: "New Person" };
+setReply(() => who);
+const google = () => api({ action: "googleLogin", credential: "t" });
+assert.equal(google().pending, true); assert.equal(google().pending, true);
+list = get(KEY).signups;
+assert.deepEqual(list.map((x) => x.email), ["new@gmail.com"]);
+admin({ action: "approveSignup", id: list[0].id, dept: "sales" });
+assert.equal(google().me.dept, "sales");
+// someone an admin switched off can't ask again with the same Google account
+const u = rows("users").find((x) => x.email === "new@gmail.com");
+admin({ action: "upsert", table: "users", record: Object.assign({}, u, { active: "false" }) });
+assert.match(google().error, /switched off/);
+who = Object.assign({}, who, { aud: "other", email: "x@gmail.com" });
+assert.equal(google().ok, false); assert.equal(get(KEY).signups.length, 0);
+
+// a flood stops at 20 and fits in one Script property (9 KB)
+for (let i = 0; i < 25; i++) signUp("ह".repeat(50), "flood-with-a-long-user-name" + i);
+assert.equal(get(KEY).signups.length, 20);
+assert.ok(Buffer.byteLength(props.SIGNUPS) < 9000, "SIGNUPS is " + Buffer.byteLength(props.SIGNUPS));
+console.log("sign-up tests passed");

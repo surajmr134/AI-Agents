@@ -204,7 +204,7 @@ async function loadAll() {
       } while (n !== SYNC.queued && ++tries < 4);
       setBase(j.data);
       DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom; CASHFREE = !!j.cashfree; GHL = !!j.ghl; SCRIPT_VERSION = num(j.scriptVersion); LAST_SYNC = j.lastSync || {}; ZOOM_STATUS = j.zoomStatus || {}; TRIGGERS = Array.isArray(j.triggers) ? j.triggers : null; SCRIPT_OUTDATED = isSheet() && num(j.scriptVersion) < 4; SOURCE_META = { ghlLocationId: j.ghlLocationId, ghlPipelineId: j.ghlPipelineId, htsMetaAccount: j.htsMetaAccount }; applyTeamKeys(j.teamKeys);
-      setMe(j.me && j.me.dept ? j.me : { id: "", name: "", dept: "admin" }); LOGINS = Array.isArray(j.logins) ? j.logins : null;
+      setMe(j.me && j.me.dept ? j.me : { id: "", name: "", dept: "admin" }); LOGINS = Array.isArray(j.logins) ? j.logins : null; SIGNUPS = Array.isArray(j.signups) ? j.signups : [];
       if (ME && ME.id) { try { localStorage.setItem("dt_acting", ME.id); } catch (e) {} }
       persistLocal();
       SHEET_FRESH = true;
@@ -653,7 +653,7 @@ function pageDashboard() {
   const happenedPct = calls.length ? Math.round((cc("held") / calls.filter((c) => c.status !== "scheduled").length || 0) * 100) : null;
   const att = attentionItems();
   const perf = effectivePerformance(DB, null);
-  return `${needsSetupNotice()}
+  return `${needsSetupNotice()}${signupsNotice()}
   <div class="head"><div><h1>Agency overview</h1><p class="sub">All clients together. Click any client for their own view.</p></div><button class="primary" onclick="editClient()">+ Add client</button></div>
   <div class="dash-h">At a glance</div>
   ${(() => { dgroup("dash", "At a glance");
@@ -2487,6 +2487,17 @@ function pageLogin() {
   <form onsubmit="event.preventDefault();requestReset()"><label class="q" for="login_user">Email or user name</label><input type="text" id="login_user" autocomplete="username" value="${h(UI.lastUser || "")}">
   <button class="primary wide" type="submit">Email me a reset link</button></form>
   <p id="login_err" class="auth-err"></p><p class="auth-foot"><a href="javascript:void 0" onclick="UI.forgot=false;render()">Back to log in</a></p></div></div>`;
+  if (UI.signupDone) return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>Request sent</h1><p class="muted">${h(UI.signupDone)}</p>
+  <button class="primary wide" onclick="UI.signupDone='';render()">Back to log in</button></div></div>`;
+  if (UI.signup) return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>Create your login</h1><p class="muted">No invite email needed. An admin approves you before you can get in.</p>
+  <div id="g_btn" class="g-btn"></div><div id="g_or" class="auth-or" hidden><span>or</span></div>
+  <form method="post" action="#" onsubmit="event.preventDefault();signUp()">
+  <label class="q" for="su_full">Your full name</label><input type="text" id="su_full" autocomplete="name" maxlength="50">
+  <label class="q" for="su_name">Pick a user name</label><input type="text" id="su_name" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="30">
+  <label class="q" for="su_pw">Password <span class="muted">(at least 8 characters)</span></label><input type="password" id="su_pw" name="new-password" autocomplete="new-password">
+  <label class="q" for="su_pw2">Type it again</label><input type="password" id="su_pw2" autocomplete="new-password">
+  <button class="primary wide" type="submit">Sign up</button></form>
+  <p id="login_err" class="down auth-err"></p><p class="auth-foot">Already have a login? <a href="javascript:void 0" onclick="UI.signup=false;render()">Log in</a></p></div></div>`;
   return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>Welcome back</h1><p class="muted">Log in to see your team's work.</p>
   <div id="g_btn" class="g-btn"></div><div id="g_or" class="auth-or" hidden><span>or</span></div>
   <form id="login_form" method="post" action="#" onsubmit="event.preventDefault();personalLogin()">
@@ -2495,21 +2506,24 @@ function pageLogin() {
   <input type="password" id="team_pw" name="password" autocomplete="current-password">
   <button class="primary wide" type="submit">Log in</button></form>
   <p id="login_err" class="down auth-err"></p>
-  <p class="auth-foot">New to the team? Ask an admin to send you an invite email. · <a href="javascript:void 0" onclick="UI.adminLogin=true;render()">Admin login</a></p></div></div>`;
+  <p class="auth-foot"><span id="new_here">${newHere()}</span> · <a href="javascript:void 0" onclick="UI.adminLogin=true;render()">Admin login</a></p></div></div>`;
 }
+// The sign-up link shows once the Apps Script behind the page has it (script version 9).
+function newHere() { return LOGIN_CFG && LOGIN_CFG.signup ? `New to the team? <a href="javascript:void 0" onclick="UI.signup=true;render()"><b>Sign up</b></a>` : "New to the team? Ask an admin to send you an invite email."; }
 // Focus the first empty box and, when an admin has set it up, show the Google button.
 let LOGIN_CFG = null;
 async function afterLoginRender() {
-  setTimeout(() => { const u = document.getElementById("login_user"), p = document.getElementById("team_pw"); const f = u && !u.value ? u : p || u; if (f) f.focus(); });
-  if (UI.adminLogin || UI.forgot || !CONN.url) return;
+  setTimeout(() => { const u = document.getElementById("login_user") || document.getElementById("su_full"), p = document.getElementById("team_pw"); const f = u && !u.value ? u : p || u; if (f) f.focus(); });
+  if (UI.adminLogin || UI.forgot || UI.signupDone || !CONN.url) return;
   if (LOGIN_CFG === null) { try { const r = await fetch(CONN.url + "?action=loginConfig"); LOGIN_CFG = await r.json(); } catch (e) { LOGIN_CFG = {}; } }
+  const nh = document.getElementById("new_here"); if (nh) nh.innerHTML = newHere();
   if (LOGIN_CFG && LOGIN_CFG.googleClientId) showGoogleButton(LOGIN_CFG.googleClientId);
 }
 function showGoogleButton(clientId) {
   const draw = () => {
     const el = document.getElementById("g_btn"); const g = window.google; if (!el || !g || !g.accounts) return;
     g.accounts.id.initialize({ client_id: clientId, callback: (r) => googleLogin(r.credential), ux_mode: "popup" });
-    g.accounts.id.renderButton(el, { theme: "outline", size: "large", text: "continue_with", width: Math.min(360, el.clientWidth || 360) });
+    g.accounts.id.renderButton(el, { theme: "outline", size: "large", text: UI.signup ? "signup_with" : "continue_with", width: Math.min(360, el.clientWidth || 360) });
     const or = document.getElementById("g_or"); if (or) or.hidden = false;
   };
   if (window.google && window.google.accounts) return draw();
@@ -2538,7 +2552,21 @@ async function googleLogin(credential) {
   loginErr("Signing you in…", true);
   let j; try { j = await postPublic({ action: "googleLogin", credential }); } catch (e) { return loginErr("Couldn't reach the tracker (" + e.message + ")."); }
   if (!j.ok) return loginErr(oldScriptMsg(j.error) || "Google sign-in didn't work");
+  if (j.pending) return signupSent(j);
   await finishLogin(j, null);
+}
+function signupSent(j) { UI.signup = false; UI.signupDone = j.message || "An admin has to approve you before you can log in."; render(); }
+async function signUp() {
+  const v = (id) => ((document.getElementById(id) || {}).value || "");
+  const name = v("su_full").trim(), username = v("su_name").trim().toLowerCase(), password = v("su_pw");
+  if (name.length < 2) return loginErr("Enter your full name.");
+  if (!/^[a-z0-9._-]{3,30}$/.test(username)) return loginErr("User name: 3 to 30 letters, numbers, dots, dashes or underscores.");
+  if (password.length < 8) return loginErr("Use at least 8 characters for the password.");
+  if (password !== v("su_pw2")) return loginErr("The two passwords don't match.");
+  loginErr("Sending…", true);
+  let j; try { j = await postPublic({ action: "signUp", name, username, password }); } catch (e) { return loginErr("Couldn't reach the tracker (" + e.message + "). Check your internet and try again."); }
+  if (!j.ok) return loginErr(oldScriptMsg(j.error) || "Couldn't sign you up");
+  UI.lastUser = username; signupSent(j);
 }
 async function requestReset() {
   const user = ((document.getElementById("login_user") || {}).value || "").trim(); if (!user) return loginErr("Enter your email or user name.");
@@ -2584,12 +2612,38 @@ async function changeMyPassword() {
     await api({ action: "changeMyPassword", oldPassword: v.old, newPassword: v.pw }); toast("Password changed");
   });
 }
-let LOGINS = null;
+let LOGINS = null, SIGNUPS = []; // SIGNUPS: people who signed up on the login page and wait for an admin
+function signupsNotice() { return isSheet() && isAdmin() && SIGNUPS.length ? `<div class="notice warn"><b>${SIGNUPS.length} ${SIGNUPS.length === 1 ? "person is" : "people are"} waiting for access:</b> ${SIGNUPS.map((r) => h(r.name)).join(", ")}. <a href="#/settings">Approve or reject in Settings → Team & access</a></div>` : ""; }
+function signupsPanel(users) {
+  if (!SIGNUPS.length) return "";
+  return `<h3 style="margin-top:22px">Waiting for approval (${SIGNUPS.length})</h3>
+    <p class="muted small">These people signed up on the login page. They see nothing until you approve them. Only approve someone you know: anyone with the link can type any name.</p>
+    <div class="tbl-wrap"><table class="t compact"><thead><tr><th>Person</th><th>Who is it?</th><th>Department</th><th></th></tr></thead><tbody>
+    ${SIGNUPS.map((r) => `<tr><td><b>${h(r.name)}</b><div class="muted small">${r.email ? "Google: " + h(r.email) : "User name: " + h(r.username)} · ${h(fmtDate(String(r.at).slice(0, 10)))}</div></td>
+      <td><select id="who_${h(r.id)}"><option value="">New person</option>${users.map((u) => `<option value="${h(u.id)}">${h(u.name)}</option>`).join("")}</select></td>
+      <td><select id="dept_${h(r.id)}"><option value="">Pick one…</option>${DEPARTMENTS.map((d) => `<option value="${d.key}">${h(d.label)}</option>`).join("")}</select></td>
+      <td class="actbtns"><button class="sm primary" onclick="approveSignup('${h(r.id)}')">Approve</button><button class="sm" onclick="rejectSignup('${h(r.id)}')">Reject</button></td></tr>`).join("")}
+    </tbody></table></div>`;
+}
+async function approveSignup(id) {
+  const r = SIGNUPS.find((x) => x.id === id) || {}, userId = document.getElementById("who_" + id).value, dept = document.getElementById("dept_" + id).value;
+  if (!dept) return toast("Pick a department first.", true);
+  const who = userId ? userLabel(S.users, userId) : r.name;
+  if (!confirm(`Give ${who} access as ${deptLabel(dept)}?` + (userId && r.email ? ` Their email on the team list becomes ${r.email}.` : ""))) return;
+  try { await api({ action: "approveSignup", id, dept, userId }); } catch (e) { return toast(e.message, true); }
+  await loadAll(); rerender(); toast(who + " can log in now");
+}
+async function rejectSignup(id) {
+  const r = SIGNUPS.find((x) => x.id === id) || {};
+  if (!confirm(`Reject ${r.name}'s sign-up? They don't get in, and can sign up again.`)) return;
+  try { SIGNUPS = (await api({ action: "rejectSignup", id })).signups || []; } catch (e) { return toast(e.message, true); }
+  rerender(); toast("Rejected");
+}
 // Admin: department per team member and their personal password (set here, kept hashed in the Apps Script only).
 function teamLoginsPanel() {
   const users = (S.users || []).filter((u) => u.active !== false && u.active !== "false");
   const acc = accessMap(S);
-  return `<h3 style="margin-top:22px">Team logins</h3>
+  return `${signupsPanel(users)}<h3 style="margin-top:22px">Team logins</h3>
     <p class="muted small">Give each person a department, then press <b>Email invite</b>. They get an email with their user ID and a link to choose their own user name and password (the link works for 7 days). They see only their department's pages; admins see everything. Passwords are stored hashed in the Apps Script, never in the Sheet or this page. ${LOGINS === null ? "<b>The Apps Script needs the new version deployed before logins work.</b>" : ""}</p>
     <div class="tbl-wrap"><table class="t compact"><thead><tr><th>Person</th><th>Department</th><th>Login</th><th></th></tr></thead><tbody>
     ${users.map((u) => { const has = (LOGINS || []).includes(u.id); return `<tr><td><b>${h(u.name)}</b><div class="muted small">${u.email ? h(u.email) : "No email yet: add it in Users directory above"}</div></td>
@@ -2630,7 +2684,7 @@ async function removeUserLogin(uid) {
   const r = await api({ action: "removeUserLogin", userId: uid }); LOGINS = r.logins || LOGINS; toast("Login removed"); rerender();
 }
 function pageNoLink() {
-  return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>Open your invite link</h1><p class="muted">To get in, open the invite email an admin sent you and press the link in it. Already set up? Open the team link once (it ends in <code>#join=…</code>) and log in.</p>
+  return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>Open your invite link</h1><p class="muted">To get in, open the invite email an admin sent you and press the link in it. No invite? Open the team link once (it ends in <code>#join=…</code>), then log in or sign up.</p>
   <p class="auth-foot"><a href="javascript:void 0" onclick="localStorage.setItem('dt_local_ok','1');render()">Use the tracker on this browser only</a> · <a href="#/settings">Settings</a></p></div></div>`;
 }
 async function teamLogin() {
