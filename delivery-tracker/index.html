@@ -490,6 +490,11 @@ button.wide { width: 100%; margin-top: 20px; padding: 11px 16px; }
 .g-btn:empty { display: none; }
 .auth-or { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12.5px; margin: 16px 0 0; }
 .auth-or::before, .auth-or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.auth-or[hidden] { display: none; }
+/* login, invite and "open the team link" screens: no side menu, card in the middle */
+body.authmode { padding-left: 0; }
+body.authmode .sidebar, body.authmode .menubtn { display: none !important; }
+body.authmode main { max-width: none; }
 
 </style>
 </head>
@@ -2529,7 +2534,7 @@ const ROUTES = {
 };
 function route() { const p = location.hash.replace(/^#\/?/, "").split("/"); return { name: p[0] || "", arg: decodeURIComponent(p[1] || "") }; }
 // The menu (and the phone "Menu" button) is hidden on the login and "open the team link" screens.
-function navVisible(on) { ["nav", "acting"].map((id) => document.getElementById(id)).concat([...document.querySelectorAll(".menubtn")]).forEach((el) => el && (el.style.visibility = on ? "" : "hidden")); }
+function navVisible(on) { document.body.classList.toggle("authmode", !on); ["nav", "acting"].map((id) => document.getElementById(id)).concat([...document.querySelectorAll(".menubtn")]).forEach((el) => el && (el.style.visibility = on ? "" : "hidden")); }
 // Shrink the side menu to icons only (remembered on this browser).
 function toggleSide() { const min = document.body.classList.toggle("side-min"); try { localStorage.setItem("dt_side", min ? "min" : ""); } catch (e) {} }
 function render() {
