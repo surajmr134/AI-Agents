@@ -103,7 +103,10 @@ function persistLocal() { if (!isSheet()) localStorage.setItem("dt_db_idb", "1")
 function flushLocal() { if (_persistT) { clearTimeout(_persistT); _persistT = null; writeLocal(isSheet() ? "dt_cache" : "dt_db", DB); } }
 
 // ---- Writes to the Google Sheet happen in the background, in order, with retries. The page never waits for them. ----
-const SYNC = { q: [], busy: false, tries: 0, lastError: "" };
+// BASE: every row as last loaded from (or saved to) the Sheet. Saves send only the fields that differ from it.
+const SYNC = { q: [], busy: false, tries: 0, lastError: "", queued: 0, clash: false, reload: false };
+const BASE = {};
+function setBase(db) { TABLE_NAMES.forEach((t) => { BASE[t] = new Map((db[t] || []).map((r) => [String(r.id), r])); }); }
 function syncBadge() {
   const el = document.getElementById("conn"); if (!el || !isSheet()) return;
   const n = SYNC.q.length;
@@ -114,7 +117,8 @@ function syncBadge() {
 function queueSheet(job) {
   const last = SYNC.q[SYNC.q.length - 1];
   // ticking many boxes quickly: join into one request
-  if (last && last !== SYNC.inFlight && job.action === "bulk" && last.action === "bulk" && last.table === job.table && last.records.length + job.records.length <= 400) last.records = last.records.concat(job.records);
+  SYNC.queued++;
+  if (last && last !== SYNC.inFlight && !job.atomic && !last.atomic && job.action === "bulk" && last.action === "bulk" && last.table === job.table && last.records.length + job.records.length <= 400) { last.records = last.records.concat(job.records); last.was = last.was.concat(job.was); }
   else SYNC.q.push(job);
   SYNC.lastError = ""; syncBadge(); runQueue();
 }
@@ -122,15 +126,32 @@ async function runQueue() {
   if (SYNC.busy) return; SYNC.busy = true;
   while (SYNC.q.length) {
     const job = (SYNC.inFlight = SYNC.q[0]);
-    try { await apiNow(job); SYNC.q.shift(); SYNC.tries = 0; }
+    // a delete that only makes sense if the save before it went through (matching a Cashfree payment)
+    if (job.ifSaved && SYNC.clash) { SYNC.q.shift(); SYNC.inFlight = null; continue; }
+    try {
+      const j = await apiNow(job); SYNC.q.shift(); SYNC.tries = 0;
+      const lost = (j.conflicts || []).concat(j.gone || []); SYNC.clash = !!lost.length;
+      if (lost.length) { SYNC.reload = true; toast(clashText(job, j), true); }
+    }
     catch (e) {
       const fatal = /wrong passcode|unknown table|unknown action|sync key/i.test(e.message);
-      if (fatal || ++SYNC.tries >= 5) { SYNC.q.shift(); SYNC.tries = 0; SYNC.lastError = "Not saved to the Google Sheet: " + e.message; toast(SYNC.lastError, true); }
+      if (fatal || ++SYNC.tries >= 5) { SYNC.q.shift(); SYNC.tries = 0; SYNC.clash = true; unsaved(job); SYNC.lastError = "Not saved to the Google Sheet: " + e.message; toast(SYNC.lastError, true); }
       else { syncBadge(); await new Promise((r) => setTimeout(r, 1500 * SYNC.tries)); }
     }
     SYNC.inFlight = null; syncBadge();
   }
   SYNC.busy = false; syncBadge();
+  if (SYNC.reload) { SYNC.reload = false; loadAll().then(softRerender); } // show the other person's version
+}
+// A save that never arrived: remember the Sheet still has the old values, so saving again sends these fields again.
+function unsaved(job) {
+  if (job.action !== "bulk" || !BASE[job.table]) return;
+  job.records.forEach((r, i) => { const id = String(r.id), b = BASE[job.table]; if (!job.was[i]) b.delete(id); else if (b.has(id)) b.set(id, Object.assign({}, b.get(id), job.was[i])); });
+}
+function clashText(job, j) {
+  const id = (j.conflicts || [])[0] || (j.gone || [])[0], r = (job.records || []).find((x) => String(x.id) === id) || {};
+  const c = job.table === "clients" ? r : clientById(r.clientId), who = c && c.name ? c.name + ": " : "";
+  return who + ((j.conflicts || []).length ? "someone else changed this at the same time, so your change was not saved. The latest version is loading; check it and try again." : "someone else deleted this, so your change was not saved.");
 }
 // Reads and Sheet actions (reminders, Zoom, Meta…) first wait for pending saves, so the Sheet always sees the latest data.
 function synced() { return new Promise((res) => { const t = () => (!SYNC.q.length && !SYNC.busy ? res() : setTimeout(t, 120)); t(); }); }
@@ -174,10 +195,14 @@ async function loadAll() {
   SHEET_FRESH = false;
   if (isSheet()) {
     try {
-      await synced();
-      const r = await fetch(CONN.url + "?key=" + encodeURIComponent(CONN.key));
-      const j = await r.json();
-      if (!j.ok) throw new Error(j.error);
+      let j, n, tries = 0;
+      do { // a change saved while the data was on its way would be missing from it: load again
+        await synced(); n = SYNC.queued;
+        const r = await fetch(CONN.url + "?key=" + encodeURIComponent(CONN.key));
+        j = await r.json();
+        if (!j.ok) throw new Error(j.error);
+      } while (n !== SYNC.queued && ++tries < 4);
+      setBase(j.data);
       DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom; CASHFREE = !!j.cashfree; GHL = !!j.ghl; SCRIPT_VERSION = num(j.scriptVersion); LAST_SYNC = j.lastSync || {}; ZOOM_STATUS = j.zoomStatus || {}; TRIGGERS = Array.isArray(j.triggers) ? j.triggers : null; SCRIPT_OUTDATED = isSheet() && num(j.scriptVersion) < 4; SOURCE_META = { ghlLocationId: j.ghlLocationId, ghlPipelineId: j.ghlPipelineId, htsMetaAccount: j.htsMetaAccount }; applyTeamKeys(j.teamKeys);
       setMe(j.me && j.me.dept ? j.me : { id: "", name: "", dept: "admin" }); LOGINS = Array.isArray(j.logins) ? j.logins : null;
       if (ME && ME.id) { try { localStorage.setItem("dt_acting", ME.id); } catch (e) {} }
@@ -185,26 +210,34 @@ async function loadAll() {
       SHEET_FRESH = true;
     } catch (e) {
       if (/wrong passcode/i.test(e.message)) { const personal = ME && ME.id; CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe(null); delLocal("dt_cache"); DB = emptyDb(); setTimeout(() => toast(personal ? "Your login has ended. Please log in again." : "The team password has changed. Enter the new one.", true), 300); return; }
-      DB = Object.assign(emptyDb(), (await readLocal("dt_cache")) || {});
+      if (!SYNC.queued) { DB = Object.assign(emptyDb(), (await readLocal("dt_cache")) || {}); setBase(DB); } // else keep what is on screen: it is newer
       setTimeout(() => toast("Couldn't reach the Google Sheet (" + e.message + "). Showing the last saved copy.", true), 300);
     }
   } else DB = Object.assign(emptyDb(), (await readLocal("dt_db")) || {});
   normalise();
   if (!needsLogin()) await persistAnalyserCodes();
 }
-async function saveRecs(table, recs) {
+async function saveRecs(table, recs, opts) {
   const pos = new Map(); DB[table].forEach((r, i) => pos.set(r.id, i)); // one pass instead of searching the whole table for every row
   recs.forEach((rec) => { const i = pos.get(rec.id); if (i !== undefined) DB[table][i] = rec; else { pos.set(rec.id, DB[table].length); DB[table].push(rec); } });
   if (table === "settings") S = settingsFrom(DB);
   if (table === "meta") DB.meta = dedupeMeta(DB.meta);
   persistLocal();
-  if (isSheet()) for (let i = 0; i < recs.length; i += 400) queueSheet({ action: "bulk", table, records: recs.slice(i, i + 400) });
+  if (isSheet()) {
+    const base = BASE[table] || (BASE[table] = new Map()), out = [], was = [];
+    recs.forEach((rec) => {
+      const id = String(rec.id), old = base.get(id), ch = rowChanges(table, old, rec);
+      if (ch && !Object.keys(ch).length) return; // nothing changed
+      out.push(Object.assign({}, old, rec)); was.push(ch); base.set(id, Object.assign({}, old, rec));
+    });
+    for (let i = 0; i < out.length; i += 400) queueSheet(Object.assign({ action: "bulk", table, records: out.slice(i, i + 400), was: was.slice(i, i + 400) }, opts));
+  }
   return true;
 }
 async function save(table, rec) { return saveRecs(table, [rec]); }
-async function remove(table, id) {
+async function remove(table, id, opts) {
   DB[table] = DB[table].filter((r) => r.id !== id); persistLocal();
-  if (isSheet()) queueSheet({ action: "delete", table, id });
+  if (isSheet()) { if (BASE[table]) BASE[table].delete(String(id)); queueSheet(Object.assign({ action: "delete", table, id }, opts)); }
 }
 async function saveSettings() {
   await save("settings", { id: "main", json: JSON.stringify(S) });
@@ -1726,7 +1759,7 @@ function htsCashBlock() {
   const overdue = pays.filter((p) => paymentOutstanding(p) > 0 && p.dueDate && normDate(p.dueDate) < TODAY);
   const minCf = num(S.cashfreeMinAmount === undefined || S.cashfreeMinAmount === "" ? 5000 : S.cashfreeMinAmount);
   // Same rule as the Payments page list, so both pages show the same number.
-  const unmatched = DB.payments.filter((p) => !p.clientId && /^p_cf_/.test(p.id) && p.kind !== "ignored" && num(p.amount) >= minCf).length;
+  const unmatched = DB.payments.filter((p) => cashfreeWaiting(p, minCf)).length;
   const weekKeys = lastKeys("week", 12, wk), monthKeys = lastKeys("month", 12, mo);
   const cfLine = isSheet() ? (CASHFREE ? `Cashfree is connected: the Google Sheet pulls every successful payment each hour and marks it against the client's fees.` : `Cashfree isn't connected yet. It needs CASHFREE_CLIENT_ID and CASHFREE_CLIENT_SECRET in Apps Script → Project settings → Script properties (never in this site).`) : `Connect the Google Sheet in Settings to pull Cashfree payments.`;
   return `<div class="section"><h2>Cash collected</h2><span class="muted small">all client payments: Cashfree and the ones added by hand</span></div>
@@ -2219,12 +2252,12 @@ async function syncCashfreeNow() {
 }
 function cashfreePanel() {
   const minCf = num(S.cashfreeMinAmount === undefined || S.cashfreeMinAmount === "" ? 5000 : S.cashfreeMinAmount);
-  const un = DB.payments.filter((p) => !p.clientId && /^p_cf_/.test(p.id) && p.kind !== "ignored" && num(p.amount) >= minCf);
-  const note = isSheet() ? (CASHFREE ? "Cashfree is connected: every successful payment is pulled in each hour and marked against the client's unpaid charges (matched by email, phone, then name)." : "Connect Cashfree: add CASHFREE_CLIENT_ID and CASHFREE_CLIENT_SECRET in Apps Script → Project settings → Script properties (see the README).") : "";
+  const un = DB.payments.filter((p) => cashfreeWaiting(p, minCf));
+  const note = isSheet() ? (CASHFREE ? "Cashfree is connected: every successful payment is pulled in each hour and marked against the client's unpaid charges (matched by email, phone, then exact name)." : "Connect Cashfree: add CASHFREE_CLIENT_ID and CASHFREE_CLIENT_SECRET in Apps Script → Project settings → Script properties (see the README).") : "";
   if (!un.length) return note ? `<p class="small muted" style="margin:6px 0 14px">${note}</p>` : "";
   const opts = clientOptions().map(([id, n]) => `<option value="${h(id)}">${h(n)}</option>`).join("");
   return `<p class="small muted" style="margin:6px 0 10px">${note}</p><div class="panel" style="margin:0 0 18px"><h2 style="margin-top:0">Cashfree payments to match (${un.length})</h2><p class="help">These came in through Cashfree but the email/phone isn't on any client. Pick the client: the money is marked against their unpaid charges, and next time their email/phone is saved so it matches on its own. Payments under ${fmtMoney(minCf)} are skipped (change it in Settings); pick "Ignore" for anything else that isn't a client fee.</p>
-  <div class="tbl-wrap"><table class="t"><thead><tr><th>Date</th><th>Paid by</th><th class="n">Amount</th><th>Client</th></tr></thead><tbody>${un.map((p) => `<tr><td>${fmtDate(p.paidDate)}</td><td>${h(p.description.replace(/^Cashfree payment from /, ""))}</td><td class="n">${fmtMoney(num(p.amount))}</td><td><select style="width:auto;max-width:320px" onchange="assignCashfree('${h(p.id)}',this.value)"><option value="">Choose…</option><option value="__new">+ New client (fills in their details)</option><option value="__ignore">Ignore (not a client payment)</option>${opts}</select></td></tr>`).join("")}</tbody></table></div></div>`;
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Date</th><th>Paid by</th><th class="n">Amount</th><th>Client</th></tr></thead><tbody>${un.map((p) => `<tr><td>${fmtDate(p.paidDate)}</td><td>${h(p.description.replace(/^Cashfree payment from /, ""))}${cashfreeSuggestion(p) ? `<div class="small muted">Similar name: ${h(cashfreeSuggestion(p))}. Check before you pick.</div>` : ""}</td><td class="n">${fmtMoney(num(p.amount))}</td><td><select style="width:auto;max-width:320px" onchange="assignCashfree('${h(p.id)}',this.value)"><option value="">Choose…</option><option value="__new">+ New client (fills in their details)</option><option value="__ignore">Ignore (not a client payment)</option>${opts}</select></td></tr>`).join("")}</tbody></table></div></div>`;
 }
 async function assignCashfree(pid, cid) {
   if (cid === "__new") {
@@ -2239,9 +2272,10 @@ async function assignCashfree(pid, cid) {
   const who = p.description.replace(/^Cashfree payment from /, "").split(" · ");
   const email = who.find((x) => /@/.test(x)) || "", phone = who.find((x) => /\d{10}/.test(x.replace(/\D/g, ""))) || "";
   const t = { id: pid.replace(/^p_cf_/, ""), amount: num(p.amount), date: normDate(p.paidDate), name: who[0], email, phone, orderId: ((p.notes || "").match(/order ([^)]+)\)/) || [])[1] || "", mode: "", clientId: cid };
-  await remove("payments", pid);
-  const r = cashfreeApply(DB, [t], S);
-  if (r.payments.length) await saveRecs("payments", r.payments);
+  // Save the fee first and delete the waiting row only if that worked, so the payment can't disappear.
+  const r = cashfreeApply(Object.assign({}, DB, { payments: DB.payments.filter((x) => x.id !== pid) }), [t], S);
+  if (r.payments.length) await saveRecs("payments", r.payments, { atomic: true });
+  if (r.payments.length && !r.payments.some((x) => x.id === pid)) await remove("payments", pid, { ifSaved: true });
   const upd = {}; if (email && !c.email) upd.email = email; if (phone && !c.phone) upd.phone = phone;
   if (Object.keys(upd).length) await save("clients", Object.assign({}, c, upd));
   toast(`${fmtMoney(t.amount)} marked as paid by ${c.name}`); rerender();
@@ -2719,7 +2753,7 @@ function importJson() {
       DB.clients = DB.clients.filter((c) => keep.has(c.id));
       for (const t of TABLE_NAMES) if (t !== "clients" && t !== "settings") DB[t] = DB[t].filter((r) => !r.clientId || keep.has(r.clientId));
       persistLocal();
-      if (isSheet()) queueSheet({ action: "replaceClients", keep: [...keep] });
+      if (isSheet()) { queueSheet({ action: "replaceClients", keep: [...keep] }); SYNC.reload = true; }
     }
     normalise(); render(); toast(keep ? `Client list replaced: ${keep.size} clients, ${gone.length} removed` : "Restored");
   };
@@ -3097,7 +3131,7 @@ async function addWhatsappCharges() { const wa = whatsappCharges(DB, S, TODAY); 
   // Open instantly from the copy in this browser, then refresh from the Google Sheet in the background.
   const cached = isSheet() && CONN.key ? await readLocal("dt_cache") : null;
   if (cached && cached.clients) {
-    DB = Object.assign(emptyDb(), cached); normalise(); render();
+    DB = Object.assign(emptyDb(), cached); setBase(DB); normalise(); render();
     const el = document.getElementById("conn"); if (el) { el.textContent = "● Updating…"; el.className = "saving"; }
     await loadAll(); if (needsLogin()) render(); else softRerender(); syncBadge();
   } else { await loadAll(); render(); }

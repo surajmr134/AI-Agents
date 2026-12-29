@@ -81,6 +81,24 @@ function setup() {
 
 function showPasscode() { alertUi("Passcode: " + props().getProperty("PASSCODE")); }
 
+// ---------- one writer at a time ----------
+// Every write to a table goes through this lock, from the page and from the timed jobs alike. Jobs fetch from Zoom, Meta,
+// Cashfree... first and take the lock only to read, change and write the Sheet.
+var LOCK_HELD = false;
+function withLock(fn) {
+  if (LOCK_HELD) return fn();
+  var l = LockService.getScriptLock(); l.waitLock(30000); LOCK_HELD = true;
+  try { return fn(); } finally { try { SpreadsheetApp.flush(); } finally { LOCK_HELD = false; l.releaseLock(); } }
+}
+// The same lock for doPost, which takes and releases it by hand.
+function requestLock() {
+  var l = LockService.getScriptLock();
+  return {
+    waitLock: function (ms) { l.waitLock(ms); LOCK_HELD = true; },
+    releaseLock: function () { if (!LOCK_HELD) return; try { SpreadsheetApp.flush(); } finally { LOCK_HELD = false; l.releaseLock(); } },
+  };
+}
+
 // ---------- table storage ----------
 function sheetFor(t) {
   if (!SCHEMA[t]) throw new Error("Unknown table " + t);
@@ -104,30 +122,64 @@ function readTable(t) {
   });
 }
 function readAll() { var db = {}; TABLES.forEach(function (t) { db[t] = readTable(t); }); db.meta = dedupeMeta(db.meta); return db; }
+function readSome(names) { var db = {}; names.forEach(function (t) { db[t] = readTable(t); }); return db; }
 function toRow(h, rec) { return h.map(function (k) { var v = rec[k]; if (v === undefined || v === null) return ""; if (typeof v === "object") return JSON.stringify(v); return v; }); }
 
-function upsertMany(t, recs) {
-  if (!recs.length) return 0;
+// The script's own jobs: write whole rows.
+function upsertMany(t, recs) { return saveRows(t, recs).n; }
+// Saves records. was (from the page): one entry per record, null for a new record or {field: value it had when loaded};
+// then only those fields are written, and a record someone else changed in the same fields meanwhile is left alone and
+// reported in conflicts (or gone, if it was deleted). atomic: write nothing if any record can't be saved.
+// Without was, the whole row is written.
+function saveRows(t, recs, was, atomic) { return withLock(function () { return saveRows_(t, recs, was, atomic); }); }
+function saveRows_(t, recs, was, atomic) {
+  var out = { n: 0, conflicts: [], gone: [] };
+  if (!recs.length) return out;
+  if (was && was.length !== recs.length) throw new Error("Bad save request");
   var sh = sheetFor(t);
   var h = headers(sh);
   var missing = SCHEMA[t].filter(function (c) { return h.indexOf(c) < 0; });
   if (missing.length) { sh.getRange(1, h.length + 1, 1, missing.length).setValues([missing]).setFontWeight("bold").setBackground("#14172f").setFontColor("#ffffff"); h = h.concat(missing); }
-  var last = sh.getLastRow();
-  var ids = last > 1 ? sh.getRange(2, 1, last - 1, 1).getValues().map(function (r) { return String(r[0]); }) : [];
-  var index = {}; ids.forEach(function (id, i) { index[id] = i + 2; });
-  var appends = [];
-  recs.forEach(function (rec) {
+  var last = sh.getLastRow(), first = last + 1, idCol = Math.max(0, h.indexOf("id"));
+  var rows = last > 1 ? sh.getRange(2, 1, last - 1, was ? h.length : 1).getValues() : [];
+  var index = {}; rows.forEach(function (r, i) { index[String(r[was ? idCol : 0])] = i; });
+  var appends = [], added = {}, touched = {};
+  recs.forEach(function (rec, i) {
     if (!rec.id) throw new Error("Record without id");
-    var row = toRow(h, rec);
-    if (index[rec.id]) sh.getRange(index[rec.id], 1, 1, h.length).setValues([row]);
-    else { appends.push(row); index[rec.id] = -1; }
+    var id = String(rec.id), at = index[id], extra = added[id];
+    if (!was) {
+      var row = toRow(h, rec);
+      if (at !== undefined) touched[at] = { row: row, from: 0, to: h.length - 1 };
+      else if (extra !== undefined) appends[extra] = row;
+      else { added[id] = appends.length; appends.push(row); }
+      out.n++; return;
+    }
+    var now = at !== undefined ? rows[at] : extra !== undefined ? appends[extra] : null, cur = null;
+    if (now) { cur = {}; h.forEach(function (k, c) { cur[k] = now[c]; }); }
+    var plan = planSave(t, cur, rec, was[i]);
+    if (plan.status === "conflict") { out.conflicts.push(id); return; }
+    if (plan.status === "gone") { out.gone.push(id); return; }
+    out.n++;
+    if (plan.status === "new") { added[id] = appends.length; appends.push(toRow(h, rec)); return; }
+    if (plan.status === "same") return;
+    var vals = toRow(h, plan.set);
+    h.forEach(function (k, c) {
+      if (!Object.prototype.hasOwnProperty.call(plan.set, k)) return;
+      now[c] = vals[c];
+      if (at === undefined) return;
+      var w = touched[at] || (touched[at] = { row: now, from: c, to: c });
+      w.from = Math.min(w.from, c); w.to = Math.max(w.to, c);
+    });
   });
-  if (appends.length) sh.getRange(sh.getLastRow() + 1, 1, appends.length, h.length).setValues(appends);
-  return recs.length;
+  if (atomic && (out.conflicts.length || out.gone.length)) { out.n = 0; return out; }
+  Object.keys(touched).forEach(function (i) { var w = touched[i]; sh.getRange(Number(i) + 2, w.from + 1, 1, w.to - w.from + 1).setValues([w.row.slice(w.from, w.to + 1)]); });
+  if (appends.length) sh.getRange(first, 1, appends.length, h.length).setValues(appends);
+  return out;
 }
 function deleteRow(t, id) { deleteRowAt(t, id); }
 // Delete many rows in one pass (bottom-up, grouping neighbouring rows).
-function deleteRowsWhere(t, keep) {
+function deleteRowsWhere(t, keep) { return withLock(function () { return deleteRowsWhere_(t, keep); }); }
+function deleteRowsWhere_(t, keep) {
   var sh = sheetFor(t); var last = sh.getLastRow(); if (last < 2) return 0;
   var hd = headers(sh), vals = sh.getRange(2, 1, last - 1, hd.length).getValues(), n = 0;
   for (var i = vals.length - 1; i >= 0; i--) {
@@ -138,7 +190,8 @@ function deleteRowsWhere(t, keep) {
   }
   return n;
 }
-function deleteRowAt(t, id) {
+function deleteRowAt(t, id) { withLock(function () { deleteRowAt_(t, id); }); }
+function deleteRowAt_(t, id) {
   var sh = sheetFor(t); var last = sh.getLastRow(); if (last < 2) return;
   var ids = sh.getRange(2, 1, last - 1, 1).getValues();
   for (var i = ids.length - 1; i >= 0; i--) if (String(ids[i][0]) === String(id)) sh.deleteRow(i + 2);
@@ -281,7 +334,8 @@ function setUserPassword(uid, pw, dropSessions) {
   props().setProperty("USER_LOGINS", JSON.stringify(store));
   if (dropSessions) { var all = sessionStore(); for (var t in all) if (all[t] && all[t].u === uid) delete all[t]; props().setProperty("SESSIONS", JSON.stringify(all)); }
 }
-function patchClients(updates) {
+function patchClients(updates) { return withLock(function () { return patchClients_(updates); }); }
+function patchClients_(updates) {
   var sh = sheetFor("clients"), h = headers(sh), last = sh.getLastRow(); if (last < 2) return 0;
   var ids = sh.getRange(2, 1, last - 1, 1).getValues().map(function (r) { return String(r[0]); });
   var n = 0;
@@ -297,7 +351,8 @@ function analyserToday() {
   var S = settingsFrom({ settings: readTable("settings") });
   return todayStr(S);
 }
-function ensureAnalyserCodes() {
+function ensureAnalyserCodes() { return withLock(ensureAnalyserCodes_); }
+function ensureAnalyserCodes_() {
   var rows = readTable("clients");
   var used = usedAnalyserCodes(rows);
   var dirty = [];
@@ -389,10 +444,7 @@ function logCallAnalyserApi(q) {
   return { ok: true, allowed: true, id: row.id, client_id: row.client_id };
 }
 function withAnalyserLock(fn) {
-  var lock = LockService.getScriptLock();
-  lock.waitLock(20000);
-  try { return fn(); }
-  finally { try { lock.releaseLock(); } catch (e) {} }
+  return withLock(fn);
 }
 
 function doGet(e) {
@@ -411,7 +463,7 @@ function doGet(e) {
       ok: true, data: data, me: me ? { id: me.id, name: me.name, dept: who.dept } : { id: "", name: "", dept: role === "full" ? "admin" : "" },
       logins: role === "full" ? Object.keys(loginStore()) : null, metaToken: !!props().getProperty("META_TOKEN"), cashfree: !!props().getProperty("CASHFREE_CLIENT_ID"),
       zoom: !!props().getProperty("ZOOM_CLIENT_ID"), ghl: !!props().getProperty("GHL_API_TOKEN"), teamKeys: teamKeys,
-      scriptVersion: 7, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
+      scriptVersion: 8, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
       ghlLocationId: props().getProperty("GHL_LOCATION_ID") || GHL_DEFAULT_LOCATION_ID,
       ghlPipelineId: props().getProperty("GHL_PIPELINE_ID") || GHL_DEFAULT_PIPELINE_ID,
       htsMetaAccount: "act_" + htsMetaAccountId(props().getProperty("HTS_META_ACCOUNT") || HTS_META_ACCOUNT),
@@ -420,7 +472,7 @@ function doGet(e) {
 }
 
 function doPost(e) {
-  var lock = LockService.getScriptLock();
+  var lock = requestLock();
   try {
     var b = JSON.parse(e.postData.contents);
     if (b.action === "checkClientAccess" || b.action === "logCallAnalyser") {
@@ -480,7 +532,7 @@ function doPost(e) {
     if (/^fb[A-Z]/.test(String(b.action))) return json(fbAction(b)); // Foundation Builder storage (see below)
     if (b.action === "metaFunds") return json({ ok: true, n: patchClients(b.updates) });
     if (b.action === "upsert") return json({ ok: true, n: upsertMany(b.table, [b.record]) });
-    if (b.action === "bulk") return json({ ok: true, n: upsertMany(b.table, b.records || []) });
+    if (b.action === "bulk") { var sv = saveRows(b.table, b.records || [], b.was, b.atomic); return json({ ok: true, n: sv.n, conflicts: sv.conflicts, gone: sv.gone }); }
     if (b.action === "replaceClients") {
       if (role !== "full") throw new Error("Not allowed");
       var keepIds = {}; (b.keep || []).forEach(function (id) { keepIds[String(id)] = 1; });
@@ -522,11 +574,13 @@ function doPost(e) {
 function todayStr(S) { return Utilities.formatDate(new Date(), S.timezone || Session.getScriptTimeZone(), "yyyy-MM-dd"); }
 
 function runReminders() {
+  withLock(function () {
+    var d = readSome(["clients", "payments", "settings"]), s = settingsFrom(d);
+    upsertMany("payments", whatsappCharges(d, s, todayStr(s)));
+  });
   var db = readAll();
   var S = settingsFrom(db);
   var today = todayStr(S);
-  var wa = whatsappCharges(db, S, today);
-  if (wa.length) { upsertMany("payments", wa); db.payments = (db.payments || []).concat(wa); }
   var list = computeReminders(db, today, S);
   var log = [], sent = 0, skipped = 0;
   list.forEach(function (r) {
@@ -761,8 +815,8 @@ function repairTeamMatches(db, S, isTeam) {
       if (!left.length) { deleteRow("sessions", x.id); (db.attendance || []).forEach(function (a) { if (a.sessionId === x.id) deleteRow("attendance", a.id); }); return; }
     }
     var call = (db.calls || []).filter(function (c) { return c.id === "zcall_" + x.id; })[0];
-    if (call && left.length === 1 && call.clientId !== left[0][2]) upsertMany("calls", [Object.assign({}, call, { clientId: left[0][2] })]);
-    upsertMany("sessions", [Object.assign({}, x, { people: JSON.stringify(list) })]);
+    if (call && left.length === 1 && call.clientId !== left[0][2]) saveRows("calls", [{ id: call.id, clientId: left[0][2] }], [{ clientId: call.clientId }]);
+    saveRows("sessions", [{ id: x.id, people: JSON.stringify(list) }], [{ people: x.people }]);
   });
   return n;
 }
@@ -846,10 +900,12 @@ function syncCashfree(force) {
       } while (cursor && (j.data || []).length && ++guard < 20);
     }
   }
-  var db0 = readAll(), S0 = settingsFrom(db0), min = num(S0.cashfreeMinAmount);
+  return withLock(function () { // read, match and write in one go, so a payment the team marks meanwhile isn't undone
+  var need = ["clients", "payments", "settings", "hts_bookings", "hts_leads", "hts_cashfree"];
+  var db0 = readSome(need), S0 = settingsFrom(db0), min = num(S0.cashfreeMinAmount);
   // Clear unmatched Cashfree rows below the minimum (they are lead / workshop purchases, not client fees).
-  var cleared = deleteRowsWhere("payments", function (p) { return !(/^p_cf_/.test(String(p.id)) && !p.clientId && p.kind !== "ignored" && num(p.amount) < min); });
-  if (cleared) db0 = readAll();
+  var cleared = deleteRowsWhere("payments", function (p) { return !(/^p_cf_/.test(String(p.id)) && !p.clientId && p.kind !== "ignored" && !cashfreeWaiting(p, min)); });
+  if (cleared) db0 = readSome(need);
   var r2 = cashfreeApply(db0, txns, S0);
   if (r2.payments.length) upsertMany("payments", r2.payments);
   // Every successful payment (₹47 lead purchases included) also goes to hts_cashfree, so the HTS dashboard's
@@ -858,19 +914,20 @@ function syncCashfree(force) {
   if (hc.length) upsertMany("hts_cashfree", hc);
   props().setProperty("CF_LAST", to.toISOString());
   return { payments: txns.length, matched: r2.matched, unmatched: r2.unmatched, updated: r2.payments.length, rows: raw, cleared: cleared, min: min, kinds: kinds, sources: used, from: iso(from).slice(0, 10), lastError: lastErr, sample: txns.length ? "" : sample };
+  });
 }
 
 // ---------- Onboarding form → new clients (every 15 minutes) ----------
 var DEFAULT_FORM_ID = "1aHr-2uq5Kg5PwIAkzPhSMADptyX8_NYzAoDDSftogl4";
 function syncForm() {
   try { if (props().getProperty("CASHFREE_CLIENT_ID")) syncCashfree(false); } catch (e) { Logger.log("Cashfree: " + e.message); }
-  var db = readAll();
-  var S = settingsFrom(db);
-  var tz = S.timezone || "Asia/Kolkata";
-  var done = JSON.parse(props().getProperty("FORM_DONE") || "{}");
+  var tz = settingsFrom(readSome(["settings"])).timezone || "Asia/Kolkata";
   var got;
   try { got = onboardingResponses(tz); } catch (e) { return { error: e.message }; }
   var responses = got.responses;
+  return withLock(function () {
+  var db = readSome(["clients", "milestones", "settings"]), S = settingsFrom(db);
+  var done = JSON.parse(props().getProperty("FORM_DONE") || "{}");
   var r = formIntake(db, responses, S, done, function (p, k) { return p + "_f" + String(k).replace(/[^A-Za-z0-9_]/g, "").slice(-24); });
   upsertMany("clients", r.clients);
   upsertMany("milestones", r.milestones);
@@ -879,6 +936,7 @@ function syncForm() {
   var keep = {}; Object.keys(done).slice(-400).forEach(function (k) { keep[k] = 1; });
   props().setProperty("FORM_DONE", JSON.stringify(keep));
   return { responses: responses.length, clients: r.clients.length, unmatched: got.unmatched };
+  });
 }
 function formResponsesOf(form, tz) {
   return form.getResponses().map(function (r) {

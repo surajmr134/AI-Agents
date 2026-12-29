@@ -130,7 +130,13 @@ Reminders that go out:
 
 Wording and thresholds are in Settings.
 
+## Saving at the same time
+
+The page sends only the fields someone changed, with the values those fields had when it loaded them. If another person changed the same field meanwhile, the save is refused, the page says so and loads the latest version. Changes to different fields of one record are both kept. The timed jobs use the same lock as the page. This needs script version 8 or later; with an older script the page still works, but whole rows are written as before.
+
 ## Changing the tool
+
+Never put real figures or client details in this repository, including in the sample data.
 
 Source is in `src/`: `logic.js` (shared by the page and the Apps Script), `app.js` (the page), `server.gs.js` (the Apps Script), `styles.css`, `template.html`. After editing, rebuild both outputs:
 
@@ -140,7 +146,7 @@ node delivery-tracker/build.mjs
 
 ## Cashfree payments
 
-The Sheet's script pulls every successful Cashfree payment (payment links, forms, checkout) once an hour, using Cashfree's PG Reconciliation API, and marks it against the client's unpaid charges, oldest first. Clients are matched by email, then phone, then name. Payments it can't match show up at the top of the Payments page so you can pick the client once.
+The Sheet's script pulls every successful Cashfree payment (payment links, forms, checkout) once an hour, using Cashfree's PG Reconciliation API, and marks it against the client's unpaid charges, oldest first. Clients are matched by email, then phone, then exact name (or an alias saved on the client). A name that is only similar, or shared by two clients, is never credited: the payment waits at the top of the Payments page with the similar client as a suggestion, and you pick the client.
 
 Set up once:
 1. Cashfree dashboard → Developers → API keys (Payment Gateway, **production**): generate a key pair.
