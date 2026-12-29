@@ -306,7 +306,7 @@ table.t td { vertical-align: middle; }
 .acting label { display: block; font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--gold); font-weight: 600; margin-bottom: 6px; }
 .acting select { width: 100%; background: var(--navy-2); color: #fff; border-color: rgba(255,255,255,.12); font-size: 12.5px; padding: 7px 8px; }
 body.side-min .acting { display: none; }
-.uid { font-variant-numeric: tabular-nums; font-weight: 700; color: var(--gold-dark); font-size: 12px; letter-spacing: .04em; }
+.uid { display: none; } /* internal User IDs (USR-001…) are kept in the data but not shown */
 .fn-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
 .fn-card { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 16px 16px 14px; box-shadow: var(--shadow); cursor: pointer; min-width: 0; }
 .fn-card:hover, .fn-card.on { border-color: var(--gold); box-shadow: inset 3px 0 0 var(--gold), var(--shadow); }
@@ -448,3 +448,36 @@ th.sortable.on .ar { opacity: 1; color: var(--gold-dark); }
 .seg-tabs button .n { display: inline-block; min-width: 18px; padding: 0 6px; margin-left: 6px; border-radius: 99px; background: var(--line); font-size: 11.5px; color: var(--text); }
 .seg-tabs button.on .n { background: var(--navy); color: #fff; }
 .owner-card .oc-actions { display: flex; gap: 6px; margin-top: 10px; }
+
+/* ===== v3: cleaner look (Inter, calmer surfaces) and the login screens ===== */
+body { font-family: Inter, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; font-size: 14.5px; background: #f7f8fb; font-feature-settings: "cv11", "ss01"; }
+h1 { font-size: 26px; font-weight: 700; letter-spacing: -.02em; }
+h2 { font-weight: 650; letter-spacing: -.01em; }
+.panel, .card, .tile, .chart, .tbl-wrap { border-color: #e9ebf2; box-shadow: 0 1px 2px rgba(20, 23, 47, .04); }
+.tile .v { font-weight: 650; letter-spacing: -.02em; }
+table.t th { text-transform: none; letter-spacing: 0; font-size: 12.5px; font-weight: 600; color: #5b607d; background: #fafbfd; }
+table.t td { border-bottom-color: #eef0f5; }
+table.t tbody tr:hover td { background: #fbfaf6; }
+.badge { font-weight: 600; letter-spacing: .01em; }
+.sub { font-size: 14px; }
+button, .btn { font-size: 14px; }
+.sidebar nav a { font-size: 13.5px; }
+
+.auth { min-height: calc(100vh - 80px); display: grid; place-items: center; padding: 24px 0; }
+.auth-card { width: 100%; max-width: 400px; background: #fff; border: 1px solid #e9ebf2; border-radius: 18px; padding: 30px 30px 24px; box-shadow: 0 1px 2px rgba(20, 23, 47, .04), 0 12px 40px rgba(20, 23, 47, .07); }
+.auth-card h1 { font-size: 23px; margin: 0 0 4px; }
+.auth-card > p.muted { margin: 0 0 6px; font-size: 14px; }
+.auth-brand { font-size: 12px; font-weight: 700; letter-spacing: .14em; text-transform: uppercase; color: var(--gold-dark); margin-bottom: 18px; }
+.auth-brand span { color: var(--muted); font-weight: 600; }
+.auth-card label.q { margin: 16px 0 6px; font-size: 13.5px; }
+.auth-card .q-row { display: flex; justify-content: space-between; align-items: baseline; }
+.auth-card .q-row label.q { margin-bottom: 6px; }
+.auth-card input[readonly] { background: var(--soft); color: var(--muted); }
+button.wide { width: 100%; margin-top: 20px; padding: 11px 16px; }
+.auth-err { margin: 12px 0 0; min-height: 1em; font-size: 13.5px; }
+.auth-err:empty { display: none; }
+.auth-foot { margin: 18px 0 0; padding-top: 16px; border-top: 1px solid #eef0f5; font-size: 13px; color: var(--muted); }
+.g-btn { margin-top: 18px; display: flex; justify-content: center; min-height: 0; }
+.g-btn:empty { display: none; }
+.auth-or { display: flex; align-items: center; gap: 12px; color: var(--muted); font-size: 12.5px; margin: 16px 0 0; }
+.auth-or::before, .auth-or::after { content: ""; flex: 1; border-top: 1px solid var(--line); }

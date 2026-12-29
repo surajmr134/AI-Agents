@@ -180,8 +180,8 @@ assert.equal(assigned.pendingStage, "due_today");
 const finished = L.completeAction(assigned, "USR-004", "2026-12-25T14:15:00.000Z", today);
 assert.equal(finished.done, true);
 assert.equal(finished.completedById, "USR-004");
-assert.match(L.actionAudit(finished, users), /USR-002 Pawan/);
-assert.match(L.actionAudit(finished, users), /USR-004 Joevita/);
+assert.match(L.actionAudit(finished, users), /Pawan/);
+assert.match(L.actionAudit(finished, users), /Joevita/);
 
 const sla = L.teamMetrics([
   assigned,

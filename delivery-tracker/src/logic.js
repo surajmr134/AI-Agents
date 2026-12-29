@@ -42,6 +42,7 @@ var DEFAULT_SETTINGS = {
   metaApiVersion: "v26.0",
   // Link put in the daily email to account managers.
   trackerUrl: "https://surajmr134.github.io/AI-Agents/",
+  googleClientId: "",
   // termDays: length of the plan. startsAt "first_lead" = the term starts on the client's first lead (VIP); "start" = on the start date.
   plans: [
     { name: "HTSyndicate VIP", price: 149999, termDays: 90, startsAt: "first_lead" },
@@ -1104,7 +1105,7 @@ function findUser(users, nameOrId) {
 }
 function userLabel(users, idOrName) {
   var u = findUser(users, idOrName);
-  return u ? u.id + " " + u.name : (idOrName || "–");
+  return u ? u.name : (idOrName || "–");
 }
 function pendingStage(dueDate, today, done) {
   if (truthy(done)) return { key: "done", stage: 0, label: "Completed", badge: "green", flag: "" };
