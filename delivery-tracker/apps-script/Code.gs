@@ -66,6 +66,7 @@ var DEFAULT_SETTINGS = {
   metaApiVersion: "v26.0",
   // Link put in the daily email to account managers.
   trackerUrl: "https://surajmr134.github.io/AI-Agents/",
+  googleClientId: "",
   // termDays: length of the plan. startsAt "first_lead" = the term starts on the client's first lead (VIP); "start" = on the start date.
   plans: [
     { name: "HTSyndicate VIP", price: 149999, termDays: 90, startsAt: "first_lead" },
@@ -1128,7 +1129,7 @@ function findUser(users, nameOrId) {
 }
 function userLabel(users, idOrName) {
   var u = findUser(users, idOrName);
-  return u ? u.id + " " + u.name : (idOrName || "–");
+  return u ? u.name : (idOrName || "–");
 }
 function pendingStage(dueDate, today, done) {
   if (truthy(done)) return { key: "done", stage: 0, label: "Completed", badge: "green", flag: "" };
@@ -1949,8 +1950,8 @@ function teamUsers() {
 }
 function findLoginUser(who) {
   who = String(who || "").trim(); if (!who) return null;
-  var list = teamUsers(), lw = who.toLowerCase();
-  return list.filter(function (u) { return String(u.id).toLowerCase() === lw || (u.email && String(u.email).toLowerCase() === lw); })[0]
+  var list = teamUsers(), lw = who.toLowerCase(), store = loginStore();
+  return list.filter(function (u) { return String(u.id).toLowerCase() === lw || (u.email && String(u.email).toLowerCase() === lw) || (store[u.id] && store[u.id].n && store[u.id].n === lw); })[0]
     || list.filter(function (u) { return normName(u.name) === normName(who) || normName(u.shortName) === normName(who); })[0] || null;
 }
 function loginApi(b) {
@@ -1964,17 +1965,85 @@ function loginApi(b) {
     return { ok: false, error: "That name or password isn't right." };
   }
   cache.remove(rk);
+  return newSession(u, dept);
+}
+// ---------- invites, password resets, Google sign-in ----------
+// An admin invites a team member: they get an email with a link to choose their own user name and password (7 days).
+// "Forgot password" sends the same kind of link (1 hour). Links are one-time tokens kept in Script property INVITES.
+function inviteStore() { try { return JSON.parse(props().getProperty("INVITES") || "{}"); } catch (e) { return {}; } }
+function saveInvites(all) { var now = Date.now(); for (var t in all) if (!all[t] || all[t].x <= now) delete all[t]; props().setProperty("INVITES", JSON.stringify(all)); }
+function trackerLink() { var S = settingsFrom({ settings: readTable("settings") }); return String(S.trackerUrl || "https://surajmr134.github.io/AI-Agents/").replace(/#.*$/, ""); }
+function webAppUrl() { try { return ScriptApp.getService().getUrl(); } catch (e) { return ""; } }
+function sendLoginLink(u, kind) {
+  if (!u.email) throw new Error(u.name + " has no email in the Users directory. Add it in Settings → Team first.");
+  var all = inviteStore(), token = randomToken();
+  all[token] = { u: u.id, x: Date.now() + (kind === "reset" ? 3600e3 : 7 * 864e5), k: kind };
+  saveInvites(all);
+  var link = trackerLink() + "#setup=" + token + "@" + encodeURIComponent(webAppUrl());
+  var agency = (settingsFrom({ settings: readTable("settings") }).agencyName) || "HT Syndicate";
+  var first = String(u.shortName || u.name || "").split(" ")[0];
+  var subject = kind === "reset" ? "Reset your " + agency + " Delivery Tracker password" : "Your " + agency + " Delivery Tracker login";
+  var body = "Hi " + first + ",\n\n" + (kind === "reset" ? "Use this link to choose a new password (valid for 1 hour):\n" : "You now have your own login for the " + agency + " Delivery Tracker.\n\nYour user ID: " + u.email + "\n\nChoose your password here (the link works for 7 days):\n") + link +
+    "\n\nYou can also pick a short user name on that page, and you can sign in with Google using this email.\n\n" + agency + " Delivery Tracker";
+  MailApp.sendEmail({ to: u.email, subject: subject, body: body });
+}
+function inviteFor(token) { var r = inviteStore()[String(token || "")]; return r && r.x > Date.now() ? r : null; }
+function inviteInfoApi(b) {
+  var inv = inviteFor(b.token); if (!inv) return { ok: false, error: "This link has expired or was already used. Ask an admin for a new one." };
+  var u = teamUsers().filter(function (x) { return x.id === inv.u; })[0]; if (!u) return { ok: false, error: "This link is no longer valid." };
+  var rec = loginStore()[u.id] || {};
+  return { ok: true, name: u.name, email: u.email || "", username: rec.n || "", kind: inv.k };
+}
+function newSession(u, dept) {
   var all = sessionStore(), now = Date.now();
   for (var t in all) if (!all[t] || all[t].x <= now) delete all[t];
   var token = randomToken(); all[token] = { u: u.id, x: now + 30 * 864e5 };
   props().setProperty("SESSIONS", JSON.stringify(all));
   return { ok: true, token: token, me: { id: u.id, name: u.name, dept: dept } };
 }
+function acceptInviteApi(b) {
+  var inv = inviteFor(b.token); if (!inv) return { ok: false, error: "This link has expired or was already used. Ask an admin for a new one." };
+  var u = teamUsers().filter(function (x) { return x.id === inv.u; })[0]; if (!u) return { ok: false, error: "This link is no longer valid." };
+  var name = String(b.username || "").trim().toLowerCase();
+  if (name && !/^[a-z0-9._-]{3,30}$/.test(name)) return { ok: false, error: "User name: 3 to 30 letters, numbers, dots, dashes or underscores." };
+  var store = loginStore();
+  if (name) for (var k in store) if (k !== u.id && store[k] && store[k].n === name) return { ok: false, error: "That user name is taken. Pick another one." };
+  setUserPassword(u.id, b.password, true);
+  store = loginStore(); store[u.id].n = name || store[u.id].n || ""; props().setProperty("USER_LOGINS", JSON.stringify(store));
+  var all = inviteStore(); delete all[String(b.token)]; saveInvites(all);
+  var dept = deptOf(settingsFrom({ settings: readTable("settings") }), u.id);
+  if (!dept) return { ok: true, token: "", me: null, note: "Password saved. An admin still has to give you a department before you can open the tracker." };
+  return newSession(u, dept);
+}
+function requestResetApi(b) {
+  // Always answers the same way, so nobody can find out which emails have a login.
+  var cache = CacheService.getScriptCache(), rk = "reset_" + String(b.user || "").toLowerCase().replace(/[^a-z0-9@._-]/g, "").slice(0, 60);
+  if (!cache.get(rk)) {
+    cache.put(rk, "1", 600);
+    var u = findLoginUser(b.user);
+    if (u && u.email) { try { sendLoginLink(u, "reset"); } catch (e) { Logger.log("reset: " + e.message); } }
+  }
+  return { ok: true, message: "If that name is on the team, a reset link is on its way to their email." };
+}
+// Sign in with Google: the page sends Google's ID token; Google checks it and we match the verified email to the Users directory.
+function googleLoginApi(b) {
+  var S = settingsFrom({ settings: readTable("settings") });
+  if (!S.googleClientId) return { ok: false, error: "Google sign-in isn't set up yet. An admin adds the Google client ID in Settings → Team & access." };
+  var res = UrlFetchApp.fetch("https://oauth2.googleapis.com/tokeninfo?id_token=" + encodeURIComponent(String(b.credential || "")), { muteHttpExceptions: true });
+  var j; try { j = JSON.parse(res.getContentText() || "{}"); } catch (e) { j = {}; }
+  if (res.getResponseCode() !== 200 || j.aud !== S.googleClientId || String(j.email_verified) !== "true" || Number(j.exp) * 1000 < Date.now()) return { ok: false, error: "Google sign-in didn't work. Try again or use your password." };
+  var email = String(j.email || "").toLowerCase();
+  var u = teamUsers().filter(function (x) { return x.email && String(x.email).toLowerCase() === email; })[0];
+  if (!u) return { ok: false, error: email + " isn't on the team list. Ask an admin to add this email in Settings → Team." };
+  var dept = deptOf(S, u.id);
+  if (!dept) return { ok: false, error: "You're on the team list but don't have a department yet. Ask an admin." };
+  return newSession(u, dept);
+}
 function endSession(token) { var all = sessionStore(); if (all[token]) { delete all[token]; props().setProperty("SESSIONS", JSON.stringify(all)); } }
 function setUserPassword(uid, pw, dropSessions) {
   pw = String(pw || ""); if (pw.length < 8) throw new Error("Use at least 8 characters");
-  var store = loginStore(), salt = randomToken().slice(0, 24);
-  store[uid] = { s: salt, h: pwHash(pw, salt), at: new Date().toISOString() };
+  var store = loginStore(), salt = randomToken().slice(0, 24), old = store[uid] || {};
+  store[uid] = { s: salt, h: pwHash(pw, salt), at: new Date().toISOString(), n: old.n || "" };
   props().setProperty("USER_LOGINS", JSON.stringify(store));
   if (dropSessions) { var all = sessionStore(); for (var t in all) if (all[t] && all[t].u === uid) delete all[t]; props().setProperty("SESSIONS", JSON.stringify(all)); }
 }
@@ -2096,6 +2165,7 @@ function doGet(e) {
   try {
     var action = e && e.parameter && e.parameter.action;
     if (action === "checkClientAccess" || action === "logCallAnalyser") return json({ ok: false, allowed: false, reason: "Use POST so the access code is not written into the URL." });
+    if (action === "loginConfig") { var LS = settingsFrom({ settings: readTable("settings") }); return json({ ok: true, googleClientId: LS.googleClientId || "", personalLogins: true }); }
     var who = whoIs(e.parameter.key), role = who.role;
     var teamKeys = {}; try { teamKeys = role !== "sync" ? JSON.parse(props().getProperty("TEAM_KEYS") || "{}") : {}; } catch (e2) { teamKeys = {}; }
     // Keys go only to the departments whose pages use them (Meta token: marketing; Claude key + form sync: Build foundation).
@@ -2107,7 +2177,7 @@ function doGet(e) {
       ok: true, data: data, me: me ? { id: me.id, name: me.name, dept: who.dept } : { id: "", name: "", dept: role === "full" ? "admin" : "" },
       logins: role === "full" ? Object.keys(loginStore()) : null, metaToken: !!props().getProperty("META_TOKEN"), cashfree: !!props().getProperty("CASHFREE_CLIENT_ID"),
       zoom: !!props().getProperty("ZOOM_CLIENT_ID"), ghl: !!props().getProperty("GHL_API_TOKEN"), teamKeys: teamKeys,
-      scriptVersion: 6, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
+      scriptVersion: 7, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
       ghlLocationId: props().getProperty("GHL_LOCATION_ID") || GHL_DEFAULT_LOCATION_ID,
       ghlPipelineId: props().getProperty("GHL_PIPELINE_ID") || GHL_DEFAULT_PIPELINE_ID,
       htsMetaAccount: "act_" + htsMetaAccountId(props().getProperty("HTS_META_ACCOUNT") || HTS_META_ACCOUNT),
@@ -2127,6 +2197,10 @@ function doPost(e) {
       return json(logCallAnalyserApi(b));
     }
     if (b.action === "login") { lock.waitLock(20000); return json(loginApi(b)); }
+    if (b.action === "googleLogin") { lock.waitLock(20000); return json(googleLoginApi(b)); }
+    if (b.action === "inviteInfo") return json(inviteInfoApi(b));
+    if (b.action === "acceptInvite") { lock.waitLock(20000); return json(acceptInviteApi(b)); }
+    if (b.action === "requestReset") { lock.waitLock(20000); return json(requestResetApi(b)); }
     // lock is released in finally
     var who = whoIs(b.key), role = who.role;
     if (role === "sync" && !(b.action === "metaFunds" || (b.action === "bulk" && b.table === "meta"))) throw new Error("The sync key can only write Meta data");
@@ -2137,6 +2211,11 @@ function doPost(e) {
       var rec = loginStore()[who.uid];
       if (!rec || pwHash(b.oldPassword, rec.s) !== rec.h) throw new Error("Your current password isn't right");
       setUserPassword(who.uid, b.newPassword, false); return json({ ok: true });
+    }
+    if (b.action === "inviteUser") {
+      if (role !== "full") throw new Error("Not allowed");
+      var iu = teamUsers().filter(function (u) { return u.id === String(b.userId || ""); })[0]; if (!iu) throw new Error("No such team member");
+      sendLoginLink(iu, "invite"); return json({ ok: true, email: iu.email });
     }
     if (b.action === "setUserPassword" || b.action === "removeUserLogin") {
       if (role !== "full") throw new Error("Not allowed");
