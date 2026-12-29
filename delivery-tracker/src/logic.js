@@ -25,7 +25,7 @@ var SCHEMA = {
 };
 
 var DEFAULT_SETTINGS = {
-  activation: { pre: ["Ritesh", "Jovita", "Pawan"], post: "Pawan" }, // who leads the account before / after "Ads live"
+  activation: { pre: ["Ritesh", "Joevita", "Pawan"], post: "Pawan" }, // who leads the account before / after "Ads live"
   agencyName: "HT Syndicate",
   ownerEmail: "",
   timezone: "Asia/Kolkata",
@@ -64,7 +64,7 @@ var DEFAULT_SETTINGS = {
     { name: "Suraj", email: "", phone: "" },
     { name: "Pawan", email: "", phone: "" },
     { name: "Ritesh", email: "", phone: "" },
-    { name: "Jovita", email: "", phone: "" },
+    { name: "Joevita", email: "", phone: "" },
     { name: "Shivani", email: "", phone: "" },
     { name: "Prananjay", email: "", phone: "" },
     { name: "Anjali", email: "", phone: "" },
@@ -977,12 +977,57 @@ function ownerPlate(db, today, S, name) {
   return { name: name || "All", items: items, stalled: stalled, openActs: openActs, overdueActs: overdueActs, overdue: items.filter(function (it) { return it.sev >= 2; }).length };
 }
 
+// ---------- team logins: departments and what each one sees ----------
+// Each team member logs in with their own password (checked by the Apps Script; never in this code or the Sheet).
+// Their department decides which pages they see and which tables the Apps Script sends to their browser.
+var DEPARTMENTS = [
+  { key: "admin", label: "Admin (everything)" },
+  { key: "marketing", label: "Marketing" },
+  { key: "tech", label: "Tech & funnel" },
+  { key: "accounts", label: "Business coach & accounts" },
+  { key: "sales", label: "Sales" },
+];
+var DEFAULT_ACCESS = { "USR-001": "admin", "USR-008": "admin", "USR-003": "marketing", "USR-004": "tech", "USR-002": "accounts", "USR-005": "sales", "USR-006": "sales", "USR-007": "sales" };
+// Pages (route names) per department; admin sees every page.
+var DEPT_ROUTES = {
+  marketing: ["today", "clients", "client", "milestones", "foundation", "meta", "meta-connect", "results", "calls", "mirror"],
+  tech: ["today", "clients", "client", "milestones", "foundation", "reminders"],
+  accounts: ["", "today", "clients", "client", "milestones", "payments", "calls", "attendance", "results", "reminders", "mirror"],
+  sales: ["hts"],
+};
+// Tables the Apps Script sends to (read) and accepts from (write) each department. settings and users are read by all.
+var DEPT_TABLES = {
+  marketing: { read: ["clients", "milestones", "calls", "actions", "performance", "meta", "budgets", "attendance", "reminders"], write: ["clients", "milestones", "calls", "actions", "performance", "meta", "budgets"] },
+  tech: { read: ["clients", "milestones", "actions", "reminders"], write: ["milestones", "actions", "reminders"] },
+  accounts: { read: ["clients", "milestones", "calls", "actions", "payments", "performance", "budgets", "sessions", "attendance", "reminders"], write: ["clients", "milestones", "calls", "actions", "payments", "performance", "sessions", "attendance", "reminders"] },
+  sales: { read: ["hts_daily", "hts_sales", "hts_leads", "hts_bookings", "hts_optins", "call_analyser_logs"], write: [] },
+};
+function accessMap(S) {
+  var out = {}, k;
+  for (k in DEFAULT_ACCESS) out[k] = DEFAULT_ACCESS[k];
+  var a = (S && S.access) || {};
+  for (k in a) if (a[k]) out[k] = a[k];
+  return out;
+}
+function deptOf(S, userId) { var d = accessMap(S)[userId]; return DEPT_ROUTES[d] || d === "admin" ? d : ""; }
+function deptLabel(key) { var d = DEPARTMENTS.filter(function (x) { return x.key === key; })[0]; return d ? d.label : "No access"; }
+function canSeeRoute(dept, routeName) { return dept === "admin" || (DEPT_ROUTES[dept] || []).indexOf(routeName || "") >= 0; }
+function homeRoute(dept) { return dept === "admin" ? "" : (DEPT_ROUTES[dept] || [""])[0]; }
+function canReadTable(dept, t) { return dept === "admin" || t === "settings" || t === "users" || ((DEPT_TABLES[dept] || {}).read || []).indexOf(t) >= 0; }
+function canWriteTable(dept, t) { return dept === "admin" || ((DEPT_TABLES[dept] || {}).write || []).indexOf(t) >= 0; }
+// A copy of the database with only the tables this department may read (the rest come back empty).
+function dbForDept(db, dept) {
+  var out = {};
+  for (var t in db) out[t] = canReadTable(dept, t) ? db[t] : [];
+  return out;
+}
+
 // ---------- users, attribution, team SLA ----------
 var DEFAULT_USERS = [
   { id: "USR-001", name: "Suraj More", shortName: "Suraj", role: "Founder / Closer", function: "Sales & Closing", email: "", phone: "", active: true, createdAt: "2026-01-01" },
   { id: "USR-002", name: "Pawan", shortName: "Pawan", role: "Head Business Coach", function: "Delivery & Coaching", email: "", phone: "", active: true, createdAt: "2026-01-01" },
   { id: "USR-003", name: "Ritesh", shortName: "Ritesh", role: "Head of Ads & Funnels", function: "Marketing & Ads", email: "", phone: "", active: true, createdAt: "2026-01-01" },
-  { id: "USR-004", name: "Jovita", shortName: "Jovita", role: "Automations & Tech", function: "Ops & Tech", email: "", phone: "", active: true, createdAt: "2026-01-01" },
+  { id: "USR-004", name: "Joevita", shortName: "Joevita", role: "Automations & Tech", function: "Ops & Tech", email: "", phone: "", active: true, createdAt: "2026-01-01" },
   { id: "USR-005", name: "Shivani Sahu", shortName: "Shivani Sahu", role: "Closer", function: "Sales & Closing", email: "", phone: "", active: true, createdAt: "2026-01-01" },
   { id: "USR-006", name: "Prananjay", shortName: "Prananjay", role: "Closer", function: "Sales & Closing", email: "", phone: "", active: true, createdAt: "2026-01-01" },
   { id: "USR-007", name: "Anjali", shortName: "Anjali", role: "Setter", function: "Setting & Triage", email: "", phone: "", active: true, createdAt: "2026-01-01" },
@@ -1718,4 +1763,4 @@ function sampleCallAnalyserLogs(clients, today) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, mergeFormParts: mergeFormParts, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, withUs: withUs, delaySide: delaySide, teamUserFor: teamUserFor, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, dailyRowBlank: dailyRowBlank, mapGhlOpportunities: mapGhlOpportunities, ghlNotesField: ghlNotesField, preferGhlRows: preferGhlRows, htsMetaAccountId: htsMetaAccountId, GHL_DEFAULT_LOCATION_ID: GHL_DEFAULT_LOCATION_ID, GHL_DEFAULT_PIPELINE_ID: GHL_DEFAULT_PIPELINE_ID, HTS_META_ACCOUNT: HTS_META_ACCOUNT, CALL_ANALYSER_URL: CALL_ANALYSER_URL, leftProgram: leftProgram, usedAnalyserCodes: usedAnalyserCodes, newAnalyserCode: newAnalyserCode, ensureClientAnalyser: ensureClientAnalyser, analyserAccessState: analyserAccessState, checkClientAccess: checkClientAccess, analyserLogFromPayload: analyserLogFromPayload, analyserLogs: analyserLogs, clientPracticeStats: clientPracticeStats, groupPracticeStats: groupPracticeStats, sampleCallAnalyserLogs: sampleCallAnalyserLogs, sheetSafe: sheetSafe };
+if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, mergeFormParts: mergeFormParts, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, DEPARTMENTS: DEPARTMENTS, DEFAULT_ACCESS: DEFAULT_ACCESS, DEPT_ROUTES: DEPT_ROUTES, DEPT_TABLES: DEPT_TABLES, accessMap: accessMap, deptOf: deptOf, deptLabel: deptLabel, canSeeRoute: canSeeRoute, homeRoute: homeRoute, canReadTable: canReadTable, canWriteTable: canWriteTable, dbForDept: dbForDept, withUs: withUs, delaySide: delaySide, teamUserFor: teamUserFor, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, dailyRowBlank: dailyRowBlank, mapGhlOpportunities: mapGhlOpportunities, ghlNotesField: ghlNotesField, preferGhlRows: preferGhlRows, htsMetaAccountId: htsMetaAccountId, GHL_DEFAULT_LOCATION_ID: GHL_DEFAULT_LOCATION_ID, GHL_DEFAULT_PIPELINE_ID: GHL_DEFAULT_PIPELINE_ID, HTS_META_ACCOUNT: HTS_META_ACCOUNT, CALL_ANALYSER_URL: CALL_ANALYSER_URL, leftProgram: leftProgram, usedAnalyserCodes: usedAnalyserCodes, newAnalyserCode: newAnalyserCode, ensureClientAnalyser: ensureClientAnalyser, analyserAccessState: analyserAccessState, checkClientAccess: checkClientAccess, analyserLogFromPayload: analyserLogFromPayload, analyserLogs: analyserLogs, clientPracticeStats: clientPracticeStats, groupPracticeStats: groupPracticeStats, sampleCallAnalyserLogs: sampleCallAnalyserLogs, sheetSafe: sheetSafe };

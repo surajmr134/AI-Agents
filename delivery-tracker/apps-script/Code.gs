@@ -49,7 +49,7 @@ var SCHEMA = {
 };
 
 var DEFAULT_SETTINGS = {
-  activation: { pre: ["Ritesh", "Jovita", "Pawan"], post: "Pawan" }, // who leads the account before / after "Ads live"
+  activation: { pre: ["Ritesh", "Joevita", "Pawan"], post: "Pawan" }, // who leads the account before / after "Ads live"
   agencyName: "HT Syndicate",
   ownerEmail: "",
   timezone: "Asia/Kolkata",
@@ -88,7 +88,7 @@ var DEFAULT_SETTINGS = {
     { name: "Suraj", email: "", phone: "" },
     { name: "Pawan", email: "", phone: "" },
     { name: "Ritesh", email: "", phone: "" },
-    { name: "Jovita", email: "", phone: "" },
+    { name: "Joevita", email: "", phone: "" },
     { name: "Shivani", email: "", phone: "" },
     { name: "Prananjay", email: "", phone: "" },
     { name: "Anjali", email: "", phone: "" },
@@ -1001,12 +1001,57 @@ function ownerPlate(db, today, S, name) {
   return { name: name || "All", items: items, stalled: stalled, openActs: openActs, overdueActs: overdueActs, overdue: items.filter(function (it) { return it.sev >= 2; }).length };
 }
 
+// ---------- team logins: departments and what each one sees ----------
+// Each team member logs in with their own password (checked by the Apps Script; never in this code or the Sheet).
+// Their department decides which pages they see and which tables the Apps Script sends to their browser.
+var DEPARTMENTS = [
+  { key: "admin", label: "Admin (everything)" },
+  { key: "marketing", label: "Marketing" },
+  { key: "tech", label: "Tech & funnel" },
+  { key: "accounts", label: "Business coach & accounts" },
+  { key: "sales", label: "Sales" },
+];
+var DEFAULT_ACCESS = { "USR-001": "admin", "USR-008": "admin", "USR-003": "marketing", "USR-004": "tech", "USR-002": "accounts", "USR-005": "sales", "USR-006": "sales", "USR-007": "sales" };
+// Pages (route names) per department; admin sees every page.
+var DEPT_ROUTES = {
+  marketing: ["today", "clients", "client", "milestones", "foundation", "meta", "meta-connect", "results", "calls", "mirror"],
+  tech: ["today", "clients", "client", "milestones", "foundation", "reminders"],
+  accounts: ["", "today", "clients", "client", "milestones", "payments", "calls", "attendance", "results", "reminders", "mirror"],
+  sales: ["hts"],
+};
+// Tables the Apps Script sends to (read) and accepts from (write) each department. settings and users are read by all.
+var DEPT_TABLES = {
+  marketing: { read: ["clients", "milestones", "calls", "actions", "performance", "meta", "budgets", "attendance", "reminders"], write: ["clients", "milestones", "calls", "actions", "performance", "meta", "budgets"] },
+  tech: { read: ["clients", "milestones", "actions", "reminders"], write: ["milestones", "actions", "reminders"] },
+  accounts: { read: ["clients", "milestones", "calls", "actions", "payments", "performance", "budgets", "sessions", "attendance", "reminders"], write: ["clients", "milestones", "calls", "actions", "payments", "performance", "sessions", "attendance", "reminders"] },
+  sales: { read: ["hts_daily", "hts_sales", "hts_leads", "hts_bookings", "hts_optins", "call_analyser_logs"], write: [] },
+};
+function accessMap(S) {
+  var out = {}, k;
+  for (k in DEFAULT_ACCESS) out[k] = DEFAULT_ACCESS[k];
+  var a = (S && S.access) || {};
+  for (k in a) if (a[k]) out[k] = a[k];
+  return out;
+}
+function deptOf(S, userId) { var d = accessMap(S)[userId]; return DEPT_ROUTES[d] || d === "admin" ? d : ""; }
+function deptLabel(key) { var d = DEPARTMENTS.filter(function (x) { return x.key === key; })[0]; return d ? d.label : "No access"; }
+function canSeeRoute(dept, routeName) { return dept === "admin" || (DEPT_ROUTES[dept] || []).indexOf(routeName || "") >= 0; }
+function homeRoute(dept) { return dept === "admin" ? "" : (DEPT_ROUTES[dept] || [""])[0]; }
+function canReadTable(dept, t) { return dept === "admin" || t === "settings" || t === "users" || ((DEPT_TABLES[dept] || {}).read || []).indexOf(t) >= 0; }
+function canWriteTable(dept, t) { return dept === "admin" || ((DEPT_TABLES[dept] || {}).write || []).indexOf(t) >= 0; }
+// A copy of the database with only the tables this department may read (the rest come back empty).
+function dbForDept(db, dept) {
+  var out = {};
+  for (var t in db) out[t] = canReadTable(dept, t) ? db[t] : [];
+  return out;
+}
+
 // ---------- users, attribution, team SLA ----------
 var DEFAULT_USERS = [
   { id: "USR-001", name: "Suraj More", shortName: "Suraj", role: "Founder / Closer", function: "Sales & Closing", email: "", phone: "", active: true, createdAt: "2026-01-01" },
   { id: "USR-002", name: "Pawan", shortName: "Pawan", role: "Head Business Coach", function: "Delivery & Coaching", email: "", phone: "", active: true, createdAt: "2026-01-01" },
   { id: "USR-003", name: "Ritesh", shortName: "Ritesh", role: "Head of Ads & Funnels", function: "Marketing & Ads", email: "", phone: "", active: true, createdAt: "2026-01-01" },
-  { id: "USR-004", name: "Jovita", shortName: "Jovita", role: "Automations & Tech", function: "Ops & Tech", email: "", phone: "", active: true, createdAt: "2026-01-01" },
+  { id: "USR-004", name: "Joevita", shortName: "Joevita", role: "Automations & Tech", function: "Ops & Tech", email: "", phone: "", active: true, createdAt: "2026-01-01" },
   { id: "USR-005", name: "Shivani Sahu", shortName: "Shivani Sahu", role: "Closer", function: "Sales & Closing", email: "", phone: "", active: true, createdAt: "2026-01-01" },
   { id: "USR-006", name: "Prananjay", shortName: "Prananjay", role: "Closer", function: "Sales & Closing", email: "", phone: "", active: true, createdAt: "2026-01-01" },
   { id: "USR-007", name: "Anjali", shortName: "Anjali", role: "Setter", function: "Setting & Triage", email: "", phone: "", active: true, createdAt: "2026-01-01" },
@@ -1866,12 +1911,72 @@ function deleteRowAt(t, id) {
 
 // ---------- web API ----------
 function json(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
-// Returns "full" for the team passcode, "sync" for the optional SYNC_KEY (used by the scheduled Meta sync: read + Meta writes only).
-function checkKey(k) {
+// Who is calling. The team passcode is the admin key ("full"); SYNC_KEY is the scheduled Meta sync ("sync": read + Meta
+// writes only); a session token from a personal login is "full" for admins and "user" (one department) for everyone else.
+function whoIs(k) {
   var p = props().getProperty("PASSCODE"), sk = props().getProperty("SYNC_KEY");
-  if (p && String(k) === p) return "full";
-  if (sk && String(k) === sk) return "sync";
+  if (p && String(k) === p) return { role: "full", dept: "admin", uid: "" };
+  if (sk && String(k) === sk) return { role: "sync", dept: "", uid: "" };
+  var sess = sessionFor(k);
+  if (sess) {
+    var S = settingsFrom({ settings: readTable("settings") });
+    var dept = deptOf(S, sess.u);
+    if (dept) return { role: dept === "admin" ? "full" : "user", dept: dept, uid: sess.u };
+  }
   throw new Error("Wrong passcode");
+}
+function checkKey(k) { return whoIs(k).role; }
+
+// ---------- personal logins ----------
+// Passwords: Script property USER_LOGINS = {userId: {s: salt, h: hash}} (never in the Sheet or the repo).
+// Sessions: Script property SESSIONS = {token: {u: userId, x: expiry ms}}, 30 days.
+function loginStore() { try { return JSON.parse(props().getProperty("USER_LOGINS") || "{}"); } catch (e) { return {}; } }
+function sessionStore() { try { return JSON.parse(props().getProperty("SESSIONS") || "{}"); } catch (e) { return {}; } }
+function pwHash(pw, salt) {
+  var bytes = Utilities.computeHmacSha256Signature(String(pw), String(salt));
+  for (var i = 0; i < 300; i++) bytes = Utilities.computeHmacSha256Signature(bytes, Utilities.newBlob(String(salt)).getBytes());
+  return Utilities.base64Encode(bytes);
+}
+function randomToken() { return Utilities.getUuid().replace(/-/g, "") + Utilities.getUuid().replace(/-/g, ""); }
+function sessionFor(token) {
+  token = String(token || ""); if (token.length < 40) return null;
+  var all = sessionStore(), s = all[token];
+  return s && s.x > Date.now() ? s : null;
+}
+function teamUsers() {
+  var db = { users: readTable("users"), settings: readTable("settings") };
+  return usersFrom(db, settingsFrom(db)).filter(function (u) { return u.active !== false && u.active !== "false"; });
+}
+function findLoginUser(who) {
+  who = String(who || "").trim(); if (!who) return null;
+  var list = teamUsers(), lw = who.toLowerCase();
+  return list.filter(function (u) { return String(u.id).toLowerCase() === lw || (u.email && String(u.email).toLowerCase() === lw); })[0]
+    || list.filter(function (u) { return normName(u.name) === normName(who) || normName(u.shortName) === normName(who); })[0] || null;
+}
+function loginApi(b) {
+  var cache = CacheService.getScriptCache(), rk = "login_" + String(b.user || "").toLowerCase().replace(/[^a-z0-9@._-]/g, "").slice(0, 60);
+  if (Number(cache.get(rk) || 0) >= 6) return { ok: false, error: "Too many tries. Wait 15 minutes and try again." };
+  var u = findLoginUser(b.user), rec = u ? loginStore()[u.id] : null;
+  var S = settingsFrom({ settings: readTable("settings") });
+  var dept = u ? deptOf(S, u.id) : "";
+  if (!u || !rec || pwHash(b.password, rec.s) !== rec.h || !dept) {
+    cache.put(rk, String(Number(cache.get(rk) || 0) + 1), 900);
+    return { ok: false, error: "That name or password isn't right." };
+  }
+  cache.remove(rk);
+  var all = sessionStore(), now = Date.now();
+  for (var t in all) if (!all[t] || all[t].x <= now) delete all[t];
+  var token = randomToken(); all[token] = { u: u.id, x: now + 30 * 864e5 };
+  props().setProperty("SESSIONS", JSON.stringify(all));
+  return { ok: true, token: token, me: { id: u.id, name: u.name, dept: dept } };
+}
+function endSession(token) { var all = sessionStore(); if (all[token]) { delete all[token]; props().setProperty("SESSIONS", JSON.stringify(all)); } }
+function setUserPassword(uid, pw, dropSessions) {
+  pw = String(pw || ""); if (pw.length < 8) throw new Error("Use at least 8 characters");
+  var store = loginStore(), salt = randomToken().slice(0, 24);
+  store[uid] = { s: salt, h: pwHash(pw, salt), at: new Date().toISOString() };
+  props().setProperty("USER_LOGINS", JSON.stringify(store));
+  if (dropSessions) { var all = sessionStore(); for (var t in all) if (all[t] && all[t].u === uid) delete all[t]; props().setProperty("SESSIONS", JSON.stringify(all)); }
 }
 function patchClients(updates) {
   var sh = sheetFor("clients"), h = headers(sh), last = sh.getLastRow(); if (last < 2) return 0;
@@ -1991,12 +2096,18 @@ function doGet(e) {
   try {
     var action = e && e.parameter && e.parameter.action;
     if (action === "checkClientAccess" || action === "logCallAnalyser") return json({ ok: false, allowed: false, reason: "Use POST so the access code is not written into the URL." });
-    var role = checkKey(e.parameter.key);
-    var teamKeys = {}; try { teamKeys = role === "full" ? JSON.parse(props().getProperty("TEAM_KEYS") || "{}") : {}; } catch (e2) { teamKeys = {}; }
+    var who = whoIs(e.parameter.key), role = who.role;
+    var teamKeys = {}; try { teamKeys = role !== "sync" ? JSON.parse(props().getProperty("TEAM_KEYS") || "{}") : {}; } catch (e2) { teamKeys = {}; }
+    // Keys go only to the departments whose pages use them (Meta token: marketing; Claude key + form sync: Build foundation).
+    if (role === "user") teamKeys = { metaToken: who.dept === "marketing" ? teamKeys.metaToken : "", claudeKey: canSeeRoute(who.dept, "foundation") ? teamKeys.claudeKey : "", formSyncUrl: canSeeRoute(who.dept, "foundation") ? teamKeys.formSyncUrl : "", formSyncKey: canSeeRoute(who.dept, "foundation") ? teamKeys.formSyncKey : "" };
+    var data = readAll();
+    if (role === "user") data = dbForDept(data, who.dept);
+    var me = who.uid ? (teamUsers().filter(function (u) { return u.id === who.uid; })[0] || { id: who.uid }) : null;
     return json({
-      ok: true, data: readAll(), metaToken: !!props().getProperty("META_TOKEN"), cashfree: !!props().getProperty("CASHFREE_CLIENT_ID"),
+      ok: true, data: data, me: me ? { id: me.id, name: me.name, dept: who.dept } : { id: "", name: "", dept: role === "full" ? "admin" : "" },
+      logins: role === "full" ? Object.keys(loginStore()) : null, metaToken: !!props().getProperty("META_TOKEN"), cashfree: !!props().getProperty("CASHFREE_CLIENT_ID"),
       zoom: !!props().getProperty("ZOOM_CLIENT_ID"), ghl: !!props().getProperty("GHL_API_TOKEN"), teamKeys: teamKeys,
-      scriptVersion: 5, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
+      scriptVersion: 6, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
       ghlLocationId: props().getProperty("GHL_LOCATION_ID") || GHL_DEFAULT_LOCATION_ID,
       ghlPipelineId: props().getProperty("GHL_PIPELINE_ID") || GHL_DEFAULT_PIPELINE_ID,
       htsMetaAccount: "act_" + htsMetaAccountId(props().getProperty("HTS_META_ACCOUNT") || HTS_META_ACCOUNT),
@@ -2015,10 +2126,34 @@ function doPost(e) {
       lock.waitLock(20000);
       return json(logCallAnalyserApi(b));
     }
+    if (b.action === "login") { lock.waitLock(20000); return json(loginApi(b)); }
     // lock is released in finally
-    var role = checkKey(b.key);
+    var who = whoIs(b.key), role = who.role;
     if (role === "sync" && !(b.action === "metaFunds" || (b.action === "bulk" && b.table === "meta"))) throw new Error("The sync key can only write Meta data");
     lock.waitLock(20000);
+    if (b.action === "logout") { endSession(String(b.key)); return json({ ok: true }); }
+    if (b.action === "changeMyPassword") {
+      if (!who.uid) throw new Error("Log in with your own name to change your password");
+      var rec = loginStore()[who.uid];
+      if (!rec || pwHash(b.oldPassword, rec.s) !== rec.h) throw new Error("Your current password isn't right");
+      setUserPassword(who.uid, b.newPassword, false); return json({ ok: true });
+    }
+    if (b.action === "setUserPassword" || b.action === "removeUserLogin") {
+      if (role !== "full") throw new Error("Not allowed");
+      var uid = String(b.userId || ""); if (!teamUsers().some(function (u) { return u.id === uid; })) throw new Error("No such team member");
+      if (b.action === "setUserPassword") setUserPassword(uid, b.password, true);
+      else { var st = loginStore(); delete st[uid]; props().setProperty("USER_LOGINS", JSON.stringify(st)); var ss = sessionStore(); for (var tk in ss) if (ss[tk] && ss[tk].u === uid) delete ss[tk]; props().setProperty("SESSIONS", JSON.stringify(ss)); }
+      return json({ ok: true, logins: Object.keys(loginStore()) });
+    }
+    // A department login writes only its own tables and runs only the jobs its pages use.
+    if (role === "user") {
+      var dept = who.dept, act = String(b.action);
+      var okWrite = (act === "upsert" || act === "bulk" || act === "delete") && canWriteTable(dept, b.table);
+      var okFb = /^fb[A-Z]/.test(act) && canSeeRoute(dept, "foundation");
+      var okJob = (act === "syncCashfree" && canSeeRoute(dept, "payments")) || (act === "formResponses" && canSeeRoute(dept, "foundation")) || (act === "syncForm" && canSeeRoute(dept, "foundation")) || (act === "sendReminders" && canSeeRoute(dept, "reminders"));
+      if (!okWrite && !okFb && !okJob) throw new Error("Not allowed for your login");
+      if (act === "formResponses") role = "full"; // the Foundation Builder's read below checks for "full"
+    }
     if (b.action === "setPasscode") {
       if (role !== "full") throw new Error("Not allowed");
       var np = String(b.passcode || "").trim(); if (np.length < 6) throw new Error("Use at least 6 characters");

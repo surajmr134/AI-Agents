@@ -25,10 +25,10 @@ const today = "2026-12-25";
 const S = L.mergeSettings(null);
 
 function client(over) {
-  return Object.assign({ id: "c1", name: "Meera Joshi", phone: "9876543210", plan: "HTSyndicate VIP", manager: "Jovita", startDate: "2026-12-01", status: "active", createdAt: "2026-12-01" }, over);
+  return Object.assign({ id: "c1", name: "Meera Joshi", phone: "9876543210", plan: "HTSyndicate VIP", manager: "Joevita", startDate: "2026-12-01", status: "active", createdAt: "2026-12-01" }, over);
 }
 function ms(cid, order, stage, owner, due, done) {
-  return { id: "m" + order, clientId: cid, order, stage, owner, assignee: owner === "client" ? "Client" : "Jovita", dueDate: due, doneDate: done || "" };
+  return { id: "m" + order, clientId: cid, order, stage, owner, assignee: owner === "client" ? "Client" : "Joevita", dueDate: due, doneDate: done || "" };
 }
 
 // Payment ladder
@@ -96,7 +96,7 @@ const dbCmd = {
   clients: [client()],
   milestones: dbStall.milestones,
   payments: [{ id: "p1", clientId: "c1", amount: 74999, paidAmount: 0, dueDate: "2026-12-18", description: "VIP fee", kind: "instalment" }],
-  actions: [{ id: "a1", clientId: "c1", text: "Chase foundation", owner: "Jovita", dueDate: "2026-12-20", done: false }],
+  actions: [{ id: "a1", clientId: "c1", text: "Chase foundation", owner: "Joevita", dueDate: "2026-12-20", done: false }],
   reminders: [],
 };
 const items = L.commandItems(dbCmd, today, S);
@@ -104,7 +104,7 @@ assert.ok(items.some((x) => x.kind === "stalled"));
 assert.ok(items.some((x) => x.kind === "payment" && x.ladder.key === "vip"));
 assert.ok(items.some((x) => x.kind === "action"));
 assert.equal(L.commandItems({ clients: [], milestones: [], payments: [], actions: [] }, today, S).length, 0);
-const plate = L.ownerPlate(dbCmd, today, S, "Jovita");
+const plate = L.ownerPlate(dbCmd, today, S, "Joevita");
 assert.ok(plate.stalled.length >= 1);
 assert.ok(plate.overdueActs.length >= 1);
 
@@ -181,7 +181,7 @@ const finished = L.completeAction(assigned, "USR-004", "2026-12-25T14:15:00.000Z
 assert.equal(finished.done, true);
 assert.equal(finished.completedById, "USR-004");
 assert.match(L.actionAudit(finished, users), /USR-002 Pawan/);
-assert.match(L.actionAudit(finished, users), /USR-004 Jovita/);
+assert.match(L.actionAudit(finished, users), /USR-004 Joevita/);
 
 const sla = L.teamMetrics([
   assigned,
