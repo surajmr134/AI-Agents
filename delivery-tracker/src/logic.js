@@ -26,6 +26,9 @@ var SCHEMA = {
 
 var DEFAULT_SETTINGS = {
   activation: { pre: ["Ritesh", "Jovita", "Pawan"], post: "Pawan" }, // who leads the account before / after "Ads live"
+  // Needs action: who owns a launch step that is ours, by the kind of step. Blank = the step's assignee (or the client's manager).
+  // finance = who chases remaining payments. Edit in Settings > General.
+  actionOwners: { foundation: "", shoot: "", tech: "Jovita", ads: "", finance: "Pawan" },
   agencyName: "HT Syndicate",
   ownerEmail: "",
   timezone: "Asia/Kolkata",
@@ -209,6 +212,9 @@ function mergeSettings(saved) {
   s.users = ensureUsers(s.users, s.team);
   s.team = syncTeamFromUsers(s.team, s.users);
   if (s.launchDays === undefined || s.launchDays === "") s.launchDays = DEFAULT_SETTINGS.launchDays;
+  var ao = {}, dao = DEFAULT_SETTINGS.actionOwners, sao = (saved && saved.actionOwners) || {};
+  for (var ak in dao) ao[ak] = sao[ak] !== undefined ? sao[ak] : dao[ak];
+  s.actionOwners = ao;
   if (!s.salesSheetId) s.salesSheetId = DEFAULT_SETTINGS.salesSheetId;
   if (!s.ghlLocationId) s.ghlLocationId = DEFAULT_SETTINGS.ghlLocationId;
   if (!s.ghlPipelineId) s.ghlPipelineId = DEFAULT_SETTINGS.ghlPipelineId;
@@ -840,11 +846,12 @@ function commandItems(db, today, S) {
     var li = launchInfo(db, c, today, S);
     var st = stuckInfo(db, c, today, S);
     if (c.status !== "paused" && li.stalled) {
-      var owner = stallOwner(c, li);
+      var owner = stallOwner(c, li, S);
       var clientStep = li.current && li.current.owner === "client";
       items.push({
         id: "stall:" + c.id, kind: "stalled", sev: 3, clientId: c.id, owner: owner,
-        title: c.name + " stalled past Day " + li.limit, detail: "Day " + li.days + " · stuck at " + (li.current ? li.current.stage : "unknown") + " · " + li.bottleneck.label,
+        delayBy: clientStep ? "client" : "us", delayLabel: delayLabel(clientStep ? "client" : "us", owner),
+        title: "Day " + li.days + ", not launched (target Day " + li.limit + ")", detail: li.current ? "At " + li.current.stage + (li.current.dueDate ? " · due " + normDate(li.current.dueDate) : "") : "No launch steps set up yet",
         stage: li.current ? li.current.stage : "", bottleneck: li.bottleneck.key, days: li.days,
         phone: clientStep ? (c.phone || "") : teamPhone(S, owner),
         copyKind: clientStep ? "stalled_client" : "stalled_team",
@@ -852,9 +859,11 @@ function commandItems(db, today, S) {
         milestoneId: li.current ? li.current.id : "",
       });
     } else if (c.status !== "paused" && st) {
-      var own = st.milestone.owner === "client" ? (c.manager || "Suraj") : (st.milestone.assignee || c.manager || "Suraj");
+      var own = launchOwner(c, st.milestone, S);
+      var cs = st.milestone.owner === "client";
       items.push({
         id: "stuck:" + st.milestone.id, kind: "stuck", sev: 3, clientId: c.id, owner: own,
+        delayBy: cs ? "client" : "us", delayLabel: delayLabel(cs ? "client" : "us", own),
         title: c.name + " overdue at " + st.milestone.stage, detail: st.days + " days past due · " + (st.milestone.owner === "client" ? "waiting on client" : "on us"),
         stage: st.milestone.stage, days: st.days, phone: st.milestone.owner === "client" ? (c.phone || "") : teamPhone(S, own),
         copyKind: st.milestone.owner === "client" ? "stuck_client" : "stuck_team",
@@ -866,7 +875,7 @@ function commandItems(db, today, S) {
       var lad = paymentLadder(p, today);
       if (!lad || lad.key === "later") return;
       var o = paymentOutstanding(p);
-      var payOwner = lad.crossed3 ? "Pawan" : (c.manager || "Suraj");
+      var payOwner = (S && S.actionOwners && S.actionOwners.finance) || (lad.crossed3 ? "Pawan" : (c.manager || "Suraj"));
       items.push({
         id: "pay:" + p.id, kind: "payment", sev: lad.crossed5 ? 3 : lad.crossed0 ? 2 : 1, clientId: c.id, owner: payOwner,
         title: c.name + " · " + money(o, S), detail: lad.label + (lad.days > 0 ? " · " + lad.days + " days overdue" : lad.days === 0 ? " · due today" : " · due in " + (-lad.days) + " days"),
@@ -891,9 +900,39 @@ function commandItems(db, today, S) {
   });
   return items.sort(function (a, b) { return b.sev - a.sev || String(a.title).localeCompare(String(b.title)); });
 }
-function stallOwner(c, li) {
-  if (li.current && li.current.owner === "client") return c.manager || "Suraj";
-  return (li.current && li.current.assignee) || c.manager || "Suraj";
+// Who chases a launch step: a client's step goes to their manager; our step goes to the owner set for that kind of step
+// (Settings > Needs action owners), else the step's assignee, else the manager.
+function launchOwner(c, m, S) {
+  if (m && m.owner === "client") return c.manager || "Suraj";
+  var set = (S && S.actionOwners) || {};
+  var key = m ? bottleneckOf(m.stage).key : "";
+  var assignee = m && m.assignee && !/^client$/i.test(m.assignee) ? m.assignee : "";
+  return (key && set[key]) || assignee || c.manager || "Suraj";
+}
+function stallOwner(c, li, S) { return launchOwner(c, li.current, S); }
+function delayLabel(by, owner) {
+  if (by === "client") return "Client delayed";
+  var o = String(owner || "").trim();
+  return "Delayed by " + (/[&\/,]/.test(o) ? o : firstName(o) || "us");
+}
+// A client whose payment is past Day +5 has delivery paused: they wait on finance, not on a launch step.
+function paymentHold(db, c, today) {
+  return byClient(db, "payments", c.id).some(function (p) { var l = paymentLadder(p, today); return !!(l && l.crossed5); });
+}
+// Needs action page: only the 14-day launch. Pre-launch clients past the launch target or with an overdue step.
+// Payments and review-call action items are left out (Payments / Team pages). A client on payment hold, or who
+// finished a step today, is left out for today and listed in the counts instead.
+function launchItems(db, today, S) {
+  var out = { items: [], hold: [], movedToday: [] };
+  commandItems(db, today, S).forEach(function (it) {
+    if (it.kind !== "stalled" && it.kind !== "stuck") return;
+    var c = (db.clients || []).filter(function (x) { return x.id === it.clientId; })[0];
+    if (!c || !launchInfo(db, c, today, S).preLaunch) return;
+    if (paymentHold(db, c, today)) { out.hold.push(c); return; }
+    if (clientMilestones(db, c.id).some(function (m) { return m.doneDate && normDate(m.doneDate) === today; })) { out.movedToday.push(c); return; }
+    out.items.push(it);
+  });
+  return out;
 }
 function ownerPlate(db, today, S, name) {
   var items = commandItems(db, today, S).filter(function (it) { return !name || sameOwner(it.owner, name); });
@@ -901,7 +940,7 @@ function ownerPlate(db, today, S, name) {
     var li = launchInfo(db, c, today, S);
     if (!li.stalled) return false;
     if (!name) return true;
-    return sameOwner(stallOwner(c, li), name);
+    return sameOwner(stallOwner(c, li, S), name);
   });
   var openActs = (db.actions || []).filter(function (a) {
     if (truthy(a.done) || (name && !sameOwner(a.owner, name))) return false;
@@ -1653,4 +1692,4 @@ function sampleCallAnalyserLogs(clients, today) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, dailyRowBlank: dailyRowBlank, mapGhlOpportunities: mapGhlOpportunities, ghlNotesField: ghlNotesField, preferGhlRows: preferGhlRows, htsMetaAccountId: htsMetaAccountId, GHL_DEFAULT_LOCATION_ID: GHL_DEFAULT_LOCATION_ID, GHL_DEFAULT_PIPELINE_ID: GHL_DEFAULT_PIPELINE_ID, HTS_META_ACCOUNT: HTS_META_ACCOUNT, CALL_ANALYSER_URL: CALL_ANALYSER_URL, leftProgram: leftProgram, usedAnalyserCodes: usedAnalyserCodes, newAnalyserCode: newAnalyserCode, ensureClientAnalyser: ensureClientAnalyser, analyserAccessState: analyserAccessState, checkClientAccess: checkClientAccess, analyserLogFromPayload: analyserLogFromPayload, analyserLogs: analyserLogs, clientPracticeStats: clientPracticeStats, groupPracticeStats: groupPracticeStats, sampleCallAnalyserLogs: sampleCallAnalyserLogs, sheetSafe: sheetSafe };
+if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, launchItems: launchItems, launchOwner: launchOwner, paymentHold: paymentHold, delayLabel: delayLabel, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, dailyRowBlank: dailyRowBlank, mapGhlOpportunities: mapGhlOpportunities, ghlNotesField: ghlNotesField, preferGhlRows: preferGhlRows, htsMetaAccountId: htsMetaAccountId, GHL_DEFAULT_LOCATION_ID: GHL_DEFAULT_LOCATION_ID, GHL_DEFAULT_PIPELINE_ID: GHL_DEFAULT_PIPELINE_ID, HTS_META_ACCOUNT: HTS_META_ACCOUNT, CALL_ANALYSER_URL: CALL_ANALYSER_URL, leftProgram: leftProgram, usedAnalyserCodes: usedAnalyserCodes, newAnalyserCode: newAnalyserCode, ensureClientAnalyser: ensureClientAnalyser, analyserAccessState: analyserAccessState, checkClientAccess: checkClientAccess, analyserLogFromPayload: analyserLogFromPayload, analyserLogs: analyserLogs, clientPracticeStats: clientPracticeStats, groupPracticeStats: groupPracticeStats, sampleCallAnalyserLogs: sampleCallAnalyserLogs, sheetSafe: sheetSafe };
