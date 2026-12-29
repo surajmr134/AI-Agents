@@ -2596,9 +2596,8 @@ async function removeUserLogin(uid) {
   const r = await api({ action: "removeUserLogin", userId: uid }); LOGINS = r.logins || LOGINS; toast("Login removed"); rerender();
 }
 function pageNoLink() {
-  return `<div class="panel" style="max-width:460px;margin:60px auto"><h1 style="margin-top:0">Open the team link</h1><p class="muted">To see the team's tracker, open the <b>team link</b> Suraj sent you (it ends in <code>#join=…</code>), then type the team password.</p>
-  <p class="small muted">Suraj: get the link in Settings → Team access → Copy team link.</p>
-  <div class="row" style="margin-top:14px"><button onclick="localStorage.setItem('dt_local_ok','1');render()">Use the tracker on this browser only</button><a class="btn" href="#/settings">Settings</a></div></div>`;
+  return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>Open your invite link</h1><p class="muted">To get in, open the invite email an admin sent you and press the link in it. Already set up? Open the team link once (it ends in <code>#join=…</code>) and log in.</p>
+  <p class="auth-foot"><a href="javascript:void 0" onclick="localStorage.setItem('dt_local_ok','1');render()">Use the tracker on this browser only</a> · <a href="#/settings">Settings</a></p></div></div>`;
 }
 async function teamLogin() {
   const key = document.getElementById("team_pw").value.trim(); if (!key) return;
