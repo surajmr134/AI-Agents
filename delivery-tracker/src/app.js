@@ -191,6 +191,14 @@ async function apiNow(body) {
   if (!j.ok) throw new Error(j.error || "Request failed");
   return j;
 }
+// The Apps Script asks for a new login once (its LOGIN_EPOCH changed): true for a browser still logged in from before.
+let FRESH_LOGIN = false;
+function mustLoginAgain(epoch) {
+  if (!epoch) return false;
+  const old = localStorage.getItem("dt_login_epoch") !== epoch && !FRESH_LOGIN;
+  FRESH_LOGIN = false; localStorage.setItem("dt_login_epoch", epoch);
+  return old;
+}
 async function loadAll() {
   SHEET_FRESH = false;
   if (isSheet()) {
@@ -202,6 +210,7 @@ async function loadAll() {
         j = await r.json();
         if (!j.ok) throw new Error(j.error);
       } while (n !== SYNC.queued && ++tries < 4);
+      if (mustLoginAgain(j.loginEpoch)) { CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe(null); delLocal("dt_cache"); DB = emptyDb(); normalise(); setTimeout(() => toast("Please log in again. New here? Press Sign up."), 300); return; }
       setBase(j.data);
       DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom; CASHFREE = !!j.cashfree; GHL = !!j.ghl; SCRIPT_VERSION = num(j.scriptVersion); LAST_SYNC = j.lastSync || {}; ZOOM_STATUS = j.zoomStatus || {}; TRIGGERS = Array.isArray(j.triggers) ? j.triggers : null; SCRIPT_OUTDATED = isSheet() && num(j.scriptVersion) < 4; SOURCE_META = { ghlLocationId: j.ghlLocationId, ghlPipelineId: j.ghlPipelineId, htsMetaAccount: j.htsMetaAccount }; applyTeamKeys(j.teamKeys);
       setMe(j.me && j.me.dept ? j.me : { id: "", name: "", dept: "admin" }); LOGINS = Array.isArray(j.logins) ? j.logins : null; SIGNUPS = Array.isArray(j.signups) ? j.signups : [];
@@ -2535,7 +2544,7 @@ async function postPublic(body) {
   return r.json();
 }
 async function finishLogin(j, cred) {
-  CONN.key = j.token; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe(j.me); SETUP = null; UI.forgot = false;
+  FRESH_LOGIN = true; CONN.key = j.token; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe(j.me); SETUP = null; UI.forgot = false;
   // Ask the browser to save the login (Chrome, Edge); Safari and Firefox offer it from the form itself.
   if (cred && window.PasswordCredential && navigator.credentials) { try { await navigator.credentials.store(new PasswordCredential({ id: cred.id, password: cred.password, name: (j.me && j.me.name) || cred.id })); } catch (e) {} }
   delLocal("dt_cache"); await loadAll(); location.hash = "#/" + homeRoute(myDept()); render(); toast("Welcome, " + String((j.me && j.me.name) || "").split(" ")[0]);
@@ -2691,7 +2700,7 @@ async function teamLogin() {
   const key = document.getElementById("team_pw").value.trim(); if (!key) return;
   try { const r = await fetch(CONN.url + "?key=" + encodeURIComponent(key)); const j = await r.json(); if (!j.ok) throw new Error(j.error); }
   catch (e) { const msg = /wrong passcode/i.test(e.message) ? "That password isn't right. Check it with Suraj (it's case-sensitive)." : "Couldn't reach the tracker's Google Sheet (" + e.message + "). Ask Suraj to check the Apps Script is deployed with access set to “Anyone”."; const el = document.getElementById("login_err"); if (el) el.textContent = msg; return toast(msg, true); }
-  CONN.key = key; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe({ id: "", name: "", dept: "admin" }); UI.adminLogin = false;
+  FRESH_LOGIN = true; CONN.key = key; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe({ id: "", name: "", dept: "admin" }); UI.adminLogin = false;
   await loadAll(); render(); addWhatsappCharges(); toast("Welcome in");
 }
 // ---------- shared team keys ----------
@@ -2742,7 +2751,7 @@ async function connectSheet() {
   if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) return toast("That doesn't look like an Apps Script web app URL", true);
   try { const r = await fetch(url + "?key=" + encodeURIComponent(key)); const j = await r.json(); if (!j.ok) throw new Error(j.error); }
   catch (e) { return toast("Couldn't connect: " + e.message, true); }
-  CONN = { url, key }; localStorage.setItem("dt_conn", JSON.stringify(CONN));
+  FRESH_LOGIN = true; CONN = { url, key }; localStorage.setItem("dt_conn", JSON.stringify(CONN));
   await loadAll(); render(); toast("Connected to the Google Sheet");
 }
 function disconnectSheet() { if (!confirm("Disconnect? The page will go back to data saved in this browser.")) return; CONN = {}; localStorage.removeItem("dt_conn"); loadAll().then(render); }
