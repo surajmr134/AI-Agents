@@ -19,7 +19,7 @@ assert.match(signUp("Other", "asha").error, /taken/);
 assert.match(api({ action: "login", user: "asha", password: "longenough" }).error, /waiting/);
 assert.match(api({ action: "login", user: "asha", password: "wrong-one" }).error, /isn't right/);
 let list = get(KEY).signups;
-assert.deepEqual(Object.keys(list[0]).sort(), ["at", "email", "id", "name", "username"]);
+assert.deepEqual(Object.keys(list[0]).sort(), ["at", "dept", "email", "id", "name", "username"]);
 assert.equal(list[0].name, "Asha b Rao");
 
 // only an admin can approve, and only with a real department
@@ -48,9 +48,16 @@ assert.match(api({ action: "login", user: "joe.two", password: "longenough" }).e
 // Google: an unknown account becomes one request; once approved it gets in; a token for another site is refused
 const S = JSON.parse(rows("settings")[0].json); S.googleClientId = "1-a.apps.googleusercontent.com";
 admin({ action: "upsert", table: "settings", record: { id: "main", json: JSON.stringify(S) } });
+assert.equal(signUp("Dept Person", "dept.one").pending, true);
+assert.equal(api({ action: "signUp", name: "Dept Two", username: "dept.two", password: "longenough", dept: "accounts" }).pending, true);
+assert.equal(api({ action: "signUp", name: "Dept Three", username: "dept.three", password: "longenough", dept: "admin" }).pending, true);
+assert.deepEqual(get(KEY).signups.map((x) => x.dept), ["", "accounts", ""], "admin can't be asked for");
+get(KEY).signups.forEach((x) => admin({ action: "rejectSignup", id: x.id }));
 let who = { aud: S.googleClientId, email: "New@gmail.com", email_verified: "true", exp: Date.now() / 1000 + 600, name: "New Person" };
 setReply(() => who);
-const google = () => api({ action: "googleLogin", credential: "t" });
+const google = (dept) => api({ action: "googleLogin", credential: "t", dept });
+assert.deepEqual([google().needDept, get(KEY).signups.length], [true, 0], "a new Google account is asked for its department first");
+assert.equal(google("sales").pending, true); assert.equal(get(KEY).signups[0].dept, "sales");
 assert.equal(google().pending, true); assert.equal(google().pending, true);
 list = get(KEY).signups;
 assert.deepEqual(list.map((x) => x.email), ["new@gmail.com"]);

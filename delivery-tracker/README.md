@@ -71,7 +71,7 @@ Each team member logs in with their **own name and password** and sees only thei
 
 ### Sign-up without an invite email
 
-The login page has a **Sign up** link: a full name, a user name and a password, or a Google account. A sign-up opens nothing by itself. It waits in **Settings → Team & access → Waiting for approval** (admins also see a notice on the Dashboard) until an admin picks a department and approves it, as a new person or as someone already on the team list. Requests are kept 30 days, 20 at most, in Script property `SIGNUPS`. Needs script version 9; with an older script the link stays hidden.
+The login page has a **Sign up** link: a full name, a department, a user name and a password, or a Google account and a department. A sign-up opens nothing by itself. It waits in **Settings → Team & access → Waiting for approval** (admins also see a notice on the Dashboard) until an admin checks the department (the one the person picked is filled in) and approves it, as a new person or as someone already on the team list. Requests are kept 30 days, 20 at most, in Script property `SIGNUPS`. Needs script version 9; with an older script the link stays hidden.
 
 ### Sign everyone out once
 

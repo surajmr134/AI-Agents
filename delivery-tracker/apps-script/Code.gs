@@ -2267,7 +2267,7 @@ function googleLoginApi(b) {
   if (res.getResponseCode() !== 200 || j.aud !== S.googleClientId || String(j.email_verified) !== "true" || Number(j.exp) * 1000 < Date.now()) return { ok: false, error: "Google sign-in didn't work. Try again or use your password." };
   var email = String(j.email || "").toLowerCase();
   var u = teamUsers().filter(function (x) { return x.email && String(x.email).toLowerCase() === email; })[0];
-  if (!u) return googleSignup(j, email);
+  if (!u) return googleSignup(j, email, b.dept);
   var dept = deptOf(S, u.id);
   if (!dept) return { ok: false, error: "You're on the team list but don't have a department yet. Ask an admin." };
   return newSession(u, dept);
@@ -2282,12 +2282,14 @@ function signupStore() { try { return JSON.parse(props().getProperty("SIGNUPS") 
 function signupList() { var all = signupStore(), now = Date.now(); return Object.keys(all).filter(function (id) { return all[id].x > now; }).map(function (id) { var r = all[id]; r.id = id; return r; }); }
 function saveSignups(list) { var all = {}; list.forEach(function (r) { var o = {}; for (var k in r) if (k !== "id") o[k] = r[k]; all[r.id] = o; }); props().setProperty("SIGNUPS", JSON.stringify(all)); }
 // What an admin's page gets: never the password hash.
-function signupsForAdmin() { return signupList().map(function (r) { return { id: r.id, name: r.name, username: r.n || "", email: r.e || "", at: r.at }; }); }
+function signupsForAdmin() { return signupList().map(function (r) { return { id: r.id, name: r.name, username: r.n || "", email: r.e || "", dept: r.d || "", at: r.at }; }); }
 function cleanPersonName(v) { return String(v || "").replace(/[<>"`\u0000-\u001f]/g, " ").replace(/\s+/g, " ").replace(/^[\s=+@-]+/, "").trim().slice(0, 50); }
 function userNameTaken(name) {
   var store = loginStore(); for (var k in store) if (store[k] && store[k].n === name) return true;
   return !!findLoginUser(name); // also the names, emails and ids people on the team already log in with
 }
+// The department a person picks while signing up only fills in the admin's choice. Admin is never offered or accepted here.
+function askedDept(v) { v = String(v || ""); return v !== "admin" && DEPARTMENTS.some(function (d) { return d.key === v; }) ? v : ""; }
 function addSignup(rec) {
   var list = signupList(), cache = CacheService.getScriptCache(), n = Number(cache.get("signup_n") || 0);
   if (list.length >= SIGNUP_MAX || n >= 30) return { ok: false, error: "Too many sign-ups are waiting right now. Ask an admin to check them, then try again." };
@@ -2303,13 +2305,14 @@ function signUpApi(b) {
   if (pw.length < 8) return { ok: false, error: "Use at least 8 characters for the password." };
   if (userNameTaken(user) || signupList().some(function (r) { return r.n === user; })) return { ok: false, error: "That user name is taken. Pick another one." };
   var salt = randomToken().slice(0, 24);
-  return addSignup({ name: name, n: user, s: salt, h: pwHash(pw, salt) });
+  return addSignup({ name: name, n: user, s: salt, h: pwHash(pw, salt), d: askedDept(b.dept) });
 }
 // A Google account that isn't on the team list: j is Google's own answer, already checked by googleLoginApi.
-function googleSignup(j, email) {
+function googleSignup(j, email, dept) {
   if (readTable("users").some(function (u) { return String(u.email || "").toLowerCase() === email; })) return { ok: false, error: "This login has been switched off. Ask an admin." };
   if (signupList().some(function (r) { return r.e === email; })) return { ok: true, pending: true, message: SIGNUP_WAIT };
-  return addSignup({ name: cleanPersonName(j.name) || email.split("@")[0], e: email.slice(0, 120) });
+  if (!dept) return { ok: false, needDept: true, email: email, error: "You're new here. Refresh the page and try again to pick your department." };
+  return addSignup({ name: cleanPersonName(j.name) || email.split("@")[0], e: email.slice(0, 120), d: askedDept(dept) });
 }
 // Admin only. userId "" adds a new person; otherwise the login goes to someone already on the team list.
 function approveSignupApi(b) {
@@ -2478,7 +2481,7 @@ function loadApi(key) {
       ok: true, data: data, me: me ? { id: me.id, name: me.name, dept: who.dept } : { id: "", name: "", dept: role === "full" ? "admin" : "" },
       logins: role === "full" ? Object.keys(loginStore()) : null, signups: role === "full" ? signupsForAdmin() : null, metaToken: !!props().getProperty("META_TOKEN"), cashfree: !!props().getProperty("CASHFREE_CLIENT_ID"),
       zoom: !!props().getProperty("ZOOM_CLIENT_ID"), ghl: !!props().getProperty("GHL_API_TOKEN"), teamKeys: teamKeys,
-      scriptVersion: 11, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
+      scriptVersion: 12, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
       ghlLocationId: props().getProperty("GHL_LOCATION_ID") || GHL_DEFAULT_LOCATION_ID,
       ghlPipelineId: props().getProperty("GHL_PIPELINE_ID") || GHL_DEFAULT_PIPELINE_ID,
       htsMetaAccount: "act_" + htsMetaAccountId(props().getProperty("HTS_META_ACCOUNT") || HTS_META_ACCOUNT),
