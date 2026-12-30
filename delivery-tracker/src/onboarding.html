@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Client onboarding form</title>
-<meta name="claude:search" content="Client onboarding questionnaire for HT Syndicate: 12 short sections of questions, one section per screen, with room for answers of any length. Answers are kept in the browser until they are sent. White page with a navy header and gold accents.">
+<meta name="claude:search" content="Client onboarding questionnaire for HT Syndicate: short questions over several small pages, with room for answers of any length. Answers are kept in the browser until they are sent. White page with a navy header and gold accents.">
 <meta name="robots" content="noindex">
 <style>
 :root { color-scheme: light; --navy: #14172f; --gold: #c9a45c; --ink: #171a33; --muted: #5d6180; --line: #d4d7e3; --soft: #f6f7fb; --err: #b3261e; }
@@ -20,7 +20,7 @@ h1 { font-size: 30px; line-height: 1.15; margin: 0 0 8px; } h1:focus { outline: 
 .q { border: 0; padding: 0; margin: 0 0 30px; scroll-margin-top: 90px; } .q > label:not(.pick), legend { display: block; font-weight: 600; margin: 0 0 6px; padding: 0; }
 .opt { color: var(--muted); font-weight: 400; } .help { color: var(--muted); font-size: 14.5px; margin: 0 0 8px; }
 textarea, input[type=text], input[type=email] { width: 100%; font: inherit; color: inherit; background: #fff; border: 1px solid #8d92ad; border-radius: 10px; padding: 11px 13px; }
-textarea { min-height: 120px; max-height: 60vh; resize: vertical; }
+textarea { min-height: 92px; max-height: 60vh; resize: vertical; }
 :focus-visible { outline: 3px solid var(--gold); outline-offset: 1px; }
 .pick { display: flex; gap: 10px; align-items: center; min-height: 44px; padding: 6px 12px; border: 1px solid var(--line); border-radius: 10px; margin: 0 0 6px; cursor: pointer; } .pick:has(input:checked) { border-color: var(--navy); background: var(--soft); }
 .pick input { width: 19px; height: 19px; accent-color: var(--navy); flex: none; } .other { margin: 0 0 6px; }
@@ -37,7 +37,7 @@ button.go { background: var(--navy); color: #fff; } button:disabled { opacity: .
 <script type="application/json" id="questions">__QUESTIONS__</script>
 <script>
 {
-const SEND_URL = "__SEND_URL__", KEY = "ht_onboarding_v1";
+const SEND_URL = "__SEND_URL__", KEY = "ht_onboarding_v2";
 const PREVIEW = window.ONBOARDING_PREVIEW === true; // a preview never sends anything
 const SECTIONS = JSON.parse(document.getElementById("questions").textContent), main = document.getElementById("main");
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -54,6 +54,18 @@ function answerOf(q) {
   if (q.type === "checkbox") return opts(q).filter((o) => (v || []).includes(o)).map(other).join(", ");
   return q.type === "choice" ? (v ? other(v) : "") : String(v || "").trim();
 }
+// Small questions that belong together are sent as one answer under the original question.
+function allAnswers() {
+  const out = [];
+  for (const q of SECTIONS.flatMap((s) => s.questions)) {
+    const a = answerOf(q), last = out[out.length - 1];
+    if (!a) continue;
+    if (!q.of) out.push({ question: q.title, answer: a });
+    else if (last && last.question === q.of) last.answer += `\n\n${q.title}\n${a}`;
+    else out.push({ question: q.of, answer: `${q.title}\n${a}` });
+  }
+  return out;
+}
 function problem(q) {
   if (PREVIEW) return ''; // look through every section without filling it in
   const a = answerOf(q);
@@ -67,7 +79,7 @@ function field(q) {
   if (q.type === "paragraph" || q.type === "short" || q.type === "email") {
     const auto = { full_name: "name", email: "email", whatsapp: "tel" }[q.id];
     return `<div class="q" id="q_${q.id}"><label for="f_${q.id}">${esc(q.title)}${tag}</label>${help}` + (q.type === "paragraph"
-      ? `<textarea id="f_${q.id}" data-q="${q.id}" rows="5" ${by}>${esc("\n" + (v || ""))}</textarea>`
+      ? `<textarea id="f_${q.id}" data-q="${q.id}" rows="3" ${by}>${esc("\n" + (v || ""))}</textarea>`
       : `<input id="f_${q.id}" data-q="${q.id}" type="${q.type === "email" ? "email" : "text"}" ${auto ? `autocomplete="${auto}"` : ""} value="${esc(v || "")}" ${by}>`) + err + `</div>`;
   }
   const list = q.type === "scale" ? Array.from({ length: q.max - q.min + 1 }, (_, i) => String(q.min + i)) : opts(q), many = q.type === "checkbox";
@@ -79,9 +91,9 @@ const grow = (t) => { if (t.scrollHeight > t.clientHeight) t.style.height = t.sc
 function head(text, part) { document.getElementById("where").textContent = text; document.querySelector("#bar i").style.width = part * 100 + "%"; }
 function show(focus) {
   const s = SECTIONS[state.step], last = state.step === SECTIONS.length - 1;
-  head(`Section ${state.step + 1} of ${SECTIONS.length}`, (state.step + 1) / SECTIONS.length);
-  main.innerHTML = (state.step === 0 ? `<p class="note">This form helps us build your niche, offer, ads and videos. It takes about 45 to 60 minutes. Write the way you speak, and <b>write as much as you like</b>: long answers are welcome.${PREVIEW ? " <b>This is a preview: nothing you type is sent, and you can press Next without answering.</b>" : ""}</p>` : "")
-    + `<h1 tabindex="-1">${esc(s.title)}</h1><p class="lead">${esc(s.description)}</p><form id="form" novalidate>${s.questions.map(field).join("")}<p class="bad" id="fail" role="alert" hidden></p><div class="nav">${state.step ? '<button type="button" id="back">Back</button>' : ""}<button class="go" id="next">${last ? "Send my answers" : "Next"}</button></div><p id="saved">${savedText()}</p></form>`;
+  head(`Page ${state.step + 1} of ${SECTIONS.length}`, (state.step + 1) / SECTIONS.length);
+  main.innerHTML = (state.step === 0 ? `<p class="note">This form helps us build your niche, offer, ads and videos. It takes about 45 to 60 minutes. Write the way you speak, and <b>write as much as you like</b>: the questions are short, and long answers are welcome.${PREVIEW ? " <b>This is a preview: nothing you type is sent, and you can press Next without answering.</b>" : ""}</p>` : "")
+    + `<h1 tabindex="-1">${esc(s.title)}</h1><p class="lead">${esc(s.description || "")}</p><form id="form" novalidate>${s.questions.map(field).join("")}<p class="bad" id="fail" role="alert" hidden></p><div class="nav">${state.step ? '<button type="button" id="back">Back</button>' : ""}<button class="go" id="next">${last ? "Send my answers" : "Next"}</button></div><p id="saved">${savedText()}</p></form>`;
   main.querySelectorAll("textarea").forEach(grow);
   if (focus) { scrollTo(0, 0); main.querySelector("h1").focus({ preventScroll: true }); }
 }
@@ -111,7 +123,7 @@ main.addEventListener("submit", (ev) => {
   send();
 });
 async function send() {
-  const answers = SECTIONS.flatMap((s) => s.questions).map((q) => ({ question: q.title, answer: answerOf(q) })).filter((a) => a.answer);
+  const answers = allAnswers();
   const chars = answers.reduce((n, a) => n + a.answer.length, 0), btn = document.getElementById("next"), fail = document.getElementById("fail");
   busy = true; btn.disabled = true; btn.textContent = "Sending…"; fail.hidden = true;
   main.querySelectorAll("textarea, input").forEach((x) => { x.disabled = true; }); // what is sent is what stays on the page

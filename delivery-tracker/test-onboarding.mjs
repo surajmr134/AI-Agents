@@ -7,13 +7,15 @@ const sections = JSON.parse(html.match(/id="questions">(.*?)<\/script>/s)[1]);
 const questionnaire = JSON.parse(readFileSync(new URL("../foundation-builder/intake/questionnaire.json", import.meta.url), "utf8"));
 const known = new Set(questionnaire.sections.flatMap((s) => s.questions).flatMap((q) => [q.title, ...(q.oldTitles || [])]));
 const qs = sections.flatMap((s) => s.questions);
-assert.equal(qs.length, questionnaire.sections.flatMap((s) => s.questions).length);
-assert.ok(qs.every((q) => known.has(q.title)), "every question is one the Foundation Builder knows");
+const originals = [...new Set(qs.map((q) => q.of || q.title))];
+assert.equal(originals.length, questionnaire.sections.flatMap((s) => s.questions).length, "no question is lost");
+assert.ok(originals.every((t) => known.has(t)), "every answer is saved under a question the Foundation Builder knows");
+assert.equal(new Set(qs.map((q) => q.id)).size, qs.length);
 
 const K = "secret-pass", sv = makeServer(K), id = "a".repeat(32);
 // 15,000 characters in every long answer: about 800,000 in all, with emoji, Hindi, line breaks and a formula-like start.
 const long = ("=SUM(1) 😀 मेरी कहानी \"quotes\"\n" + "x😀".repeat(8000)).slice(0, 15001);
-const answers = qs.map((q) => ({ question: q.title, answer: q.type === "paragraph" ? long : /full name/i.test(q.title) ? "Test Client" : q.type === "email" ? "Test@Example.com" : "5" }));
+const answers = questionnaire.sections.flatMap((s) => s.questions).map((q) => ({ question: q.title, answer: q.type === "paragraph" ? long : /full name/i.test(q.title) ? "Test Client" : q.type === "email" ? "Test@Example.com" : "5" }));
 const chars = answers.reduce((n, a) => n + a.answer.length, 0);
 const send = (x = {}) => sv.api({ action: "submitOnboarding", id, answers, ...x });
 assert.ok(chars > 700000);
