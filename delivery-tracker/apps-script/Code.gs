@@ -175,7 +175,13 @@ function planOf(S, name) { return (S.plans || []).filter(function (p) { return p
 // When the current term starts: the first-lead date for plans counted from the first lead, else the start date. "" = not started yet.
 function termStart(c, S) { var p = planOf(S, c.plan); return p.startsAt === "first_lead" ? normDate(c.firstLeadDate) : normDate(c.startDate); }
 function autoEnd(c, S) { var s = termStart(c, S); return s ? termEnd(s, planOf(S, c.plan).termDays) : ""; }
-function weekStart(s) { var n = d2n(s); var dow = (new Date(n * 864e5).getUTCDay() + 6) % 7; return n2d(n - dow); }
+var WEEK_OF = {}, WEEK_N = 0; // the same few hundred dates are asked for thousands of times
+function weekStart(s) {
+  s = String(s).slice(0, 10); var hit = WEEK_OF[s]; if (hit) return hit;
+  var n = d2n(s); var dow = (new Date(n * 864e5).getUTCDay() + 6) % 7, w = n2d(n - dow);
+  if (++WEEK_N > 20000) { WEEK_OF = {}; WEEK_N = 0; }
+  return (WEEK_OF[s] = w);
+}
 function isDate(s) { return /^\d{4}-\d{2}-\d{2}/.test(String(s || "")); }
 function normDate(v) {
   if (!v) return "";
@@ -257,7 +263,16 @@ function settingsFrom(db) {
 }
 
 // ---------- clients ----------
-function byClient(db, table, cid) { return (db[table] || []).filter(function (r) { return r.clientId === cid; }); }
+// While the page draws, CLIENT_IDX is a Map (table array -> rows by client), so a page that asks for every client's rows
+// goes through each table once instead of once per client. It is null the rest of the time, when rows can change.
+var CLIENT_IDX = null;
+function byClient(db, table, cid) {
+  var rows = db[table] || [];
+  if (!CLIENT_IDX) return rows.filter(function (r) { return r.clientId === cid; });
+  var idx = CLIENT_IDX.get(rows);
+  if (!idx) { idx = new Map(); rows.forEach(function (r) { var l = idx.get(r.clientId); if (l) l.push(r); else idx.set(r.clientId, [r]); }); CLIENT_IDX.set(rows, idx); }
+  return (idx.get(cid) || []).slice();
+}
 function leftProgram(c) {
   var s = String(c && c.status || "").trim().toLowerCase();
   return s === "churned" || s === "cancelled" || s === "canceled" || s === "dropped" || s === "inactive";
@@ -369,7 +384,7 @@ function expectedAt(c, date) {
 function attendanceStats(db, c, type, from, to) {
   var ses = (db.sessions || []).filter(function (s) { var d = normDate(s.date); return s.type === type && (!from || d >= from) && (!to || d <= to) && expectedAt(c, d); });
   var ids = {}; ses.forEach(function (s) { ids[s.id] = 1; });
-  var came = {}; (db.attendance || []).forEach(function (a) { if (a.clientId === c.id && ids[a.sessionId]) came[a.sessionId] = 1; });
+  var came = {}; byClient(db, "attendance", c.id).forEach(function (a) { if (ids[a.sessionId]) came[a.sessionId] = 1; });
   var attended = Object.keys(came).length;
   var lastSeen = null; ses.forEach(function (s) { if (came[s.id] && (!lastSeen || normDate(s.date) > lastSeen)) lastSeen = normDate(s.date); });
   return { expected: ses.length, attended: attended, missed: ses.length - attended, pct: ses.length ? attended / ses.length : null, lastSeen: lastSeen, sessions: ses, came: came };
@@ -1943,7 +1958,9 @@ function props() { return PropertiesService.getScriptProperties(); }
 // The Sheet this script works on. Bound script (Extensions > Apps Script in the Sheet): the Sheet itself.
 // Standalone script (script.google.com, e.g. when someone else owns the Sheet): set SHEET_ID in Script properties
 // to the Sheet's ID (the long part of its URL between /d/ and /edit).
-function ss() {
+var BOOK = null; // opened once per run: opening a Sheet takes Google a noticeable moment
+function ss() { return BOOK || (BOOK = openBook()); }
+function openBook() {
   var id = props().getProperty("SHEET_ID");
   if (id) return SpreadsheetApp.openById(id);
   var a = SpreadsheetApp.getActive();
@@ -2027,14 +2044,15 @@ function sheetFor(t) {
 function headers(sh) { return sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String); }
 function readTable(t) {
   var sh = sheetFor(t);
-  var last = sh.getLastRow();
-  if (last < 2) return [];
-  var h = headers(sh);
-  return sh.getRange(2, 1, last - 1, h.length).getValues().filter(function (r) { return r[0] !== ""; }).map(function (r) {
+  var all = sh.getDataRange().getValues(); // one call to Google for the whole table
+  if (all.length < 2) return [];
+  var h = all.shift().map(String);
+  return all.filter(function (r) { return r[0] !== ""; }).map(function (r) {
     var o = {}; h.forEach(function (k, i) { o[k] = r[i] instanceof Date ? normDate(r[i]) : r[i]; }); return o;
   });
 }
-function readAll() { var db = {}; TABLES.forEach(function (t) { db[t] = readTable(t); }); db.meta = dedupeMeta(db.meta); return db; }
+// dept: only the tables this department may read (the rest come back empty, unread).
+function readAll(dept) { var db = {}; TABLES.forEach(function (t) { db[t] = !dept || canReadTable(dept, t) ? readTable(t) : []; }); db.meta = dedupeMeta(db.meta); return db; }
 function readSome(names) { var db = {}; names.forEach(function (t) { db[t] = readTable(t); }); return db; }
 function toRow(h, rec) { return h.map(function (k) { var v = rec[k]; if (v === undefined || v === null) return ""; if (typeof v === "object") return JSON.stringify(v); return v; }); }
 
@@ -2172,8 +2190,8 @@ function sessionFor(token) {
   if (!s || !(s.x > Date.now()) || s.e !== LOGIN_EPOCH) return null;
   return s.u || s.p === shortHash(props().getProperty("PASSCODE")) ? s : null; // a new team password ends the logins made with the old one
 }
-function teamUsers() {
-  var db = { users: readTable("users"), settings: readTable("settings") };
+function teamUsers(db) {
+  db = db || { users: readTable("users"), settings: readTable("settings") };
   return usersFrom(db, settingsFrom(db)).filter(function (u) { return u.active !== false && u.active !== "false"; });
 }
 function findLoginUser(who) {
@@ -2470,23 +2488,31 @@ function doGet(e) {
 }
 // Everything the page shows. The page asks by POST, so its login is never part of a web address; GET stays for older pages.
 function loadApi(key) {
-    var who = whoIs(key), role = who.role;
-    var teamKeys = {}; try { teamKeys = role !== "sync" ? JSON.parse(props().getProperty("TEAM_KEYS") || "{}") : {}; } catch (e2) { teamKeys = {}; }
+    var who = whoIs(key), role = who.role, P = props().getProperties(); // all Script properties in one call
+    var teamKeys = {}; try { teamKeys = role !== "sync" ? JSON.parse(P.TEAM_KEYS || "{}") : {}; } catch (e2) { teamKeys = {}; }
     // Keys go only to the departments whose pages use them (Meta token: marketing; Claude key + form sync: Build foundation).
     if (role === "user") teamKeys = { metaToken: who.dept === "marketing" ? teamKeys.metaToken : "", claudeKey: canSeeRoute(who.dept, "foundation") ? teamKeys.claudeKey : "", formSyncUrl: canSeeRoute(who.dept, "foundation") ? teamKeys.formSyncUrl : "", formSyncKey: canSeeRoute(who.dept, "foundation") ? teamKeys.formSyncKey : "" };
-    var data = readAll();
+    var data = readAll(role === "user" ? who.dept : "");
     if (role === "user") data = dbForDept(data, who.dept);
-    var me = who.uid ? (teamUsers().filter(function (u) { return u.id === who.uid; })[0] || { id: who.uid }) : null;
+    var me = who.uid ? (teamUsers(data).filter(function (u) { return u.id === who.uid; })[0] || { id: who.uid }) : null;
     return {
       ok: true, data: data, me: me ? { id: me.id, name: me.name, dept: who.dept } : { id: "", name: "", dept: role === "full" ? "admin" : "" },
-      logins: role === "full" ? Object.keys(loginStore()) : null, signups: role === "full" ? signupsForAdmin() : null, metaToken: !!props().getProperty("META_TOKEN"), cashfree: !!props().getProperty("CASHFREE_CLIENT_ID"),
-      zoom: !!props().getProperty("ZOOM_CLIENT_ID"), ghl: !!props().getProperty("GHL_API_TOKEN"), teamKeys: teamKeys,
-      scriptVersion: 12, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
-      ghlLocationId: props().getProperty("GHL_LOCATION_ID") || GHL_DEFAULT_LOCATION_ID,
-      ghlPipelineId: props().getProperty("GHL_PIPELINE_ID") || GHL_DEFAULT_PIPELINE_ID,
-      htsMetaAccount: "act_" + htsMetaAccountId(props().getProperty("HTS_META_ACCOUNT") || HTS_META_ACCOUNT),
-      weakPasscode: role === "full" && String(props().getProperty("PASSCODE") || "").length < 10,
+      logins: role === "full" ? Object.keys(loginStore()) : null, signups: role === "full" ? signupsForAdmin() : null, metaToken: !!P.META_TOKEN, cashfree: !!P.CASHFREE_CLIENT_ID,
+      zoom: !!P.ZOOM_CLIENT_ID, ghl: !!P.GHL_API_TOKEN, teamKeys: teamKeys,
+      scriptVersion: 13, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
+      ghlLocationId: P.GHL_LOCATION_ID || GHL_DEFAULT_LOCATION_ID,
+      ghlPipelineId: P.GHL_PIPELINE_ID || GHL_DEFAULT_PIPELINE_ID,
+      htsMetaAccount: "act_" + htsMetaAccountId(P.HTS_META_ACCOUNT || HTS_META_ACCOUNT),
+      weakPasscode: role === "full" && String(P.PASSCODE || "").length < 10,
     };
+}
+
+// A page that logs in with load: true gets its data in the same answer, so the first open is one request instead of two.
+function withData(b, r, lock) {
+  if (b.load !== true || !r.ok || !r.token) return r;
+  lock.releaseLock();
+  try { r.load = loadApi(r.token); } catch (e) { /* the page asks again by itself */ }
+  return r;
 }
 
 function doPost(e) {
@@ -2500,13 +2526,13 @@ function doPost(e) {
       lock.waitLock(20000);
       return json(logCallAnalyserApi(b));
     }
-    if (b.action === "login") { lock.waitLock(20000); return json(loginApi(b)); }
-    if (b.action === "googleLogin") { lock.waitLock(20000); return json(googleLoginApi(b)); }
+    if (b.action === "login") { lock.waitLock(20000); return json(withData(b, loginApi(b), lock)); }
+    if (b.action === "googleLogin") { lock.waitLock(20000); return json(withData(b, googleLoginApi(b), lock)); }
     if (b.action === "signUp") { lock.waitLock(20000); return json(signUpApi(b)); }
-    if (b.action === "teamLogin") { lock.waitLock(20000); return json(teamLoginApi(b)); }
+    if (b.action === "teamLogin") { lock.waitLock(20000); return json(withData(b, teamLoginApi(b), lock)); }
     if (b.action === "load") return json(loadApi(b.key));
     if (b.action === "inviteInfo") return json(inviteInfoApi(b));
-    if (b.action === "acceptInvite") { lock.waitLock(20000); return json(acceptInviteApi(b)); }
+    if (b.action === "acceptInvite") { lock.waitLock(20000); return json(withData(b, acceptInviteApi(b), lock)); }
     if (b.action === "requestReset") { lock.waitLock(20000); return json(requestResetApi(b)); }
     // lock is released in finally
     var who = whoIs(b.key), role = who.role;

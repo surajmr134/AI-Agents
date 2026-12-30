@@ -151,7 +151,13 @@ function planOf(S, name) { return (S.plans || []).filter(function (p) { return p
 // When the current term starts: the first-lead date for plans counted from the first lead, else the start date. "" = not started yet.
 function termStart(c, S) { var p = planOf(S, c.plan); return p.startsAt === "first_lead" ? normDate(c.firstLeadDate) : normDate(c.startDate); }
 function autoEnd(c, S) { var s = termStart(c, S); return s ? termEnd(s, planOf(S, c.plan).termDays) : ""; }
-function weekStart(s) { var n = d2n(s); var dow = (new Date(n * 864e5).getUTCDay() + 6) % 7; return n2d(n - dow); }
+var WEEK_OF = {}, WEEK_N = 0; // the same few hundred dates are asked for thousands of times
+function weekStart(s) {
+  s = String(s).slice(0, 10); var hit = WEEK_OF[s]; if (hit) return hit;
+  var n = d2n(s); var dow = (new Date(n * 864e5).getUTCDay() + 6) % 7, w = n2d(n - dow);
+  if (++WEEK_N > 20000) { WEEK_OF = {}; WEEK_N = 0; }
+  return (WEEK_OF[s] = w);
+}
 function isDate(s) { return /^\d{4}-\d{2}-\d{2}/.test(String(s || "")); }
 function normDate(v) {
   if (!v) return "";
@@ -233,7 +239,16 @@ function settingsFrom(db) {
 }
 
 // ---------- clients ----------
-function byClient(db, table, cid) { return (db[table] || []).filter(function (r) { return r.clientId === cid; }); }
+// While the page draws, CLIENT_IDX is a Map (table array -> rows by client), so a page that asks for every client's rows
+// goes through each table once instead of once per client. It is null the rest of the time, when rows can change.
+var CLIENT_IDX = null;
+function byClient(db, table, cid) {
+  var rows = db[table] || [];
+  if (!CLIENT_IDX) return rows.filter(function (r) { return r.clientId === cid; });
+  var idx = CLIENT_IDX.get(rows);
+  if (!idx) { idx = new Map(); rows.forEach(function (r) { var l = idx.get(r.clientId); if (l) l.push(r); else idx.set(r.clientId, [r]); }); CLIENT_IDX.set(rows, idx); }
+  return (idx.get(cid) || []).slice();
+}
 function leftProgram(c) {
   var s = String(c && c.status || "").trim().toLowerCase();
   return s === "churned" || s === "cancelled" || s === "canceled" || s === "dropped" || s === "inactive";
@@ -345,7 +360,7 @@ function expectedAt(c, date) {
 function attendanceStats(db, c, type, from, to) {
   var ses = (db.sessions || []).filter(function (s) { var d = normDate(s.date); return s.type === type && (!from || d >= from) && (!to || d <= to) && expectedAt(c, d); });
   var ids = {}; ses.forEach(function (s) { ids[s.id] = 1; });
-  var came = {}; (db.attendance || []).forEach(function (a) { if (a.clientId === c.id && ids[a.sessionId]) came[a.sessionId] = 1; });
+  var came = {}; byClient(db, "attendance", c.id).forEach(function (a) { if (ids[a.sessionId]) came[a.sessionId] = 1; });
   var attended = Object.keys(came).length;
   var lastSeen = null; ses.forEach(function (s) { if (came[s.id] && (!lastSeen || normDate(s.date) > lastSeen)) lastSeen = normDate(s.date); });
   return { expected: ses.length, attended: attended, missed: ses.length - attended, pct: ses.length ? attended / ses.length : null, lastSeen: lastSeen, sessions: ses, came: came };

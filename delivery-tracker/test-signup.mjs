@@ -82,3 +82,21 @@ assert.equal(get(r.token).ok, false);
 assert.equal(api({ action: "login", user: "asha", password: "longenough" }).ok, true);
 assert.equal(get(KEY).ok, true);
 console.log("sign-out tests passed");
+
+// ---- one answer for login and data (load: true), and a department login never reads tables it can't see ----
+{
+  const sv = makeServer("secret-pass-long"), K = "secret-pass-long";
+  sv.api({ key: K, action: "bulk", table: "clients", records: [{ id: "c1", name: "A" }] });
+  sv.api({ key: K, action: "bulk", table: "hts_sales", records: [{ id: "s1", name: "B" }] });
+  assert.equal(sv.api({ action: "teamLogin", password: K }).load, undefined, "older pages get the same answer as before");
+  const t = sv.api({ action: "teamLogin", password: K, load: true });
+  const plain = sv.api({ key: t.token, action: "load" });
+  assert.deepEqual(t.load, plain, "same data as a separate load");
+  assert.equal(sv.lock.held, false);
+  assert.equal(sv.api({ action: "teamLogin", password: "wrong", load: true }).load, undefined);
+  sv.api({ action: "signUp", name: "Sales One", username: "sales.one", password: "longenough", dept: "sales" });
+  assert.equal(sv.api({ key: K, action: "approveSignup", id: sv.api({ key: K, action: "load" }).signups[0].id, dept: "sales" }).ok, true);
+  const p = sv.api({ action: "login", user: "sales.one", password: "longenough", load: true });
+  assert.deepEqual([p.load.me.dept, p.load.data.clients.length, p.load.data.hts_sales.length, p.load.logins, p.load.signups], ["sales", 0, 1, null, null]);
+  console.log("login-with-data tests passed");
+}

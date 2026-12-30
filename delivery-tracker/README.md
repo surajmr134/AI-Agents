@@ -66,6 +66,7 @@ Each team member logs in with their **own name and password** and sees only thei
 - Passwords are stored hashed in the Apps Script's Script properties (`USER_LOGINS`), never in the Sheet or this repo. Logins last 30 days; six wrong tries lock that name for 15 minutes.
 - The team password still works as the **admin key**. Once everyone has a personal login, change the team password (at least 10 characters) and keep it with the admins only. Changing it logs out everyone who logged in with the old one.
 - From script version 11, the browser swaps the team password for a 30-day login and doesn't keep the password, and the page never puts a login in a web address. Ten different wrong team passwords lock it for 15 minutes; people already logged in and personal logins are not affected.
+- From script version 13, a login answer also carries the data, the script opens the Sheet once per request, and a department login only reads the tables it may see. The page keeps its browser copy one table at a time and skips the redraw when a refresh brings nothing new.
 - Shared keys (Meta token, form sync, Claude key) are removed from a browser when it logs out, except keys typed in only there. When someone leaves the team, also replace the keys at Meta and Anthropic: a removed copy can still have been written down.
 - Needs the new `Code.gs` deployed (script version 6). Until then the page shows the old team-password login only.
 
