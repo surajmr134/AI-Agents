@@ -153,6 +153,8 @@ Wording and thresholds are in Settings.
 
 The page sends only the fields someone changed, with the values those fields had when it loaded them. If another person changed the same field meanwhile, the save is refused, the page says so and loads the latest version. Changes to different fields of one record are both kept. The timed jobs use the same lock as the page. This needs script version 8 or later; with an older script the page still works, but whole rows are written as before.
 
+All settings are one cell. When someone changed a different setting meanwhile, or this browser's copy was old, the page loads the latest settings, puts only your change on top and saves again. If both sides changed the same setting, the Sheet's version stays and you get a message.
+
 ## Changing the tool
 
 Never put real figures or client details in this repository, including in the sample data.

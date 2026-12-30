@@ -128,7 +128,7 @@ function flushLocal() { if (_persistT) { clearTimeout(_persistT); _persistT = nu
 
 // ---- Writes to the Google Sheet happen in the background, in order, with retries. The page never waits for them. ----
 // BASE: every row as last loaded from (or saved to) the Sheet. Saves send only the fields that differ from it.
-const SYNC = { q: [], busy: false, tries: 0, lastError: "", queued: 0, clash: false, reload: false };
+const SYNC = { q: [], busy: false, tries: 0, lastError: "", queued: 0, clash: false, reload: false, redo: false, from: "", mine: "", redone: 0, fixing: null };
 const BASE = {};
 function setBase(db) { TABLE_NAMES.forEach((t) => { BASE[t] = new Map((db[t] || []).map((r) => [String(r.id), r])); }); }
 function syncBadge() {
@@ -155,7 +155,8 @@ async function runQueue() {
     try {
       const j = await apiNow(job); SYNC.q.shift(); SYNC.tries = 0;
       const lost = (j.conflicts || []).concat(j.gone || []); SYNC.clash = !!lost.length;
-      if (lost.length) { SYNC.reload = true; toast(clashText(job, j), true); }
+      if (lost.length && job.table === "settings" && SYNC.from) { SYNC.redo = true; unsaved(job); } // all settings share one cell: see redoSettings
+      else if (lost.length) { SYNC.reload = true; toast(clashText(job, j), true); }
     }
     catch (e) {
       const fatal = /wrong passcode|not allowed|unknown table|unknown action|sync key/i.test(e.message);
@@ -165,8 +166,39 @@ async function runQueue() {
     SYNC.inFlight = null; syncBadge();
   }
   SYNC.busy = false; syncBadge();
+  if (SYNC.redo) { SYNC.redo = SYNC.reload = false; SYNC.fixing = redoSettings().catch((e) => toast("Not saved: " + e.message, true)).then(() => { SYNC.fixing = null; }); return; }
+  if (!SYNC.lastError) { SYNC.from = ""; SYNC.redone = 0; }
   if (SYNC.reload) { SYNC.reload = false; loadAll().then(softRerender); } // show the other person's version
 }
+// All settings are one cell in the Sheet, so a save is refused when any setting there differs from this page's copy, also
+// when it is a different setting or this page's copy was simply old. Load the latest, put this person's own changes on top
+// and save again. Only a setting that both sides changed is left as it is in the Sheet, with a message.
+async function redoSettings() {
+  await loadAll();
+  if (needsLogin()) return;
+  if (!SHEET_FRESH) { SYNC.lastError = "Not saved: couldn't load the latest settings from the Google Sheet"; syncBadge(); return toast(SYNC.lastError + ". Refresh the page and try again.", true); }
+  const m = mergeChanges(JSON.parse(SYNC.from), JSON.parse(SYNC.mine), S);
+  SYNC.from = "";
+  if (m.lost.length || (m.changed && ++SYNC.redone > 3)) toast(clashText({ table: "settings" }, { conflicts: ["main"] }), true);
+  if (m.changed && SYNC.redone <= 3) await saveSettings(false);
+  else { if (m.changed) S = JSON.parse(S_LOADED); SYNC.redone = 0; } // given up: show what the Sheet has
+  softRerender();
+}
+// Puts what changed between from and mine into now, setting by setting (and entry by entry in lists by name, such as access).
+// The users are left out: they have their own table.
+function mergeChanges(from, mine, now) {
+  const out = { changed: false, lost: [] }, txt = (v) => JSON.stringify(v), obj = (v) => v && typeof v === "object" && !Array.isArray(v);
+  const step = (a, b, c, path) => Object.keys(b).forEach((k) => {
+    if ((!path && k === "users") || txt(a[k]) === txt(b[k]) || txt(c[k]) === txt(b[k])) return;
+    if (txt(c[k]) === txt(a[k])) { c[k] = b[k]; out.changed = true; }
+    else if (obj(b[k]) && obj(c[k])) step(obj(a[k]) ? a[k] : {}, b[k], c[k], path + k + ".");
+    else out.lost.push(path + k);
+  });
+  step(from, mine, now, "");
+  return out;
+}
+// Waits until every save has its final answer, including a settings save that had to be done again.
+async function settled() { do { await synced(); if (SYNC.fixing) await SYNC.fixing; } while (SYNC.q.length || SYNC.busy || SYNC.fixing); }
 // A save that never arrived: remember the Sheet still has the old values, so saving again sends these fields again.
 function unsaved(job) {
   if (job.action !== "bulk" || !BASE[job.table]) return;
@@ -181,6 +213,7 @@ function clashText(job, j) {
 function synced() { return new Promise((res) => { const t = () => (!SYNC.q.length && !SYNC.busy ? res() : setTimeout(t, 120)); t(); }); }
 window.addEventListener("beforeunload", (e) => { flushLocal(); if (SYNC.q.length) { e.preventDefault(); e.returnValue = "Changes are still being saved to the Google Sheet."; } });
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden") flushLocal(); });
+let S_LOADED = "{}"; // the settings as last loaded or saved, to tell which ones this person changed
 function normalise() {
   TABLE_NAMES.forEach((t) => { DB[t] = (DB[t] || []).map((r) => { const o = {}; for (const k in r) o[k] = typeof r[k] === "string" || typeof r[k] === "number" || typeof r[k] === "boolean" ? r[k] : r[k] === null ? "" : String(r[k]); o.id = String(o.id); return o; }); });
   DB.meta = dedupeMeta(DB.meta);
@@ -189,6 +222,7 @@ function normalise() {
   S.users = usersFrom(DB, S);
   // Shivani Sahu (team, closer) is not Shivani Lingwal (client): a bare "Shivani" user matched the client's name everywhere.
   S.users.forEach((u) => { if (u.id === "USR-005" && /^shivani$/i.test(String(u.name || "").trim())) { u.name = "Shivani Sahu"; if (!u.shortName || /^shivani$/i.test(u.shortName)) u.shortName = "Shivani Sahu"; normalise.fixUsers = true; } });
+  S_LOADED = JSON.stringify(S);
   (DB.clients || []).forEach((c) => {
     if (!c.status) return;
     c.status = String(c.status).trim().toLowerCase();
@@ -297,9 +331,12 @@ async function remove(table, id, opts) {
   DB[table] = DB[table].filter((r) => r.id !== id); persistLocal(table);
   if (isSheet()) { if (BASE[table]) BASE[table].delete(String(id)); queueSheet(Object.assign({ action: "delete", table, id }, opts)); }
 }
-async function saveSettings() {
-  await save("settings", { id: "main", json: JSON.stringify(S) });
-  if (S.users && S.users.length) await saveRecs("users", S.users.map((u) => Object.assign({}, u, { id: u.id, active: u.active === false || u.active === "false" ? "false" : "true" })));
+// withUsers false: for a change that has nothing to do with the team list.
+async function saveSettings(withUsers) {
+  const json = JSON.stringify(S);
+  if (isSheet() && canSave("settings")) { SYNC.from = SYNC.from || S_LOADED; SYNC.mine = S_LOADED = json; }
+  await save("settings", { id: "main", json });
+  if (withUsers !== false && S.users && S.users.length) await saveRecs("users", S.users.map((u) => Object.assign({}, u, { id: u.id, active: u.active === false || u.active === "false" ? "false" : "true" })));
 }
 
 // ====================== router ======================
@@ -2182,7 +2219,7 @@ function sessionPeople(x) {
 // session where that name was unmatched now counts as attended, so nobody has to pull again.
 async function addAlias(cid, name) {
   if (!cid || !name) return;
-  if (cid === "__ignore") { S.ignoreNames = (S.ignoreNames || []).concat([name]); await saveSettings(); toast(`"${name}" hidden: not a client`); return rerender(); }
+  if (cid === "__ignore") { S.ignoreNames = (S.ignoreNames || []).concat([name]); await saveSettings(false); toast(`"${name}" hidden: not a client`); return rerender(); }
   const c = clientById(cid); if (!c) return;
   const list = String(c.aliases || "").split(",").map((x) => x.trim()).filter(Boolean);
   if (!list.includes(name)) list.push(name);
@@ -2798,11 +2835,22 @@ async function inviteUser(uid) {
 async function saveGoogleClient() {
   const v = ((document.getElementById("g_client") || {}).value || "").trim();
   if (v && !/^[0-9]+-[a-z0-9]+\.apps\.googleusercontent\.com$/.test(v)) return toast("That doesn't look like a Google client ID (it ends in .apps.googleusercontent.com).", true);
-  S.googleClientId = v; await saveSettings(); toast(v ? "Google sign-in is on" : "Google sign-in is off");
+  toast("Saving…");
+  // Say "on" only once the script itself, which the login page asks, answers with this client ID.
+  for (let i = 0; ; i++) {
+    S.googleClientId = v; await saveSettings(false); await settled();
+    if (!isSheet()) break;
+    if (SYNC.lastError || S.googleClientId !== v) return; // a message already says why
+    let live = v; try { live = (await (await fetch(CONN.url + "?action=loginConfig")).json()).googleClientId || ""; } catch (e) { /* the save itself was accepted */ }
+    if (live === v) break;
+    if (i) return toast("The Google Sheet did not keep the client ID. Refresh the page and try again.", true);
+    await loadAll(); // this browser's copy was wrong: once more from the latest
+  }
+  toast(v ? "Google sign-in is on" : "Google sign-in is off"); rerender();
 }
 async function setDept(uid, dept) {
   S.access = Object.assign({}, S.access || {}, { [uid]: dept || "none" });
-  await saveSettings(); toast(userLabel(S.users, uid) + ": " + deptLabel(dept)); rerender();
+  await saveSettings(false); toast(userLabel(S.users, uid) + ": " + deptLabel(dept)); rerender();
 }
 function setUserPassword(uid) {
   openForm("Password for " + userLabel(S.users, uid), [{ k: "pw", label: "New password (at least 8 characters)", type: "password" }, { k: "pw2", label: "Type it again", type: "password" }], {}, async (v) => {
@@ -2929,7 +2977,7 @@ async function saveSourceKeys() {
     salesSheetId: (document.getElementById("k_salesSheetId") || {}).value || "",
   };
   S.ghlLocationId = keys.ghlLocationId.trim(); S.ghlPipelineId = keys.ghlPipelineId.trim(); S.salesSheetId = keys.salesSheetId.trim();
-  await saveSettings();
+  await saveSettings(false); await settled();
   try {
     const r = await api({ action: "setSourceKeys", keys });
     GHL = !!(r.result && r.result.ghl); META_TOKEN = !!(r.result && r.result.meta) || META_TOKEN;
@@ -2956,8 +3004,8 @@ async function saveSettingsForm() {
   await saveRecs("users", S.users.map((u) => Object.assign({}, u, { active: u.active ? "true" : "false" })));
   toast("Settings saved"); rerender();
 }
-async function saveTemplate(k) { S.templates[k] = { subject: document.getElementById("t_subject").value, body: document.getElementById("t_body").value }; await saveSettings(); toast("Email saved"); }
-async function resetTemplate(k) { S.templates[k] = JSON.parse(JSON.stringify(DEFAULT_SETTINGS.templates[k])); await saveSettings(); rerender(); }
+async function saveTemplate(k) { S.templates[k] = { subject: document.getElementById("t_subject").value, body: document.getElementById("t_body").value }; await saveSettings(false); toast("Email saved"); }
+async function resetTemplate(k) { S.templates[k] = JSON.parse(JSON.stringify(DEFAULT_SETTINGS.templates[k])); await saveSettings(false); rerender(); }
 function exportJson() { const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([JSON.stringify(DB, null, 1)], { type: "application/json" })); a.download = "delivery-tracker-backup-" + TODAY + ".json"; a.click(); }
 function importJson() {
   const inp = document.createElement("input"); inp.type = "file"; inp.accept = ".json";
