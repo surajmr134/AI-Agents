@@ -11,7 +11,7 @@ class Item {
   constructor(form, type, o = {}) { Object.assign(this, { form, type, id: seq++, title: "", help: "", required: false, options: [] }, o); }
   getType() { return this.type; } getTitle() { return this.title; } getIndex() { return this.form.items.indexOf(this); }
   setTitle(t) { this.title = t; return this; } setHelpText(t) { this.help = t; return this; } setRequired(r) { this.required = r; return this; }
-  setValidation() { this.validated = true; return this; } setChoiceValues(v) { this.options = v; return this; } showOtherOption() { return this; }
+  setValidation() { this.validated = true; return this; } setChoiceValues(v) { this.options = v; return this; } showOtherOption(v) { this.other = v; return this; }
   setBounds(a, b) { this.options = Array.from({ length: b - a + 1 }, (_, i) => String(a + i)); return this; } setLabels() { return this; }
 }
 class Form {
@@ -22,11 +22,11 @@ class Form {
   getId() { return this.id; } getItems() { return [...this.items]; } deleteItem(i) { clock += 1000; this.items.splice(this.items.indexOf(i), 1); }
   moveItem(a, b) { this.items.splice(b, 0, ...this.items.splice(a, 1)); }
   setTitle(t) { this.title = t; return this; } setDescription(d) { this.desc = d; return this; } getDescription() { return this.desc; } setConfirmationMessage(m) { this.conf = m; return this; }
-  setCollectEmail() {} setAllowResponseEdits() {} setProgressBar() {} setPublished(v) { this.published = v; } setAcceptingResponses() {}
+  setCollectEmail() { return this; } setAllowResponseEdits() { return this; } setProgressBar() { return this; } setPublished(v) { this.published = v; } setAcceptingResponses() {}
   getPublishedUrl() { return `https://docs.google.com/forms/d/e/${this.id}/viewform`; } getEditUrl() { return ""; }
   getDestinationId() { if (!this.dest) throw new Error("no destination"); return this.dest; }
   setDestination(_, id) { this.dest = id; books.get(id).sheets.push(new Sheet("Form Responses " + seq++, this.id)); }
-  getResponses() { return this.responses.map((r) => ({ getId: () => r.id, getItemResponses: () => r.answers.map((a) => ({ getResponse: () => a })) })); }
+  getResponses() { return this.responses.map((r) => ({ getId: () => r.id, getTimestamp: () => new Date(1798600000000), getRespondentEmail: () => "", getItemResponses: () => r.answers.map((a, i) => ({ getResponse: () => a, getItem: () => ({ getTitle: () => r.titles[i] }) })) })); }
   deleteResponse(id) { this.responses = this.responses.filter((r) => r.id !== id); }
 }
 class Sheet {
@@ -42,7 +42,7 @@ const env = {
   Logger: { log: (m) => logs.push(String(m)) }, Utilities: { sleep: () => {} }, CacheService: { getScriptCache: () => ({ get: () => null, put() {}, remove() {} }) },
   props: () => ({ getProperty: (k) => store[k] ?? null, setProperty: (k, v) => { store[k] = v; } }),
   ScriptApp: { getOAuthToken: () => "t", getProjectTriggers: () => [...triggers], deleteTrigger: (t) => triggers.splice(triggers.indexOf(t), 1),
-    newTrigger: (f) => ({ timeBased: () => ({ after: () => ({ create: () => triggers.push({ getHandlerFunction: () => f }) }) }) }) },
+    newTrigger: (f) => ({ timeBased: () => ({ everyMinutes: () => ({ create: () => triggers.push({ getHandlerFunction: () => f, fresh: true }) }), after: () => ({ create: () => triggers.push({ getHandlerFunction: () => f }) }) }) }) },
   FormApp: { ItemType: Object.fromEntries(Object.keys(TYPES).map((k) => [k, k])), DestinationType: { SPREADSHEET: 1 }, create: (t) => new Form(t),
     openById: (id) => { if (!forms.has(id)) throw new Error("no form " + id); return forms.get(id); }, createTextValidation: () => ({ requireTextIsEmail: () => ({ build: () => 1 }) }) },
   DriveApp: { getFileById: (id) => ({ makeCopy: () => { const s = forms.get(id), f = new Form(s.title); f.desc = s.desc; f.items = s.items.map((i) => new Item(f, i.type, { title: i.title, help: i.help, required: i.required, options: i.options })); return f; } }) },
@@ -56,11 +56,11 @@ const env = {
       return reply(`<script>var FB_PUBLIC_LOAD_DATA_ = ${JSON.stringify([null, [f.desc, items]])};</script><input type="hidden" name="fbzx" value="-123">`);
     }
     if (o.payload.length > LIMIT) return reply("Your response is too large. Try shortening some answers.");
-    const sent = Object.fromEntries(new URLSearchParams(o.payload)), answers = [];
-    for (const i of f.items) if (TYPES[i.type] < 6) { const v = sent["entry." + (i.id + 9000)]; if (i.required && !v) return reply("required: " + i.title); if (v) answers.push(v); }
+    const sent = Object.fromEntries(new URLSearchParams(o.payload)), answers = [], titles = [];
+    for (const i of f.items) if (TYPES[i.type] < 6) { const v = sent["entry." + (i.id + 9000)]; if (i.required && !v) return reply("required: " + i.title); if (v) { answers.push(v); titles.push(i.title); } }
     assert.equal(sent.pageHistory.split(",").length, 1 + f.items.filter((i) => i.type === "PAGE_BREAK").length);
-    f.responses.push({ id: "r" + seq++, answers });
-    books.get(f.dest).sheets.find((s) => s.formId === f.id).rows.push(["now", ...answers]);
+    f.responses.push({ id: "r" + seq++, answers, titles });
+    if (f.dest) books.get(f.dest).sheets.find((s) => s.formId === f.id).rows.push(["now", ...answers]);
     return reply("ok");
   } },
 };
@@ -98,3 +98,42 @@ for (const f of [parts[1], parts[2]]) assert.equal(f.items.filter((i) => /Google
 assert.ok(logs.some((l) => /oversized.*refused/.test(l)));
 assert.ok(books.get("sheet1").getSheetByName("Form setup log"));
 console.log(`form split tests passed (${runs} run${runs > 1 ? "s" : ""})`);
+
+// ---------- one form with small questions (buildSmallQuestionForm in the built Code.gs) ----------
+{
+  const questionnaire = JSON.parse(read("../foundation-builder/intake/questionnaire.json")), originals = questionnaire.sections.flatMap((s) => s.questions);
+  for (const k of Object.keys(store)) delete store[k];
+  store.FORM_ID = src.id; logs.length = 0; triggers.length = 0;
+  triggers.push({ getHandlerFunction: () => "syncForm" }, { getHandlerFunction: () => "syncMeta" });
+  const full = vm.createContext({ ...env, PropertiesService: { getScriptProperties: () => ({ getProperty: (k) => store[k] ?? null, setProperty: (k, v) => { store[k] = String(v); } }) },
+    Utilities: { sleep: () => {}, formatDate: () => "2026-12-30 18:00" } });
+  vm.runInContext(read("./apps-script/Code.gs"), full);
+  const oldForm = JSON.stringify(src.items.map((i) => i.title)), before = new Set(forms.keys());
+
+  // Cut off by the time limit in the middle: nothing is in use yet, and the next run carries on in the same form.
+  const add = Form.prototype.add; let n = 0;
+  Form.prototype.add = function (t) { if (++n === 50) clock += 300e3; return add.call(this, t); };
+  full.buildSmallQuestionForm(); assert.match(logs.at(-1), /click Run once more/); assert.ok(!store.SMALL_FORM_ID);
+  full.buildSmallQuestionForm(); Form.prototype.add = add;
+  const made = [...forms.keys()].filter((k) => !before.has(k)); assert.equal(made.length, 1, "only one form is made");
+  const f = forms.get(made[0]); assert.equal(store.SMALL_FORM_ID, f.id, logs.join("\n"));
+  assert.ok(logs.some((l) => /LONGEST RESPONSE THAT WENT THROUGH: 20000 .*Refused: 30000/.test(l)), logs.join("\n"));
+  assert.match(f.desc, /about 16,000 characters/); assert.equal(f.responses.length, 0, "test responses are deleted"); assert.ok(f.published);
+  assert.equal(JSON.stringify(src.items.map((i) => i.title)), oldForm, "the current form is untouched");
+  assert.deepEqual(triggers.map((t) => [t.getHandlerFunction(), !!t.fresh]), [["syncMeta", false], ["syncForm", true]]);
+  const items = f.items.filter((i) => TYPES[i.type] < 6), titles = items.map((i) => i.title);
+  assert.equal(new Set(titles).size, titles.length); assert.ok(titles.length > 150);
+  assert.ok(items.filter((i) => i.other).every((i) => !i.options.includes("Other")));
+
+  // A client's response reads like one from the current form: every original question once, small answers joined.
+  f.responses.push({ id: "real1", titles, answers: items.map((i) => (i.title === "Email address" ? "asha@example.org" : i.title === "Your full name" ? "Asha" : "answer")) });
+  f.responses.push({ id: "test1", titles: ["Email address"], answers: ["form-test@example.com"] });
+  src.responses.push({ id: "old1", titles: ["Your full name", "Email address"], answers: ["Old Client", "old@example.org"] });
+  full.fbOpenFormLimits = () => {};
+  const got = full.onboardingResponses("Asia/Kolkata").responses;
+  assert.deepEqual([...got].map((x) => x.id), ["old1", "real1"], "old and new responses are read, a test response never");
+  assert.deepEqual([...got[1].answers].map((a) => a.question).sort(), originals.map((q) => q.title).sort());
+  assert.equal(got[1].answers.find((a) => /^What exactly do you sell/.test(a.question)).answer.split("\n\n").length, 4);
+  const again = forms.size; full.buildSmallQuestionForm(); assert.equal(forms.size, again, "running it again makes nothing new"); assert.match(logs.at(-2), /LINK FOR CLIENTS/);
+  console.log(`small question form tests passed (${titles.length} questions)`);
+}

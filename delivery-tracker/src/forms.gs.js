@@ -217,3 +217,106 @@ function obTest(formId, sheetId, size) {
   if (problem) throw new Error(problem.trim());
   return "test passed. " + long + " long answers of " + size + " characters went through with no error, reached the Sheet, and the test entry was deleted.";
 }
+
+// ===================================================================================
+// One onboarding Google Form with small questions
+// ===================================================================================
+// Run "buildSmallQuestionForm" once from the toolbar; run it again if it says so. The current form is not changed.
+var SMALL_FORM = [
+  /*__SMALL_FORM__*/
+];
+var SF_TITLE = "Client Onboarding: Foundation Questionnaire (short questions)";
+var SF_SIZES = [10000, 20000, 30000, 45000, 60000, 90000, 130000, 200000];
+
+function buildSmallQuestionForm() {
+  var started = Date.now(), say = function (m) { Logger.log(m); };
+  var st = JSON.parse(props().getProperty("SMALL_FORM_STATE") || "{}"), save = function () { props().setProperty("SMALL_FORM_STATE", JSON.stringify(st)); };
+  var late = function () { return Date.now() - started > 270e3; }, again = "NOT FINISHED YET. Please click Run once more; it carries on where it stopped.";
+  if (!st.id) { st.id = FormApp.create(SF_TITLE).getId(); save(); }
+  var form = FormApp.openById(st.id);
+  if (!st.built) {
+    var plan = sfPlan(), have = form.getItems();
+    // The last item of a run that was cut off may be half finished: make it again.
+    if (have.length) { form.deleteItem(have[have.length - 1]); have.length--; }
+    for (var i = have.length; i < plan.length; i++) { if (late()) { say(i + " of " + plan.length + " items are in the form. " + again); return; } sfAdd(form, plan[i]); }
+    if (form.getItems().length !== plan.length) throw new Error("The form has " + form.getItems().length + " items instead of " + plan.length + ".");
+    form.setCollectEmail(false).setAllowResponseEdits(true).setProgressBar(true).setDescription(sfIntro(0))
+      .setConfirmationMessage("Thank you! We have all your answers. Our team will read them and get in touch.");
+    obPublish(form, say);
+    st.built = true; save();
+  }
+  if (!st.measured) {
+    for (var n = st.next || 0; n < SF_SIZES.length; n++) {
+      if (late()) { say(again); return; }
+      var ok = sfTry(form, SF_SIZES[n]);
+      if (!ok) break;
+      st.most = SF_SIZES[n]; st.next = n + 1; save();
+    }
+    sfCleanTests(form);
+    if (!st.most) throw new Error("The new form did not accept a test response, so the tracker is not using it. Send this message to Claude.");
+    form.setDescription(sfIntro(st.most));
+    st.measured = true; st.refused = SF_SIZES[n] || 0; save();
+  }
+  props().setProperty("SMALL_FORM_ID", st.id);
+  // The timer that reads the forms: make it again from here, so that it runs the code that knows this form.
+  var timers = ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === "syncForm"; });
+  if (timers.length) { ScriptApp.newTrigger("syncForm").timeBased().everyMinutes(15).create(); timers.forEach(function (t) { ScriptApp.deleteTrigger(t); }); }
+  say("DONE. The test responses were deleted and the tracker now reads the new form too.");
+  say("LONGEST RESPONSE THAT WENT THROUGH: " + st.most + " characters in all answers together." + (st.refused ? " Refused: " + st.refused + "." : ""));
+  say("LINK FOR CLIENTS: " + form.getPublishedUrl());
+  say("Edit the form: " + form.getEditUrl());
+}
+function sfIntro(most) {
+  return "This form helps us build your foundation: your micro-niche, positioning, offer, ads and videos. The questions are short. It takes about 45-60 minutes. Write the way you speak; there are no wrong answers. If you are signed in to Google, your progress is saved as you go."
+    + (most ? "\n\nAll your answers together can be about " + String(Math.floor(most * 0.8 / 1000)) + ",000 characters long." : "") + " For very long material (chats, testimonials, documents), share a Google Drive link.";
+}
+function sfPlan() {
+  var out = [];
+  SMALL_FORM.forEach(function (p, i) { out.push({ type: i ? "page" : "header", title: p.title, help: p.help }); p.questions.forEach(function (q) { out.push(q); }); });
+  return out;
+}
+function sfAdd(form, q) {
+  if (q.type === "header" || q.type === "page") { (q.type === "page" ? form.addPageBreakItem() : form.addSectionHeaderItem()).setTitle(q.title).setHelpText(q.help || ""); return; }
+  var it = q.type === "paragraph" ? form.addParagraphTextItem() : q.type === "choice" ? form.addMultipleChoiceItem() : q.type === "checkbox" ? form.addCheckboxItem() : q.type === "scale" ? form.addScaleItem() : form.addTextItem();
+  it.setTitle(q.title).setRequired(!!q.required);
+  if (q.help) it.setHelpText(q.help);
+  if (q.type === "email") it.setValidation(FormApp.createTextValidation().requireTextIsEmail().build());
+  if (q.options) { it.setChoiceValues(q.options); if (q.other) it.showOtherOption(true); }
+  if (q.type === "scale") it.setBounds(q.min, q.max).setLabels(q.minLabel, q.maxLabel);
+}
+// Sends one test response with about this many characters through the public link. true = Google recorded it in full.
+function sfTry(form, total) {
+  var url = form.getPublishedUrl(), pub = obPublicForm(UrlFetchApp.fetch(url, { muteHttpExceptions: true }).getContentText());
+  var size = Math.ceil(total / pub.fields.filter(function (f) { return f.type === 1; }).length);
+  UrlFetchApp.fetch(url.replace(/\/viewform.*$/, "/formResponse"), { method: "post", contentType: "application/x-www-form-urlencoded", payload: obTestBody(pub, size), muteHttpExceptions: true });
+  for (var i = 0; i < 6; i++) {
+    Utilities.sleep(2500);
+    var got = obTestResponses(form.getId());
+    if (!got.length) continue;
+    var sum = got[0].getItemResponses().reduce(function (n, ir) { return n + String(ir.getResponse()).length; }, 0);
+    sfCleanTests(form);
+    return sum >= total;
+  }
+  return false;
+}
+function sfCleanTests(form) { obTestResponses(form.getId()).forEach(function (r) { form.deleteResponse(r.getId()); }); }
+
+// The new form's responses, with the small answers joined back under the original questions, so the rest of the tracker and
+// the Foundation Builder read them like any other response.
+function smallFormResponses(tz) {
+  var id = props().getProperty("SMALL_FORM_ID"); if (!id) return [];
+  return formResponsesOf(openForm_(id, "the onboarding form with short questions"), tz).filter(function (r) {
+    return !r.answers.some(function (a) { return a.answer === OB_TEST_EMAIL; });
+  }).map(function (r) { r.answers = joinSmallAnswers(r.answers); return r; });
+}
+function joinSmallAnswers(answers) {
+  var of = {}, out = [], at = {};
+  SMALL_FORM.forEach(function (p) { p.questions.forEach(function (q) { if (q.of) of[q.title] = q.of; }); });
+  answers.forEach(function (a) {
+    var big = of[a.question];
+    if (!big) { out.push(a); return; }
+    if (!at[big]) { at[big] = { question: big, answer: "" }; out.push(at[big]); }
+    at[big].answer += (at[big].answer ? "\n\n" : "") + a.question + "\n" + a.answer;
+  });
+  return out;
+}

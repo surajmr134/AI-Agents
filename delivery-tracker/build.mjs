@@ -1,6 +1,6 @@
 // Builds delivery-tracker/index.html (single self-contained page) and apps-script/Code.gs.
 // Run from anywhere:  node delivery-tracker/build.mjs
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -18,32 +18,27 @@ const html = src("template.html")
 writeFileSync(join(root, "index.html"), html.replace("__FOUNDATION_URL__", "../foundation-builder/index.html"));
 writeFileSync(join(root, "..", "index.html"), html.replace("__FOUNDATION_URL__", "foundation-builder/index.html"));
 
-// The onboarding page: the questionnaire's questions, sent straight to the tracker's Apps Script (no Google Forms limit).
-const teamUrl = src("app.js").match(/"(https:\/\/script\.google\.com\/macros\/s\/[^"]+\/exec)"/)[1];
+// The onboarding form with small questions: src/form-questions.json asks big questions as several small ones
+// ([question, help, "o" optional / "s" one line]). "of" is the original question that the answers are joined back under.
 const questionnaire = JSON.parse(readFileSync(join(root, "..", "foundation-builder", "intake", "questionnaire.json"), "utf8"));
-// Big questions are asked as several small ones (src/onboarding-parts.json: [question, help, "o" optional / "s" one line]).
-// "of" is the original question: the page joins the small answers under it, so everything that reads answers stays the same.
-const parts = JSON.parse(src("onboarding-parts.json")), used = new Set();
-const sections = questionnaire.sections.map((s) => ({ title: s.title, description: s.description, questions: s.questions.flatMap(({ oldTitles, ...q }) => {
-  const of = oldTitles ? oldTitles[0] : q.title; // the newer wording asks for a Drive link, a way around Google's limit
-  if (!parts[q.id]) { if (oldTitles) throw new Error("Add " + q.id + " to onboarding-parts.json"); return [q]; }
-  used.add(q.id);
-  const list = parts[q.id].map(([title, help = "", flags = ""], i) => ({ id: q.id + "__" + (i + 1), of, title, ...(help && { help }), type: flags.includes("s") ? "short" : "paragraph", required: q.required && !flags.includes("o") }));
-  if (q.required !== list.some((x) => x.required)) throw new Error(q.id + ": required doesn't match the questionnaire");
-  return list;
-}) }));
-for (const id of Object.keys(parts)) if (!used.has(id)) throw new Error("onboarding-parts.json: no question " + id);
-// Long sections are shown over several screens of about 9 questions; small questions of one original question stay together.
-const screens = sections.flatMap((s) => {
-  const pages = [[]], groups = [];
-  for (const q of s.questions) { const g = groups[groups.length - 1]; if (g && q.of && g[0].of === q.of) g.push(q); else groups.push([q]); }
-  for (const g of groups) { const p = pages[pages.length - 1]; if (p.length && p.length + g.length > 9) pages.push([...g]); else p.push(...g); }
-  return pages.map((questions, i) => ({ title: pages.length > 1 ? `${s.title} (${i + 1} of ${pages.length})` : s.title, description: i ? "" : s.description, questions }));
+const parts = JSON.parse(src("form-questions.json")), used = new Set(), titles = new Set();
+const smallForm = questionnaire.sections.flatMap((s) => {
+  const pages = [[]];
+  for (const q of s.questions) {
+    let list = [{ title: q.title, type: q.type, required: q.required, help: q.help, options: q.options && q.options.filter((o) => !(q.other && o === "Other")), other: q.other, min: q.min, max: q.max, minLabel: q.minLabel, maxLabel: q.maxLabel }];
+    if (parts[q.id]) {
+      used.add(q.id);
+      list = parts[q.id].map(([title, help, flags = ""]) => ({ title, of: q.title, type: flags.includes("s") ? "short" : "paragraph", required: q.required && !flags.includes("o"), help: help || undefined }));
+      if (q.required !== list.some((x) => x.required)) throw new Error(q.id + ": required doesn't match the questionnaire");
+    }
+    for (const x of list) { if (titles.has(x.title)) throw new Error("Two questions are called " + x.title); titles.add(x.title); }
+    const page = pages[pages.length - 1]; // about 9 questions a page, and the small questions of one original stay together
+    if (page.length && page.length + list.length > 9) pages.push(list); else page.push(...list);
+  }
+  return pages.map((questions, i) => ({ title: pages.length > 1 ? `${s.title} (${i + 1} of ${pages.length})` : s.title, help: i ? "" : s.description, questions }));
 });
-mkdirSync(join(root, "..", "onboarding"), { recursive: true });
-writeFileSync(join(root, "..", "onboarding", "index.html"), src("onboarding.html").replace("__QUESTIONS__", () => JSON.stringify(screens).replace(/</g, "\\u003c"))
-  .replace("__SEND_URL__", teamUrl).replaceAll("__LOGO_ICON__", () => `data:image/jpeg;base64,${readFileSync(join(root, "src", "logo-icon.jpg")).toString("base64")}`));
+for (const id of Object.keys(parts)) if (!used.has(id)) throw new Error("form-questions.json: no question " + id);
 
-const gs = (src("server.gs.js") + "\n" + src("forms.gs.js")).replace("/*__LOGIC__*/", () => logic.replace(/\nif \(typeof module[^\n]*\n?/, "\n"));
+const gs = (src("server.gs.js") + "\n" + src("forms.gs.js").replace("/*__SMALL_FORM__*/", () => smallForm.map((p) => JSON.stringify(p)).join(",\n  "))).replace("/*__LOGIC__*/", () => logic.replace(/\nif \(typeof module[^\n]*\n?/, "\n"));
 writeFileSync(join(root, "apps-script", "Code.gs"), gs);
 console.log(`Wrote index.html (${Math.round(html.length / 1024)} KB) and apps-script/Code.gs (${Math.round(gs.length / 1024)} KB)`);
