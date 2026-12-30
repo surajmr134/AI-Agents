@@ -380,6 +380,7 @@ button:active:not(:disabled), .btn:active, .chips button:active, .seg button:act
 .tile.link .k::after { content: ""; display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-right: 1.6px solid currentColor; border-top: 1.6px solid currentColor; transform: rotate(45deg) translateY(-1px); opacity: 0; transition: opacity .15s, transform .15s var(--ease); }
 .tile.link:hover .k::after { opacity: .7; transform: rotate(45deg) translate(1px, -2px); }
 #app > * { animation: pageIn .28s var(--ease) both; }
+#app.still > * { animation: none; } /* a redraw of the page that is already open */
 @keyframes pageIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 @media (prefers-reduced-motion: reduce) { #app > *, .dd, .dd-bg { animation: none !important; transition: none !important; } }
 
@@ -486,3 +487,8 @@ button.wide { width: 100%; margin-top: 20px; padding: 11px 16px; }
 body.authmode { padding-left: 0; }
 body.authmode .sidebar, body.authmode .menubtn { display: none !important; }
 body.authmode main { max-width: none; }
+.pw-box { position: relative; display: block; }
+.pw-box input { width: 100%; padding-right: 44px; }
+.pw-eye, .pw-eye:hover { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; background: none; box-shadow: none; color: var(--muted); }
+.pw-eye.on .slash { display: none; }
+.auth-card select { width: 100%; }

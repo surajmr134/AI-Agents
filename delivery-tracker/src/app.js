@@ -67,7 +67,12 @@ function change(curV, prevV, lowerBetter) {
   return `<span class="${good ? "up" : "down"}">${p > 0 ? "▲" : "▼"} ${Math.abs(p).toFixed(p >= 100 || p <= -100 ? 0 : 1)}%</span>`;
 }
 function toast(msg, err) { const t = document.getElementById("toast"); t.textContent = msg; t.className = err ? "err" : ""; t.style.display = "block"; clearTimeout(toast.t); toast.t = setTimeout(() => (t.style.display = "none"), err ? 6000 : 2200); }
-function clientById(id) { return DB.clients.find((c) => c.id === id); }
+let ID_IDX = null; // clients by id while a page is being drawn
+function clientById(id) {
+  if (!CLIENT_IDX) return DB.clients.find((c) => c.id === id);
+  if (!ID_IDX || ID_IDX.of !== DB.clients) { ID_IDX = new Map(); ID_IDX.of = DB.clients; DB.clients.forEach((c) => { if (!ID_IDX.has(c.id)) ID_IDX.set(c.id, c); }); }
+  return ID_IDX.get(id);
+}
 function clientName(id) { const c = clientById(id); return c ? c.name : String(id || "").startsWith("team:") ? "Team: " + String(id).slice(5) : "(deleted client)"; }
 function liveClients() { return DB.clients.filter((c) => isLive(c, TODAY, S)); }
 function sum(arr, f) { return arr.reduce((a, r) => a + num(typeof f === "function" ? f(r) : r[f]), 0); }
@@ -97,10 +102,29 @@ async function writeLocal(key, obj) {
   if (await idbDo("readwrite", (st) => st.put(obj, key))) { localStorage.removeItem(key); if (key === "dt_db") localStorage.setItem("dt_db_idb", "1"); return; }
   try { localStorage.setItem(key, JSON.stringify(obj)); } catch (e) { toast("Browser storage is full: connect the Google Sheet in Settings.", true); }
 }
+// The copy of the Sheet is kept one table per entry ("dt_cache:clients"), so ticking one box doesn't rewrite everything.
+let CACHE_DIRTY = null; // tables changed since the last write; "all" = every table
+function markDirty(table) { if (!table) CACHE_DIRTY = "all"; else if (CACHE_DIRTY !== "all") (CACHE_DIRTY = CACHE_DIRTY || new Set()).add(table); }
+async function writeCache() {
+  const d = CACHE_DIRTY; CACHE_DIRTY = null; if (!d || !isSheet()) return;
+  const names = d === "all" ? TABLE_NAMES : [...d], db = DB;
+  const ok = await idbDo("readwrite", (st) => { names.forEach((t) => st.put(db[t] || [], "dt_cache:" + t)); return st.put({ split: 1 }, "dt_cache"); });
+  if (!ok) CACHE_DIRTY = "all"; // try again in full with the next change
+}
+async function readCache() {
+  const head = await readLocal("dt_cache"); if (!head) return null;
+  if (!head.split) { CACHE_DIRTY = "all"; return head; } // a copy from before the split: the next write replaces all of it
+  const out = {}, qs = {};
+  if (!(await idbDo("readonly", (st) => { TABLE_NAMES.forEach((t) => (qs[t] = st.get("dt_cache:" + t))); return qs.clients; }))) return null;
+  TABLE_NAMES.forEach((t) => { if (Array.isArray(qs[t].result)) out[t] = qs[t].result; });
+  return out.clients ? out : null;
+}
+function delCache() { clearTimeout(_persistT); _persistT = null; CACHE_DIRTY = null; LAST_LOAD = null; delLocal("dt_cache"); return idbDo("readwrite", (st) => { let q; TABLE_NAMES.forEach((t) => (q = st.delete("dt_cache:" + t))); return q; }); }
+function writeCopy() { return isSheet() ? writeCache() : writeLocal("dt_db", DB); }
 function delLocal(key) { localStorage.removeItem(key); if (key === "dt_db") localStorage.removeItem("dt_db_idb"); return idbDo("readwrite", (st) => st.delete(key)); }
 let _persistT = null;
-function persistLocal() { if (!isSheet()) localStorage.setItem("dt_db_idb", "1"); clearTimeout(_persistT); _persistT = setTimeout(() => { _persistT = null; writeLocal(isSheet() ? "dt_cache" : "dt_db", DB); }, 250); }
-function flushLocal() { if (_persistT) { clearTimeout(_persistT); _persistT = null; writeLocal(isSheet() ? "dt_cache" : "dt_db", DB); } }
+function persistLocal(table) { markDirty(table); if (!isSheet()) localStorage.setItem("dt_db_idb", "1"); clearTimeout(_persistT); _persistT = setTimeout(() => { _persistT = null; writeCopy(); }, 250); }
+function flushLocal() { if (_persistT) { clearTimeout(_persistT); _persistT = null; writeCopy(); } }
 
 // ---- Writes to the Google Sheet happen in the background, in order, with retries. The page never waits for them. ----
 // BASE: every row as last loaded from (or saved to) the Sheet. Saves send only the fields that differ from it.
@@ -201,29 +225,36 @@ function mustLoginAgain(epoch) {
 }
 // All data. Sent as a POST so the login is never part of a web address; an Apps Script older than version 11 only knows GET.
 let GET_ONLY = false;
+// LAST_LOAD: the answer now on screen, as text. The same answer again (most 2-minute refreshes) needs no work and no redraw.
+let LAST_LOAD = null;
 async function fetchAll(url, key) {
   if (!GET_ONLY) {
     const r = await fetch(url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ key, action: "load" }) });
-    const j = await r.json(); if (!/unknown action|sync key/i.test(j.error || "")) return j;
+    const text = await r.text();
+    if (LAST_LOAD && LAST_LOAD.text === text && LAST_LOAD.queued === SYNC.queued && LAST_LOAD.day === todayStr()) return { ok: true, same: true };
+    const j = JSON.parse(text); if (!/unknown action|sync key/i.test(j.error || "")) { if (j.ok) Object.defineProperty(j, "text", { value: text }); return j; }
     GET_ONLY = true;
   }
   const j = await (await fetch(url + "?key=" + encodeURIComponent(key))).json();
   if (num(j.scriptVersion) >= 11) GET_ONLY = false; // the new script was deployed meanwhile
   return j;
 }
-async function loadAll() {
+// Returns false when nothing changed since the last load. first: the data that came with a login.
+async function loadAll(first) {
   SHEET_FRESH = false;
   if (isSheet()) {
     try {
       let j, n, tries = 0;
       do { // a change saved while the data was on its way would be missing from it: load again
         await synced(); n = SYNC.queued;
-        j = await fetchAll(CONN.url, CONN.key);
+        j = first || await fetchAll(CONN.url, CONN.key); first = null;
         if (!j.ok) throw new Error(j.error);
       } while (n !== SYNC.queued && ++tries < 4);
-      if (mustLoginAgain(j.loginEpoch)) { noteSharedKeys(j.teamKeys); forgetSharedKeys(); CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe(null); delLocal("dt_cache"); DB = emptyDb(); normalise(); setTimeout(() => toast("Please log in again. New here? Press Sign up."), 300); return; }
+      if (j.same) { SHEET_FRESH = true; return false; }
+      if (mustLoginAgain(j.loginEpoch)) { noteSharedKeys(j.teamKeys); forgetSharedKeys(); CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe(null); delCache(); DB = emptyDb(); normalise(); setTimeout(() => toast("Please log in again. New here? Press Sign up."), 300); return; }
       // logged in before the script had tokens: swap the kept team password for one
       if (num(j.scriptVersion) >= 11 && j.me && !j.me.id && j.me.dept === "admin" && !/^[0-9a-f]{64}$/.test(CONN.key)) { try { CONN.key = await teamToken(CONN.url, CONN.key); localStorage.setItem("dt_conn", JSON.stringify(CONN)); } catch (e) { /* next load */ } }
+      LAST_LOAD = j.text ? { text: j.text, queued: n, day: todayStr() } : null;
       setBase(j.data);
       DB = Object.assign(emptyDb(), j.data); META_TOKEN = !!j.metaToken; ZOOM = !!j.zoom; CASHFREE = !!j.cashfree; GHL = !!j.ghl; SCRIPT_VERSION = num(j.scriptVersion); LAST_SYNC = j.lastSync || {}; ZOOM_STATUS = j.zoomStatus || {}; TRIGGERS = Array.isArray(j.triggers) ? j.triggers : null; SCRIPT_OUTDATED = isSheet() && num(j.scriptVersion) < 4; SOURCE_META = { ghlLocationId: j.ghlLocationId, ghlPipelineId: j.ghlPipelineId, htsMetaAccount: j.htsMetaAccount }; applyTeamKeys(j.teamKeys);
       setMe(j.me && j.me.dept ? j.me : { id: "", name: "", dept: "admin" }); LOGINS = Array.isArray(j.logins) ? j.logins : null; SIGNUPS = Array.isArray(j.signups) ? j.signups : []; WEAK_PASSCODE = !!j.weakPasscode;
@@ -231,8 +262,8 @@ async function loadAll() {
       persistLocal();
       SHEET_FRESH = true;
     } catch (e) {
-      if (/wrong passcode/i.test(e.message)) { const personal = ME && ME.id; forgetSharedKeys(); CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe(null); delLocal("dt_cache"); DB = emptyDb(); setTimeout(() => toast(personal ? "Your login has ended. Please log in again." : "The team password has changed. Enter the new one.", true), 300); return; }
-      if (!SYNC.queued) { DB = Object.assign(emptyDb(), (await readLocal("dt_cache")) || {}); setBase(DB); } // else keep what is on screen: it is newer
+      if (/wrong passcode/i.test(e.message)) { const personal = ME && ME.id; forgetSharedKeys(); CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe(null); delCache(); DB = emptyDb(); setTimeout(() => toast(personal ? "Your login has ended. Please log in again." : "The team password has changed. Enter the new one.", true), 300); return; }
+      if (!SYNC.queued) { DB = Object.assign(emptyDb(), (await readCache()) || {}); setBase(DB); } // else keep what is on screen: it is newer
       setTimeout(() => toast("Couldn't reach the Google Sheet (" + e.message + "). Showing the last saved copy.", true), 300);
     }
   } else DB = Object.assign(emptyDb(), (await readLocal("dt_db")) || {});
@@ -248,7 +279,7 @@ async function saveRecs(table, recs, opts) {
   recs.forEach((rec) => { const i = pos.get(rec.id); if (i !== undefined) DB[table][i] = rec; else { pos.set(rec.id, DB[table].length); DB[table].push(rec); } });
   if (table === "settings") S = settingsFrom(DB);
   if (table === "meta") DB.meta = dedupeMeta(DB.meta);
-  persistLocal();
+  persistLocal(table);
   if (isSheet()) {
     const base = BASE[table] || (BASE[table] = new Map()), out = [], was = [];
     recs.forEach((rec) => {
@@ -263,7 +294,7 @@ async function saveRecs(table, recs, opts) {
 async function save(table, rec) { return saveRecs(table, [rec]); }
 async function remove(table, id, opts) {
   if (!canSave(table)) return refused(table);
-  DB[table] = DB[table].filter((r) => r.id !== id); persistLocal();
+  DB[table] = DB[table].filter((r) => r.id !== id); persistLocal(table);
   if (isSheet()) { if (BASE[table]) BASE[table].delete(String(id)); queueSheet(Object.assign({ action: "delete", table, id }, opts)); }
 }
 async function saveSettings() {
@@ -294,8 +325,8 @@ function render() {
   renderActing();
   const y = scrollY;
   if (!needsLogin() && needsTeamLink() && r.name !== "settings") { navVisible(false); $app.innerHTML = pageNoLink(); return; }
-  if (SETUP && CONN.url) { navVisible(false); $app.innerHTML = pageSetup(); return; }
-  if (needsLogin()) { navVisible(false); $app.innerHTML = pageLogin(); afterLoginRender(); return; }
+  if (SETUP && CONN.url) { navVisible(false); $app.innerHTML = pageSetup(); addEyes($app); return; }
+  if (needsLogin()) { navVisible(false); $app.innerHTML = pageLogin(); addEyes($app); afterLoginRender(); return; }
   navVisible(true);
   if (!canSeeRoute(myDept(), r.name) && !(r.name === "settings" && isAdmin())) { location.hash = "#/" + homeRoute(myDept()); return; }
   applyNavAccess();
@@ -306,8 +337,10 @@ function render() {
   // 2 minutes (and form/Meta updates) redraws the current page, so keep the iframe that is already open.
   const keepFoundation = r.name === "foundation" && !!$app.querySelector("iframe[data-fb]");
   if (!keepFoundation) {
-    try { $app.innerHTML = (ROUTES[r.name] || pageDashboard)(r.arg); }
+    $app.classList.toggle("still", !!render.keepScroll);
+    try { CLIENT_IDX = new Map(); ID_IDX = null; const html = (ROUTES[r.name] || pageDashboard)(r.arg); CLIENT_IDX = null; $app.innerHTML = html; if (r.name === "settings") addEyes($app); }
     catch (e) { console.error(e); $app.innerHTML = `<div class="error">Something went wrong on this page: ${h(e.message)}</div>`; }
+    finally { CLIENT_IDX = ID_IDX = null; }
   }
   if (render.keepScroll || keepFoundation) scrollTo(0, y); else scrollTo(0, 0);
   render.keepScroll = false;
@@ -324,6 +357,17 @@ window.addEventListener("hashchange", () => { if (DD.open) closeDetail(); render
 
 // ====================== modal forms ======================
 // fields: {k, label, type: text|email|number|date|select|textarea|checkbox, options:[[v,l]], full, help, req}
+// The eye button that shows or hides what is typed. Saved keys and tokens don't get one.
+const EYE = '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 4l16 16"/></svg>';
+function addEyes(root) {
+  root.querySelectorAll('input[type="password"]').forEach((inp) => {
+    if (/^(m_token|k_|f_key)/.test(inp.id) || inp.parentNode.className === "pw-box") return;
+    const box = document.createElement("span"), b = document.createElement("button");
+    box.className = "pw-box"; b.type = "button"; b.className = "pw-eye"; b.innerHTML = EYE; b.setAttribute("aria-label", "Show password");
+    inp.replaceWith(box); box.append(inp, b);
+    b.onclick = () => { const show = inp.type === "password"; inp.type = show ? "text" : "password"; b.classList.toggle("on", show); b.setAttribute("aria-label", show ? "Hide password" : "Show password"); inp.focus(); };
+  });
+}
 function openForm(title, fields, values, onSave, opts) {
   opts = opts || {};
   values = values || {};
@@ -342,7 +386,7 @@ function openForm(title, fields, values, onSave, opts) {
   bg.innerHTML = `<form class="modal"><h2>${h(title)}</h2>${opts.intro ? `<p class="muted small">${opts.intro}</p>` : ""}<div class="fgrid">${fields.map(field).join("")}</div>
     <div class="error" style="display:none"></div>
     <div class="foot">${opts.danger ? `<button type="button" class="danger" data-x="del">${h(opts.danger)}</button><span class="spacer"></span>` : ""}<button type="button" data-x="cancel">Cancel</button><button class="primary" type="submit">${h(opts.saveLabel || "Save")}</button></div></form>`;
-  document.body.appendChild(bg);
+  document.body.appendChild(bg); addEyes(bg);
   const form = bg.querySelector("form");
   const close = () => bg.remove();
   bg.addEventListener("mousedown", (e) => { if (e.target === bg) close(); });
@@ -1851,11 +1895,11 @@ function cfPayments() {
 function htsWins() {
   const val = {}, contact = {};
   (DB.hts_bookings || []).forEach((b) => { if (/^ghlb_/.test(b.id)) { const k = String(b.id).slice(5); val[k] = num(b.leadValue); contact[k] = b; } });
-  const pays = cfPayments().filter((x) => x.amount >= 1000);
+  const pays = cfPayments().filter((x) => x.amount >= 1000), match = clientMatcher(DB);
   return (DB.hts_sales || []).filter((r) => /^ghls_/.test(r.id) && yesish(r.closed)).map((r) => {
     const k = String(r.id).slice(5), b = contact[k] || {};
     const ph = phone10(r.contact || b.phone), em = String(r.email || b.email || "").trim().toLowerCase();
-    const cid = (clientMatcher(DB))(r.name, em);
+    const cid = match(r.name, em);
     const cf = pays.filter((x) => (ph && x.phone === ph) || (em && x.email === em) || (cid && x.cid === cid));
     return { id: k, date: normDate(r.date), name: r.name, value: val[k] || 0, cashfree: sum(cf, "amount"), bank: !cf.length, closer: r.closer };
   });
@@ -2301,9 +2345,13 @@ function cashfreePanel() {
   const un = DB.payments.filter((p) => cashfreeWaiting(p, minCf));
   const note = isSheet() ? (CASHFREE ? "Cashfree is connected: every successful payment is pulled in each hour and marked against the client's unpaid charges (matched by email, phone, then exact name)." : "Connect Cashfree: add CASHFREE_CLIENT_ID and CASHFREE_CLIENT_SECRET in Apps Script → Project settings → Script properties (see the README).") : "";
   if (!un.length) return note ? `<p class="small muted" style="margin:6px 0 14px">${note}</p>` : "";
-  const opts = clientOptions().map(([id, n]) => `<option value="${h(id)}">${h(n)}</option>`).join("");
   return `<p class="small muted" style="margin:6px 0 10px">${note}</p><div class="panel" style="margin:0 0 18px"><h2 style="margin-top:0">Cashfree payments to match (${un.length})</h2><p class="help">These came in through Cashfree but the email/phone isn't on any client. Pick the client: the money is marked against their unpaid charges, and next time their email/phone is saved so it matches on its own. Payments under ${fmtMoney(minCf)} are skipped (change it in Settings); pick "Ignore" for anything else that isn't a client fee.</p>
-  <div class="tbl-wrap"><table class="t"><thead><tr><th>Date</th><th>Paid by</th><th class="n">Amount</th><th>Client</th></tr></thead><tbody>${un.map((p) => `<tr><td>${fmtDate(p.paidDate)}</td><td>${h(p.description.replace(/^Cashfree payment from /, ""))}${cashfreeSuggestion(p) ? `<div class="small muted">Similar name: ${h(cashfreeSuggestion(p))}. Check before you pick.</div>` : ""}</td><td class="n">${fmtMoney(num(p.amount))}</td><td><select style="width:auto;max-width:320px" onchange="assignCashfree('${h(p.id)}',this.value)"><option value="">Choose…</option><option value="__new">+ New client (fills in their details)</option><option value="__ignore">Ignore (not a client payment)</option>${opts}</select></td></tr>`).join("")}</tbody></table></div></div>`;
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Date</th><th>Paid by</th><th class="n">Amount</th><th>Client</th></tr></thead><tbody>${un.map((p) => `<tr><td>${fmtDate(p.paidDate)}</td><td>${h(p.description.replace(/^Cashfree payment from /, ""))}${cashfreeSuggestion(p) ? `<div class="small muted">Similar name: ${h(cashfreeSuggestion(p))}. Check before you pick.</div>` : ""}</td><td class="n">${fmtMoney(num(p.amount))}</td><td><select style="width:auto;max-width:320px" onfocus="fillClients(this)" onpointerdown="fillClients(this)" onchange="assignCashfree('${h(p.id)}',this.value)"><option value="">Choose…</option><option value="__new">+ New client (fills in their details)</option><option value="__ignore">Ignore (not a client payment)</option></select></td></tr>`).join("")}</tbody></table></div></div>`;
+}
+// The client list goes into a box when someone opens it: hundreds of boxes with every client made this page freeze.
+function fillClients(sel) {
+  if (sel.dataset.full) return; sel.dataset.full = "1";
+  sel.insertAdjacentHTML("beforeend", clientOptions().map(([id, n]) => `<option value="${h(id)}">${h(n)}</option>`).join(""));
 }
 async function assignCashfree(pid, cid) {
   if (cid === "__new") {
@@ -2536,10 +2584,15 @@ function pageLogin() {
   <p id="login_err" class="auth-err"></p><p class="auth-foot"><a href="javascript:void 0" onclick="UI.forgot=false;render()">Back to log in</a></p></div></div>`;
   if (UI.signupDone) return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>Request sent</h1><p class="muted">${h(UI.signupDone)}</p>
   <button class="primary wide" onclick="UI.signupDone='';render()">Back to log in</button></div></div>`;
+  if (UI.googleNew) return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>One last thing</h1><p class="muted">Which department are you in? An admin checks it before you can get in.</p>
+  <form onsubmit="event.preventDefault();googleDept()"><label class="q" for="su_dept">Your department</label><select id="su_dept">${deptChoices()}</select>
+  <button class="primary wide" type="submit">Sign up with Google</button></form>
+  <p id="login_err" class="down auth-err"></p><p class="auth-foot">Signing up as ${h(UI.googleNew.email)} · <a href="javascript:void 0" onclick="UI.googleNew=null;render()">Back to log in</a></p></div></div>`;
   if (UI.signup) return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>Create your login</h1><p class="muted">No invite email needed. An admin approves you before you can get in.</p>
   <div id="g_btn" class="g-btn"></div><div id="g_or" class="auth-or" hidden><span>or</span></div>
   <form method="post" action="#" onsubmit="event.preventDefault();signUp()">
   <label class="q" for="su_full">Your full name</label><input type="text" id="su_full" autocomplete="name" maxlength="50">
+  <label class="q" for="su_dept">Your department</label><select id="su_dept">${deptChoices()}</select>
   <label class="q" for="su_name">Pick a user name</label><input type="text" id="su_name" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="30">
   <label class="q" for="su_pw">Password <span class="muted">(at least 8 characters)</span></label><input type="password" id="su_pw" name="new-password" autocomplete="new-password">
   <label class="q" for="su_pw2">Type it again</label><input type="password" id="su_pw2" autocomplete="new-password">
@@ -2555,14 +2608,22 @@ function pageLogin() {
   <p id="login_err" class="down auth-err"></p>
   <p class="auth-foot"><span id="new_here">${newHere()}</span> · <a href="javascript:void 0" onclick="UI.adminLogin=true;render()">Admin login</a></p></div></div>`;
 }
+function deptChoices() { return `<option value="">Pick one…</option>${DEPARTMENTS.filter((d) => d.key !== "admin").map((d) => `<option value="${d.key}">${h(d.label)}</option>`).join("")}<option value="other">Something else</option>`; }
 // The sign-up link shows once the Apps Script behind the page has it (script version 9).
 function newHere() { return LOGIN_CFG && LOGIN_CFG.signup ? `New to the team? <a href="javascript:void 0" onclick="UI.signup=true;render()"><b>Sign up</b></a>` : "New to the team? Ask an admin to send you an invite email."; }
 // Focus the first empty box and, when an admin has set it up, show the Google button.
 let LOGIN_CFG = null;
 async function afterLoginRender() {
   setTimeout(() => { const u = document.getElementById("login_user") || document.getElementById("su_full"), p = document.getElementById("team_pw"); const f = u && !u.value ? u : p || u; if (f) f.focus(); });
-  if (UI.adminLogin || UI.forgot || UI.signupDone || !CONN.url) return;
-  if (LOGIN_CFG === null) { try { const r = await fetch(CONN.url + "?action=loginConfig"); LOGIN_CFG = await r.json(); } catch (e) { LOGIN_CFG = {}; } }
+  if (UI.adminLogin || UI.forgot || UI.signupDone || UI.googleNew || !CONN.url) return;
+  // What this script answered last time shows at once; a fresh answer replaces it when it arrives.
+  if (LOGIN_CFG === null) {
+    try { const c = JSON.parse(localStorage.getItem("dt_login_cfg") || "null"); if (c && c.url === CONN.url) { LOGIN_CFG = c.cfg; showLoginCfg(); } } catch (e) {}
+    try { const r = await fetch(CONN.url + "?action=loginConfig"); LOGIN_CFG = await r.json(); if (LOGIN_CFG.ok) localStorage.setItem("dt_login_cfg", JSON.stringify({ url: CONN.url, cfg: LOGIN_CFG })); } catch (e) { LOGIN_CFG = LOGIN_CFG || {}; }
+  }
+  showLoginCfg();
+}
+function showLoginCfg() {
   const nh = document.getElementById("new_here"); if (nh) nh.innerHTML = newHere();
   if (LOGIN_CFG && LOGIN_CFG.googleClientId) showGoogleButton(LOGIN_CFG.googleClientId);
 }
@@ -2585,33 +2646,44 @@ async function finishLogin(j, cred) {
   FRESH_LOGIN = true; CONN.key = j.token; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe(j.me); SETUP = null; UI.forgot = false;
   // Ask the browser to save the login (Chrome, Edge); Safari and Firefox offer it from the form itself.
   if (cred && window.PasswordCredential && navigator.credentials) { try { await navigator.credentials.store(new PasswordCredential({ id: cred.id, password: cred.password, name: (j.me && j.me.name) || cred.id })); } catch (e) {} }
-  delLocal("dt_cache"); await loadAll(); location.hash = "#/" + homeRoute(myDept()); render(); toast("Welcome, " + String((j.me && j.me.name) || "").split(" ")[0]);
+  loginErr("Opening the tracker…", true); delCache(); await loadAll(j.load); location.hash = "#/" + homeRoute(myDept()); render(); toast("Welcome, " + String((j.me && j.me.name) || "").split(" ")[0]);
 }
 function oldScriptMsg(err) { return /wrong passcode|unknown action|not allowed/i.test(err || "") ? "Personal logins aren't switched on yet: the Apps Script needs the new version deployed. Ask an admin." : err; }
 async function personalLogin() {
   const user = ((document.getElementById("login_user") || {}).value || "").trim(), password = (document.getElementById("team_pw") || {}).value || "";
   if (!user || !password) return loginErr("Enter your email or user name and your password.");
-  let j; try { j = await postPublic({ action: "login", user, password }); } catch (e) { return loginErr("Couldn't reach the tracker (" + e.message + "). Check your internet and try again."); }
+  if (personalLogin.busy) return; personalLogin.busy = true;
+  loginErr("Logging in…", true);
+  try { await personalLoginNow(user, password); } finally { personalLogin.busy = false; }
+}
+async function personalLoginNow(user, password) {
+  let j; try { j = await postPublic({ action: "login", user, password, load: true }); } catch (e) { return loginErr("Couldn't reach the tracker (" + e.message + "). Check your internet and try again."); }
   if (!j.ok) return loginErr(oldScriptMsg(j.error) || "Login failed");
   await finishLogin(j, { id: user, password });
 }
-async function googleLogin(credential) {
+async function googleDept() {
+  const dept = (document.getElementById("su_dept") || {}).value; if (!dept) return loginErr("Pick your department.");
+  await googleLogin(UI.googleNew.credential, dept);
+}
+async function googleLogin(credential, dept) {
   loginErr("Signing you in…", true);
-  let j; try { j = await postPublic({ action: "googleLogin", credential }); } catch (e) { return loginErr("Couldn't reach the tracker (" + e.message + ")."); }
+  let j; try { j = await postPublic({ action: "googleLogin", credential, dept, load: true }); } catch (e) { return loginErr("Couldn't reach the tracker (" + e.message + ")."); }
+  if (j.needDept) { UI.googleNew = { credential, email: j.email }; return render(); }
   if (!j.ok) return loginErr(oldScriptMsg(j.error) || "Google sign-in didn't work");
   if (j.pending) return signupSent(j);
   await finishLogin(j, null);
 }
-function signupSent(j) { UI.signup = false; UI.signupDone = j.message || "An admin has to approve you before you can log in."; render(); }
+function signupSent(j) { UI.signup = false; UI.googleNew = null; UI.signupDone = j.message || "An admin has to approve you before you can log in."; render(); }
 async function signUp() {
   const v = (id) => ((document.getElementById(id) || {}).value || "");
-  const name = v("su_full").trim(), username = v("su_name").trim().toLowerCase(), password = v("su_pw");
+  const name = v("su_full").trim(), username = v("su_name").trim().toLowerCase(), password = v("su_pw"), dept = v("su_dept");
   if (name.length < 2) return loginErr("Enter your full name.");
+  if (!dept) return loginErr("Pick your department.");
   if (!/^[a-z0-9._-]{3,30}$/.test(username)) return loginErr("User name: 3 to 30 letters, numbers, dots, dashes or underscores.");
   if (password.length < 8) return loginErr("Use at least 8 characters for the password.");
   if (password !== v("su_pw2")) return loginErr("The two passwords don't match.");
   loginErr("Sending…", true);
-  let j; try { j = await postPublic({ action: "signUp", name, username, password }); } catch (e) { return loginErr("Couldn't reach the tracker (" + e.message + "). Check your internet and try again."); }
+  let j; try { j = await postPublic({ action: "signUp", name, username, password, dept }); } catch (e) { return loginErr("Couldn't reach the tracker (" + e.message + "). Check your internet and try again."); }
   if (!j.ok) return loginErr(oldScriptMsg(j.error) || "Couldn't sign you up");
   UI.lastUser = username; signupSent(j);
 }
@@ -2647,7 +2719,7 @@ async function acceptInvite() {
   if (username && !/^[a-z0-9._-]{3,30}$/.test(username)) return loginErr("User name: 3 to 30 letters, numbers, dots, dashes or underscores.");
   if (password.length < 8) return loginErr("Use at least 8 characters for the password.");
   if (password !== v("su_pw2")) return loginErr("The two passwords don't match.");
-  let j; try { j = await postPublic({ action: "acceptInvite", token: SETUP.token, username, password }); } catch (e) { return loginErr("Couldn't reach the tracker (" + e.message + ")."); }
+  let j; try { j = await postPublic({ action: "acceptInvite", token: SETUP.token, username, password, load: true }); } catch (e) { return loginErr("Couldn't reach the tracker (" + e.message + ")."); }
   if (!j.ok) return loginErr(j.error || "Couldn't save your login");
   if (!j.token) { SETUP = null; UI.lastUser = v("su_email"); render(); return setTimeout(() => loginErr(j.note || "Password saved.", true)); }
   await finishLogin(j, { id: v("su_email"), password });
@@ -2668,7 +2740,7 @@ function signupsPanel(users) {
     <div class="tbl-wrap"><table class="t compact"><thead><tr><th>Person</th><th>Who is it?</th><th>Department</th><th></th></tr></thead><tbody>
     ${SIGNUPS.map((r) => `<tr><td><b>${h(r.name)}</b><div class="muted small">${r.email ? "Google: " + h(r.email) : "User name: " + h(r.username)} · ${h(fmtDate(String(r.at).slice(0, 10)))}</div></td>
       <td><select id="who_${h(r.id)}"><option value="">New person</option>${users.map((u) => `<option value="${h(u.id)}">${h(u.name)}</option>`).join("")}</select></td>
-      <td><select id="dept_${h(r.id)}"><option value="">Pick one…</option>${DEPARTMENTS.map((d) => `<option value="${d.key}">${h(d.label)}</option>`).join("")}</select></td>
+      <td><select id="dept_${h(r.id)}"><option value="">Pick one…</option>${DEPARTMENTS.map((d) => `<option value="${d.key}" ${r.dept === d.key ? "selected" : ""}>${h(d.label)}</option>`).join("")}</select>${r.dept ? `<div class="muted small">They picked this. Check it before you approve.</div>` : ""}</td>
       <td class="actbtns"><button class="sm primary" onclick="approveSignup('${h(r.id)}')">Approve</button><button class="sm" onclick="rejectSignup('${h(r.id)}')">Reject</button></td></tr>`).join("")}
     </tbody></table></div>`;
 }
@@ -2736,19 +2808,21 @@ function pageNoLink() {
 }
 // The team password is swapped for a login token, so this browser never keeps the password itself. An Apps Script older
 // than version 11 has no tokens: there the password is used as before.
-async function teamToken(url, password) {
-  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ action: "teamLogin", password, key: password }) });
+async function teamToken(url, password, onLoad) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify({ action: "teamLogin", password, key: password, load: !!onLoad }) });
   const j = await r.json();
-  if (j.ok) return j.token;
+  if (j.ok) { if (onLoad) onLoad(j.load); return j.token; }
   if (/unknown action/i.test(j.error || "")) return password;
   throw new Error(j.error || "Request failed");
 }
 async function teamLogin() {
   const key = document.getElementById("team_pw").value.trim(); if (!key) return;
-  let token; try { token = await teamToken(CONN.url, key); }
-  catch (e) { const msg = /too many/i.test(e.message) ? e.message : /wrong passcode/i.test(e.message) ? "That password isn't right. Check it with Suraj (it's case-sensitive)." : "Couldn't reach the tracker's Google Sheet (" + e.message + "). Ask Suraj to check the Apps Script is deployed with access set to “Anyone”."; const el = document.getElementById("login_err"); if (el) el.textContent = msg; return toast(msg, true); }
+  if (teamLogin.busy) return; teamLogin.busy = true; loginErr("Opening the tracker…", true);
+  let token, data; try { token = await teamToken(CONN.url, key, (d) => { data = d; }); }
+  catch (e) { const msg = /too many/i.test(e.message) ? e.message : /wrong passcode/i.test(e.message) ? "That password isn't right. Check it with Suraj (it's case-sensitive)." : "Couldn't reach the tracker's Google Sheet (" + e.message + "). Ask Suraj to check the Apps Script is deployed with access set to “Anyone”."; loginErr(msg); return toast(msg, true); }
+  finally { teamLogin.busy = false; }
   FRESH_LOGIN = true; CONN.key = token; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe({ id: "", name: "", dept: "admin" }); UI.adminLogin = false;
-  await loadAll(); render(); addWhatsappCharges(); toast("Welcome in");
+  await loadAll(data); render(); addWhatsappCharges(); toast("Welcome in");
 }
 // ---------- shared team keys ----------
 // Suraj shares his browser's keys once; every logged-in team browser then gets them on its own (stored only in the
@@ -2810,13 +2884,13 @@ async function changeTeamPassword() {
 function logout() {
   if (!confirm("Log out of the tracker on this browser?")) return;
   if (/^[0-9a-f]{64}$/.test(CONN.key)) apiNow({ action: "logout" }).catch(() => {});
-  forgetSharedKeys(); CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe(null); delLocal("dt_cache"); DB = emptyDb(); normalise(); render();
+  forgetSharedKeys(); CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe(null); delCache(); DB = emptyDb(); normalise(); render();
 }
 async function connectSheet() {
   const url = document.getElementById("c_url").value.trim(), typed = document.getElementById("c_key").value.trim();
   let key = typed || (url === CONN.url ? CONN.key : "");
   if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) return toast("That doesn't look like an Apps Script web app URL", true);
-  try { if (typed) key = await teamToken(url, typed); GET_ONLY = false; const j = await fetchAll(url, key); if (!j.ok) throw new Error(j.error); }
+  try { if (typed) key = await teamToken(url, typed); GET_ONLY = false; LAST_LOAD = null; const j = await fetchAll(url, key); if (!j.ok) throw new Error(j.error); }
   catch (e) { return toast("Couldn't connect: " + e.message, true); }
   FRESH_LOGIN = true; CONN = { url, key }; localStorage.setItem("dt_conn", JSON.stringify(CONN));
   await loadAll(); render(); toast("Connected to the Google Sheet");
@@ -3123,7 +3197,7 @@ function drawDetail() {
   const grp = DREG[DD.g], dd = document.getElementById("dd"); if (!grp || !dd) return;
   const it = grp.items.find((x) => x.key === DD.key) || grp.items[0]; if (!it) return;
   let body = "";
-  try { body = it.build ? it.build() : ""; } catch (e) { console.error(e); body = `<div class="error">${h(e.message)}</div>`; }
+  try { CLIENT_IDX = new Map(); ID_IDX = null; body = it.build ? it.build() : ""; } catch (e) { console.error(e); body = `<div class="error">${h(e.message)}</div>`; } finally { CLIENT_IDX = ID_IDX = null; }
   dd.innerHTML = `<div class="dd-head"><div class="dd-top"><button class="sm" onclick="closeDetail()">${ic("back")}Back</button><h2>${h(grp.title ? grp.title + " · " : "")}${h(it.label)}</h2>${it.link ? `<button class="sm" onclick="closeDetail();${h(it.link)}">Open page${ic("ext").replace('class="ic"', 'class="ic" style="margin:0 0 0 6px"')}</button>` : ""}<button class="sm icon-only" onclick="closeDetail()" aria-label="Close">${ic("x")}</button></div>
     ${grp.items.length > 1 ? `<div class="dd-sw">${grp.items.map((x) => `<button class="${x.key === it.key ? "on" : ""}" onclick="DD.key='${x.key}';drawDetail()">${h(x.label)}<b>${x.value}</b></button>`).join("")}</div>` : ""}</div>
     <div class="dd-body"><div class="dd-c">${body || '<p class="muted">Nothing to break down here.</p>'}</div></div>`;
@@ -3249,7 +3323,7 @@ function revenueDetail(kind, pays) {
 async function liveRefresh() {
   if (!isSheet() || needsLogin() || document.visibilityState !== "visible" || SYNC.q.length || SYNC.busy || document.querySelector(".modal-bg")) return;
   liveRefresh.at = Date.now();
-  try { await loadAll(); softRerender(); refreshDetail(); } catch (e) { /* stay on the copy we have */ }
+  try { if ((await loadAll()) === false) return; softRerender(); refreshDetail(); } catch (e) { /* stay on the copy we have */ }
 }
 async function fixUsersOnce() {
   if (!normalise.fixUsers || !canSave("users") || (isSheet() && !SHEET_FRESH)) return;
@@ -3260,7 +3334,7 @@ async function fixUsersOnce() {
 async function addWhatsappCharges() { if (!canSave("payments")) return; const wa = whatsappCharges(DB, S, TODAY); if (wa.length) { await saveRecs("payments", wa); rerender(); } }
 (async function start() {
   // Open instantly from the copy in this browser, then refresh from the Google Sheet in the background.
-  const cached = isSheet() && CONN.key ? await readLocal("dt_cache") : null;
+  const cached = isSheet() && CONN.key ? await readCache() : null;
   if (cached && cached.clients) {
     DB = Object.assign(emptyDb(), cached); setBase(DB); normalise(); render();
     const el = document.getElementById("conn"); if (el) { el.textContent = "● Updating…"; el.className = "saving"; }

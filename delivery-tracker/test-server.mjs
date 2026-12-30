@@ -7,6 +7,7 @@ class Sheet {
   constructor(name) { this.name = name; this.d = []; }
   getName() { return this.name; }
   getLastRow() { return this.d.length; }
+  getDataRange() { return this.getRange(1, 1, Math.max(1, this.d.length), Math.max(1, this.getLastColumn())); }
   getLastColumn() { return Math.max(0, ...this.d.map((r) => r.length)); }
   setFrozenRows() {}
   deleteRow(n) { this.deleteRows(n, 1); }
@@ -30,7 +31,7 @@ export function makeServer(passcode = "secret-pass") {
   const sheets = new Map(), props = { PASSCODE: passcode, SHEET_ID: "s" }, cache = {}, lock = { held: false };
   let reply = () => ({});
   const book = { getSheetByName: (n) => sheets.get(n) || null, insertSheet: (n) => { const s = new Sheet(n); sheets.set(n, s); return s; }, getSheets: () => [...sheets.values()] };
-  const p = { getProperty: (k) => props[k] ?? null, setProperty: (k, v) => { props[k] = String(v); } };
+  const p = { getProperty: (k) => props[k] ?? null, getProperties: () => ({ ...props }), setProperty: (k, v) => { props[k] = String(v); } };
   const out = (t) => ({ t, setMimeType() { return this; } });
   const env = {
     console, Logger: { log() {} },
