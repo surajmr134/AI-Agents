@@ -589,7 +589,7 @@ function loadApi(key) {
       ok: true, data: data, me: me ? { id: me.id, name: me.name, dept: who.dept } : { id: "", name: "", dept: role === "full" ? "admin" : "" },
       logins: role === "full" ? Object.keys(loginStore()) : null, signups: role === "full" ? signupsForAdmin() : null, metaToken: !!P.META_TOKEN, cashfree: !!P.CASHFREE_CLIENT_ID,
       zoom: !!P.ZOOM_CLIENT_ID, ghl: !!P.GHL_API_TOKEN, teamKeys: teamKeys,
-      scriptVersion: 16, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
+      scriptVersion: 17, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
       ghlLocationId: P.GHL_LOCATION_ID || GHL_DEFAULT_LOCATION_ID,
       ghlPipelineId: P.GHL_PIPELINE_ID || GHL_DEFAULT_PIPELINE_ID,
       htsMetaAccount: "act_" + htsMetaAccountId(P.HTS_META_ACCOUNT || HTS_META_ACCOUNT),
@@ -627,6 +627,7 @@ function doPost(e) {
     if (b.action === "inviteInfo") return json(inviteInfoApi(b));
     if (b.action === "acceptInvite") { lock.waitLock(20000); return json(withData(b, acceptInviteApi(b), lock)); }
     if (b.action === "requestReset") { lock.waitLock(20000); return json(requestResetApi(b)); }
+    if (b.action === "submitOnboarding") { obCheckRate(b); lock.waitLock(20000); return json(submitOnboardingApi(b)); }
     // lock is released in finally
     var who = whoIs(b.key), role = who.role;
     if (role === "sync" && !(b.action === "metaFunds" || (b.action === "bulk" && b.table === "meta"))) throw new Error("The sync key can only write Meta data");
@@ -698,7 +699,8 @@ function doPost(e) {
     if (b.action === "formResponses") { // the Foundation Builder reads clients' answers from here
       if (role !== "full") throw new Error("Not allowed");
       var fr = questionnaireResponses(settingsFrom(readAll()).timezone || "Asia/Kolkata");
-      return json({ ok: true, form: "Foundation Questionnaire", count: fr.responses.length, responses: fr.responses, unmatched: fr.unmatched });
+      var all = fr.responses.concat(webResponses());
+      return json({ ok: true, form: "Foundation Questionnaire", count: all.length, responses: all, unmatched: fr.unmatched });
     }
     if (b.action === "syncMeta") return json({ ok: true, result: syncMeta(b.days) });
     if (b.action === "syncSales") return json({ ok: true, result: syncSales() });
@@ -1127,14 +1129,75 @@ function questionnaireResponses(tz) {
 }
 // Every onboarding response: the original single form plus the 4-part questionnaire.
 function onboardingResponses(tz) {
-  var parts = formPartIds(), old = [];
+  var parts = formPartIds(), old = [], web = webResponses();
   try {
     var form = openForm_(props().getProperty("FORM_ID") || DEFAULT_FORM_ID, "the onboarding form; set FORM_ID in Script properties");
     try { fbOpenFormLimits(form); } catch (e) { Logger.log("Form limits: " + e.message); }
     old = formResponsesOf(form, tz);
-  } catch (e) { if (!parts.length) throw e; Logger.log(e.message); } // the single form may be deleted once the 4 parts are in use
+  } catch (e) { if (!parts.length && !web.length) throw e; Logger.log(e.message); } // the Google Form may be deleted once the other ways are in use
   var merged = questionnaireResponses(tz);
-  return { responses: old.concat(merged.responses), unmatched: merged.unmatched };
+  return { responses: old.concat(merged.responses, web), unmatched: merged.unmatched };
+}
+
+// ---------- Our own onboarding page (onboarding/index.html) ----------
+// Google Forms refuses a response when all its answers together get too long, and that limit can't be changed. The page asks
+// the same questions and sends the answers here instead. Each response is one JSON document in web_form_chunks, cut into pieces
+// that fit a Sheet cell; web_form has one row per response. Anyone with the page's link can send one, like the Google Form.
+var WEB_FORM_MAX = 2000000, WEB_FORM_CHUNK = 45000, WEB_FORM_PER_HOUR = 40;
+function webFormIndex() { return fbSheet("web_form", ["id", "submittedAt", "name", "email", "characters"]); }
+function webFormChunks() { return fbSheet("web_form_chunks", ["id", "part", "data"]); }
+function obCheckRate(b) {
+  if (JSON.stringify(b).length > WEB_FORM_MAX) throw new Error("These answers are longer than 2 million characters. Please move the longest one to a Google Doc and paste its link.");
+  var c = CacheService.getScriptCache(), k = "web_form_" + Math.floor(Date.now() / 3600e3), n = Number(c.get(k) || 0);
+  if (n >= WEB_FORM_PER_HOUR) throw new Error("Too many forms were sent in the last hour. Your answers are still on this page; please try again in an hour.");
+  c.put(k, String(n + 1), 3700);
+}
+// A "|" in front of each piece keeps Sheets from reading it as a formula or a number. A piece never ends in the middle of an emoji.
+function webFormPieces(text) {
+  var out = [], i = 0;
+  while (i < text.length) {
+    var end = Math.min(text.length, i + WEB_FORM_CHUNK), last = text.charCodeAt(end - 1);
+    if (end < text.length && last >= 0xD800 && last <= 0xDBFF) end--;
+    out.push("|" + text.slice(i, end)); i = end;
+  }
+  return out;
+}
+function submitOnboardingApi(b) {
+  var id = String(b.id || "");
+  if (!/^[a-z0-9]{16,40}$/.test(id)) throw new Error("Please reload the page and send the form again.");
+  id = "web_" + id;
+  var answers = (Array.isArray(b.answers) ? b.answers : []).slice(0, 200).map(function (a) { return { question: String((a && a.question) || "").slice(0, 500), answer: String((a && a.answer) || "") }; })
+    .filter(function (a) { return a.question && a.answer.trim(); });
+  var r = { answers: answers }, name = formAnswer(r, /^your full name$/i), email = formAnswer(r, /^email address$/i).trim().toLowerCase();
+  if (!name) throw new Error("Please fill in your full name.");
+  if (!/^[^\s@<>"]+@[^\s@<>"]+\.[^\s@<>"]+$/.test(email)) throw new Error("Please check your email address.");
+  var chars = answers.reduce(function (n, a) { return n + a.answer.length; }, 0), ix = webFormIndex(), last = ix.getLastRow();
+  // The page sends the same id again when it didn't hear back, so a retry never makes a second response (it updates the first).
+  var row = last < 2 ? -1 : ix.getRange(2, 1, last - 1, 1).getValues().map(function (x) { return String(x[0]); }).indexOf(id);
+  var text = JSON.stringify(answers), same = function () { return JSON.stringify(webFormRead()[id] || null) === text; };
+  if (row >= 0 && same()) return { ok: true, characters: chars };
+  var ch = webFormChunks();
+  fbDeleteRows(ch, id);
+  webFormPieces(text).forEach(function (t, i) { ch.appendRow([id, i, t]); });
+  SpreadsheetApp.flush();
+  if (!same()) throw new Error("Your answers could not be saved in full.");
+  var line = [id, new Date().toISOString(), cleanPersonName(name), email.slice(0, 200), chars];
+  if (row >= 0) ix.getRange(row + 2, 1, 1, 5).setValues([line]); else ix.appendRow(line);
+  return { ok: true, characters: chars };
+}
+function webFormRead() {
+  var sh = webFormChunks(), last = sh.getLastRow(), pieces = {}, out = {};
+  if (last > 1) sh.getRange(2, 1, last - 1, 3).getValues().forEach(function (r) { (pieces[r[0]] = pieces[r[0]] || [])[Number(r[1])] = String(r[2]).slice(1); });
+  Object.keys(pieces).forEach(function (id) { try { out[id] = JSON.parse(pieces[id].join("")); } catch (e) { Logger.log("Onboarding answers " + id + ": " + e.message); } });
+  return out;
+}
+function webResponses() {
+  if (!ss().getSheetByName("web_form")) return [];
+  var ix = webFormIndex(), last = ix.getLastRow(); if (last < 2) return [];
+  var tz = settingsFrom(readSome(["settings"])).timezone || "Asia/Kolkata", saved = webFormRead();
+  return ix.getRange(2, 1, last - 1, 5).getValues().filter(function (r) { return saved[r[0]]; }).map(function (r) {
+    return { id: String(r[0]), submittedAt: String(r[1]), localAt: Utilities.formatDate(new Date(r[1]), tz, "yyyy-MM-dd HH:mm"), email: String(r[3]), answers: saved[r[0]] };
+  });
 }
 
 // ---------- HTS Sales Tracker (Pawan's workbook) ----------

@@ -70,17 +70,12 @@ function obWriteLog(st, log) {
   sh.getRange(sh.getLastRow() + 1, 1, log.length, 2).setValues(log);
 }
 
-function obCanEdit(sheetId) {
-  try { var book = SpreadsheetApp.openById(sheetId), sh = book.insertSheet("Form setup check"); book.deleteSheet(sh); return true; } catch (e) { return false; }
-}
 function obBuild(st, save, say, check) {
   var srcId = props().getProperty("FORM_ID") || DEFAULT_FORM_ID, src = FormApp.openById(srcId);
   var srcItems = src.getItems(), srcSec = obSections(srcItems);
   for (var n = 1; n <= 12; n++) if (srcSec.indexOf(n) < 0) throw new Error("Section " + n + " was not found in the current form, so nothing was built.");
   if (!st.sheetId) {
     try { st.sheetId = src.getDestinationId(); } catch (e) { /* the form has no Sheet yet */ }
-    // The current form's Sheet can belong to someone else: without edit access to it, use a new Sheet of our own.
-    if (st.sheetId && !obCanEdit(st.sheetId)) { st.sheetId = ""; say("This account can't edit the current form's responses Sheet, so the 4 forms get a new one."); }
     if (!st.sheetId) st.sheetId = SpreadsheetApp.create("Foundation Questionnaire (Responses)").getId();
     save();
   }
@@ -116,7 +111,6 @@ function obBuild(st, save, say, check) {
     save(); say("Cross-check with an oversized response (3,000 characters in every long answer of Part 2): " + st.control);
   }
   props().setProperty("FORM_PARTS", st.parts.map(function (x) { return x.id; }).join(","));
-  say("Responses Sheet: https://docs.google.com/spreadsheets/d/" + st.sheetId + "/edit");
   say("DONE. All 4 forms are tested and the tracker now reads them. Links for clients:");
   forms.forEach(function (f, i) { say("Part " + (i + 1) + ": " + f.getPublishedUrl()); });
 }

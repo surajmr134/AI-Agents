@@ -10,6 +10,7 @@ class Sheet {
   getDataRange() { return this.getRange(1, 1, Math.max(1, this.d.length), Math.max(1, this.getLastColumn())); }
   getLastColumn() { return Math.max(0, ...this.d.map((r) => r.length)); }
   setFrozenRows() {}
+  appendRow(r) { this.d.push(r.slice()); }
   deleteRow(n) { this.deleteRows(n, 1); }
   deleteRows(n, k) { this.d.splice(n - 1, k); }
   getRange(r, c, nr = 1, nc = 1) {
