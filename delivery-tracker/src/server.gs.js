@@ -114,12 +114,18 @@ function sheetFor(t) {
   return sh;
 }
 function headers(sh) { return sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String); }
+// The column with the record ids. Google ignores capitals in tab names, so in the live Sheet the "payments" and "settings"
+// tables share a tab with the team's own Payments and Settings lists: their id column is not the first one, and the
+// team's own rows have no id (Settings: other text) there.
+function idColumn(h) { return Math.max(0, h.indexOf("id")); }
 function readTable(t) {
   var sh = sheetFor(t);
   var all = sh.getDataRange().getValues(); // one call to Google for the whole table
   if (all.length < 2) return [];
-  var h = all.shift().map(String);
-  return all.filter(function (r) { return r[0] !== ""; }).map(function (r) {
+  var h = all.shift().map(String), idc = idColumn(h);
+  // An id that is in the tab twice counts once: the last copy, which is also the one saveRows_ writes to.
+  var lastAt = {}; all.forEach(function (r, i) { lastAt[String(r[idc])] = i; });
+  return all.filter(function (r, i) { return r[idc] !== "" && lastAt[String(r[idc])] === i && (t !== "settings" || r[idc] === "main"); }).map(function (r) {
     var o = {}; h.forEach(function (k, i) { o[k] = r[i] instanceof Date ? normDate(r[i]) : r[i]; }); return o;
   });
 }
@@ -143,16 +149,16 @@ function saveRows_(t, recs, was, atomic) {
   var h = headers(sh);
   var missing = SCHEMA[t].filter(function (c) { return h.indexOf(c) < 0; });
   if (missing.length) { sh.getRange(1, h.length + 1, 1, missing.length).setValues([missing]).setFontWeight("bold").setBackground("#14172f").setFontColor("#ffffff"); h = h.concat(missing); }
-  var last = sh.getLastRow(), first = last + 1, idCol = Math.max(0, h.indexOf("id"));
-  var rows = last > 1 ? sh.getRange(2, 1, last - 1, was ? h.length : 1).getValues() : [];
-  var index = {}; rows.forEach(function (r, i) { index[String(r[was ? idCol : 0])] = i; });
+  var last = sh.getLastRow(), first = last + 1, idCol = idColumn(h);
+  var rows = last > 1 ? sh.getRange(2, 1, last - 1, h.length).getValues() : [];
+  var index = {}; rows.forEach(function (r, i) { index[String(r[idCol])] = i; });
   var appends = [], added = {}, touched = {};
   recs.forEach(function (rec, i) {
     if (!rec.id) throw new Error("Record without id");
     var id = String(rec.id), at = index[id], extra = added[id];
     if (!was) {
       var row = toRow(h, rec);
-      if (at !== undefined) touched[at] = { row: row, from: 0, to: h.length - 1 };
+      if (at !== undefined) { if (touched[at] || !sameRow(rows[at], row)) touched[at] = { row: row, from: 0, to: h.length - 1 }; } // the hourly syncs mostly send what is already there
       else if (extra !== undefined) appends[extra] = row;
       else { added[id] = appends.length; appends.push(row); }
       out.n++; return;
@@ -175,9 +181,20 @@ function saveRows_(t, recs, was, atomic) {
     });
   });
   if (atomic && (out.conflicts.length || out.gone.length)) { out.n = 0; return out; }
-  Object.keys(touched).forEach(function (i) { var w = touched[i]; sh.getRange(Number(i) + 2, w.from + 1, 1, w.to - w.from + 1).setValues([w.row.slice(w.from, w.to + 1)]); });
+  // Neighbouring rows with the same columns go in one call: a call per row kept everyone else waiting for the lock.
+  var blocks = [];
+  Object.keys(touched).map(Number).sort(function (a, b) { return a - b; }).forEach(function (i) {
+    var w = touched[i], b = blocks[blocks.length - 1], part = w.row.slice(w.from, w.to + 1);
+    if (b && b.at + b.rows.length === i && b.from === w.from && b.to === w.to) b.rows.push(part);
+    else blocks.push({ at: i, from: w.from, to: w.to, rows: [part] });
+  });
+  blocks.forEach(function (b) { sh.getRange(b.at + 2, b.from + 1, b.rows.length, b.to - b.from + 1).setValues(b.rows); });
   if (appends.length) sh.getRange(first, 1, appends.length, h.length).setValues(appends);
   return out;
+}
+// Is this row already in the Sheet? A date in a cell doesn't show its time, so a new value that has one is written.
+function sameRow(cells, row) {
+  return row.every(function (v, i) { return sameCell(cells[i], v) && !(/^\d{4}-\d{2}-\d{2}$/.test(cellText(cells[i])) && cellText(v).length > 10); });
 }
 function deleteRow(t, id) { deleteRowAt(t, id); }
 // Delete many rows in one pass (bottom-up, grouping neighbouring rows).
@@ -187,8 +204,8 @@ function deleteRowsWhere_(t, keep) {
   var hd = headers(sh), vals = sh.getRange(2, 1, last - 1, hd.length).getValues(), n = 0;
   for (var i = vals.length - 1; i >= 0; i--) {
     var o = {}; hd.forEach(function (k, c) { o[k] = vals[i][c]; });
-    if (keep(o)) continue;
-    var j = i; while (j > 0) { var o2 = {}; hd.forEach(function (k, c) { o2[k] = vals[j - 1][c]; }); if (keep(o2)) break; j--; }
+    if (blank(o.id) || keep(o)) continue; // a row without an id is not ours
+    var j = i; while (j > 0) { var o2 = {}; hd.forEach(function (k, c) { o2[k] = vals[j - 1][c]; }); if (blank(o2.id) || keep(o2)) break; j--; }
     sh.deleteRows(j + 2, i - j + 1); n += i - j + 1; i = j;
   }
   return n;
@@ -196,7 +213,8 @@ function deleteRowsWhere_(t, keep) {
 function deleteRowAt(t, id) { withLock(function () { deleteRowAt_(t, id); }); }
 function deleteRowAt_(t, id) {
   var sh = sheetFor(t); var last = sh.getLastRow(); if (last < 2) return;
-  var ids = sh.getRange(2, 1, last - 1, 1).getValues();
+  if (blank(id)) return;
+  var ids = sh.getRange(2, idColumn(headers(sh)) + 1, last - 1, 1).getValues();
   for (var i = ids.length - 1; i >= 0; i--) if (String(ids[i][0]) === String(id)) sh.deleteRow(i + 2);
 }
 
@@ -440,11 +458,11 @@ function setUserPassword(uid, pw, dropSessions) {
 function patchClients(updates) { return withLock(function () { return patchClients_(updates); }); }
 function patchClients_(updates) {
   var sh = sheetFor("clients"), h = headers(sh), last = sh.getLastRow(); if (last < 2) return 0;
-  var ids = sh.getRange(2, 1, last - 1, 1).getValues().map(function (r) { return String(r[0]); });
+  var rows = sh.getRange(2, 1, last - 1, h.length).getValues(), idc = idColumn(h), ids = rows.map(function (r) { return String(r[idc]); });
   var n = 0;
   (updates || []).forEach(function (u) {
     var row = ids.indexOf(String(u.id)); if (row < 0) return;
-    ["metaFundsLeft", "metaFundsAt"].forEach(function (k) { var col = h.indexOf(k); if (col >= 0 && u[k] !== undefined) sh.getRange(row + 2, col + 1).setValue(u[k]); });
+    ["metaFundsLeft", "metaFundsAt"].forEach(function (k) { var col = h.indexOf(k); if (col >= 0 && u[k] !== undefined && !sameRow([rows[row][col]], [u[k]])) sh.getRange(row + 2, col + 1).setValue(u[k]); });
     n++;
   });
   return n;
@@ -571,7 +589,7 @@ function loadApi(key) {
       ok: true, data: data, me: me ? { id: me.id, name: me.name, dept: who.dept } : { id: "", name: "", dept: role === "full" ? "admin" : "" },
       logins: role === "full" ? Object.keys(loginStore()) : null, signups: role === "full" ? signupsForAdmin() : null, metaToken: !!P.META_TOKEN, cashfree: !!P.CASHFREE_CLIENT_ID,
       zoom: !!P.ZOOM_CLIENT_ID, ghl: !!P.GHL_API_TOKEN, teamKeys: teamKeys,
-      scriptVersion: 14, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
+      scriptVersion: 16, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
       ghlLocationId: P.GHL_LOCATION_ID || GHL_DEFAULT_LOCATION_ID,
       ghlPipelineId: P.GHL_PIPELINE_ID || GHL_DEFAULT_PIPELINE_ID,
       htsMetaAccount: "act_" + htsMetaAccountId(P.HTS_META_ACCOUNT || HTS_META_ACCOUNT),
@@ -587,6 +605,9 @@ function withData(b, r, lock) {
   return r;
 }
 
+// Actions that don't start by changing a table. They don't wait for the lock (the jobs take it themselves for the moment they
+// write), so saving a token works while a sync is busy.
+var NO_LOCK = { getSavedKeys: 1, setSourceKeys: 1, setTeamKeys: 1, sendReminders: 1, repairTriggers: 1, syncZoom: 1, syncCashfree: 1, syncForm: 1, formResponses: 1, syncMeta: 1, syncSales: 1, syncGHL: 1, syncHtsMeta: 1, syncAllSources: 1 };
 function doPost(e) {
   var lock = requestLock();
   try {
@@ -609,7 +630,7 @@ function doPost(e) {
     // lock is released in finally
     var who = whoIs(b.key), role = who.role;
     if (role === "sync" && !(b.action === "metaFunds" || (b.action === "bulk" && b.table === "meta"))) throw new Error("The sync key can only write Meta data");
-    lock.waitLock(20000);
+    if (!Object.prototype.hasOwnProperty.call(NO_LOCK, String(b.action))) lock.waitLock(20000);
     if (b.action === "logout") { endSession(String(b.key)); return json({ ok: true }); }
     if (b.action === "changeMyPassword") {
       if (!who.uid) throw new Error("Log in with your own name to change your password");
@@ -669,22 +690,21 @@ function doPost(e) {
       return json({ ok: true, removed: removed });
     }
     if (b.action === "delete") { deleteRow(b.table, b.id); return json({ ok: true }); }
-    if (b.action === "sendReminders") { lock.releaseLock(); return json({ ok: true, result: runReminders() }); }
-    if (b.action === "repairTriggers") { lock.releaseLock(); return json({ ok: true, triggers: installTriggers() }); }
-    if (b.action === "syncZoom") { lock.releaseLock(); return json({ ok: true, result: syncZoom() }); }
-    if (b.action === "syncCashfree") { lock.releaseLock(); return json({ ok: true, result: cashfreeNow() }); }
-    if (b.action === "syncForm") { lock.releaseLock(); return json({ ok: true, result: syncForm() }); }
+    if (b.action === "sendReminders") return json({ ok: true, result: runReminders() });
+    if (b.action === "repairTriggers") return json({ ok: true, triggers: installTriggers() });
+    if (b.action === "syncZoom") return json({ ok: true, result: syncZoom() });
+    if (b.action === "syncCashfree") return json({ ok: true, result: cashfreeNow() });
+    if (b.action === "syncForm") return json({ ok: true, result: syncForm() });
     if (b.action === "formResponses") { // the Foundation Builder reads clients' answers from here
       if (role !== "full") throw new Error("Not allowed");
-      lock.releaseLock();
       var fr = questionnaireResponses(settingsFrom(readAll()).timezone || "Asia/Kolkata");
       return json({ ok: true, form: "Foundation Questionnaire", count: fr.responses.length, responses: fr.responses, unmatched: fr.unmatched });
     }
-    if (b.action === "syncMeta") { lock.releaseLock(); return json({ ok: true, result: syncMeta(b.days) }); }
-    if (b.action === "syncSales") { lock.releaseLock(); return json({ ok: true, result: syncSales() }); }
-    if (b.action === "syncGHL") { lock.releaseLock(); return json({ ok: true, result: syncGHL() }); }
-    if (b.action === "syncHtsMeta") { lock.releaseLock(); return json({ ok: true, result: syncHtsMeta(b.days) }); }
-    if (b.action === "syncAllSources") { lock.releaseLock(); return json({ ok: true, result: syncAllSources() }); }
+    if (b.action === "syncMeta") return json({ ok: true, result: syncMeta(b.days) });
+    if (b.action === "syncSales") return json({ ok: true, result: syncSales() });
+    if (b.action === "syncGHL") return json({ ok: true, result: syncGHL() });
+    if (b.action === "syncHtsMeta") return json({ ok: true, result: syncHtsMeta(b.days) });
+    if (b.action === "syncAllSources") return json({ ok: true, result: syncAllSources() });
     if (b.action === "getSavedKeys") {
       if (role !== "full") throw new Error("Not allowed");
       return json({ ok: true, keys: savedKeys() });

@@ -242,11 +242,21 @@ async function persistAnalyserCodes() {
   });
   if (dirty.length) await saveRecs("clients", dirty);
 }
-async function api(body) { await synced(); return apiNow(body); }
+// The script works on one change at a time and gives up after 20 seconds of waiting, before doing anything: try again.
+async function api(body) {
+  await synced();
+  for (let tries = 1; ; tries++) {
+    try { return await apiNow(body); }
+    catch (e) { if (!e.busy || tries >= 3) throw e; toast("The Google Sheet is busy. Trying again…"); await new Promise((r) => setTimeout(r, 2000 * tries)); }
+  }
+}
 async function apiNow(body) {
   const r = await fetch(CONN.url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(Object.assign({ key: CONN.key }, body)) });
   const j = await r.json();
-  if (!j.ok) throw new Error(j.error || "Request failed");
+  if (!j.ok) {
+    const busy = /lock timeout|holding the lock/i.test(j.error || "");
+    throw Object.assign(new Error(busy ? "The Google Sheet is busy with another update. Please try again in a minute." : j.error || "Request failed"), { busy });
+  }
   return j;
 }
 // The Apps Script asks for a new login once (its LOGIN_EPOCH changed): true for a browser still logged in from before.
@@ -375,7 +385,7 @@ function render() {
   const keepFoundation = r.name === "foundation" && !!$app.querySelector("iframe[data-fb]");
   if (!keepFoundation) {
     $app.classList.toggle("still", !!render.keepScroll);
-    try { CLIENT_IDX = new Map(); ID_IDX = null; const html = (ROUTES[r.name] || pageDashboard)(r.arg); CLIENT_IDX = null; $app.innerHTML = html; addEyes($app); if (r.name === "settings") fillSavedKeys(); }
+    try { CLIENT_IDX = new Map(); ID_IDX = null; const html = (ROUTES[r.name] || pageDashboard)(r.arg); CLIENT_IDX = null; $app.innerHTML = html; addEyes($app); if (r.name === "settings" || r.name === "meta-connect") fillSavedKeys(); }
     catch (e) { console.error(e); $app.innerHTML = `<div class="error">Something went wrong on this page: ${h(e.message)}</div>`; }
     finally { CLIENT_IDX = ID_IDX = null; }
   }
@@ -405,17 +415,41 @@ function addEyes(root) {
     b.onclick = () => { const show = inp.type === "password"; inp.type = show ? "text" : "password"; b.classList.toggle("on", show); b.setAttribute("aria-label", show ? "Hide password" : "Show password"); inp.focus(); };
   });
 }
-// Settings, admins only: the saved keys stay in their boxes, hidden behind the eye. Kept in memory, never in browser storage.
+// Admins only: the saved keys are shown in their boxes on Settings, and on Meta integration when this browser has no token.
+// Kept in memory, never in browser storage. When the script doesn't answer, the page says so: an empty box looks like a lost key.
 let SAVED_KEYS = null;
 async function fillSavedKeys() {
-  if (!isSheet() || !isAdmin() || SCRIPT_VERSION < 14) return;
-  const put = () => SAVED_KEYS && [["k_ghlToken", "ghlToken"], ["k_metaToken", "metaToken"], ["c_key", "passcode"]].forEach(([id, k]) => {
-    const el = document.getElementById(id); if (el && el.value === el.defaultValue) el.value = el.defaultValue = SAVED_KEYS[k] || "";
-  });
+  if (!isSheet() || !isAdmin()) return;
+  const say = (html) => document.querySelectorAll(".keys-state").forEach((el) => { el.innerHTML = html; el.hidden = !html; });
+  const put = () => {
+    if (!SAVED_KEYS) return;
+    [["k_ghlToken", "ghlToken"], ["k_metaToken", "metaToken"], ["c_key", "passcode"], ["m_token", "metaToken"]].forEach(([id, k]) => {
+      const el = document.getElementById(id); if (!el || el.value !== el.defaultValue || (id === "m_token" && metaToken())) return;
+      el.value = el.defaultValue = SAVED_KEYS[k] || "";
+    });
+    [["k_ghl_help", "ghlToken"], ["k_meta_help", "metaToken"]].forEach(([id, k]) => { const el = document.getElementById(id); if (el) el.textContent = SAVED_KEYS[k] ? "Saved." : "Not saved yet."; });
+    say("");
+  };
   put();
   if (SAVED_KEYS && Date.now() - SAVED_KEYS.at < 60e3) return;
+  if (!SAVED_KEYS) say("Loading your saved keys…");
   const login = CONN.key;
-  try { const r = await apiNow({ action: "getSavedKeys" }); if (CONN.key !== login) return; SAVED_KEYS = Object.assign({ at: Date.now() }, r.keys); put(); } catch (e) { /* the boxes say that a key is saved */ }
+  if (fillSavedKeys.busy === login) return; // the call on its way fills whatever is on screen when it comes back
+  fillSavedKeys.busy = login;
+  let err = "";
+  try {
+    for (let i = 0; i < 3; i++) {
+      if (i) await new Promise((res) => setTimeout(res, 1500 * i));
+      if (CONN.key !== login) return;
+      try {
+        const x = await apiNow({ action: "getSavedKeys" }); if (CONN.key !== login) return;
+        SAVED_KEYS = Object.assign({ at: Date.now() }, x.keys); GHL = !!SAVED_KEYS.ghlToken; META_TOKEN = !!SAVED_KEYS.metaToken;
+        return put();
+      } catch (e) { err = e.message; if (/unknown action|not allowed|wrong passcode/i.test(err)) break; }
+    }
+  } finally { if (fillSavedKeys.busy === login) fillSavedKeys.busy = ""; }
+  if (SAVED_KEYS || CONN.key !== login) return;
+  say(/unknown action/i.test(err) ? "The Sheet is running an older script, so saved keys can't be shown here. They are still saved." : `Couldn't load your saved keys just now. They have not been deleted. <button class="sm" onclick="fillSavedKeys()">Try again</button>`);
 }
 // Something typed in Settings that isn't saved yet: a refresh that arrives by itself must not wipe it.
 function unsavedSettings() { return route().name === "settings" && [...$app.querySelectorAll("input")].some((i) => i.type !== "checkbox" && i.value !== i.defaultValue); }
@@ -1615,13 +1649,6 @@ async function metaPull(opts) {
 }
 // pull automatically when the tracker opens, at most every 3 hours
 function metaAutoPull() { if (needsLogin() || !canSave("meta") || !canSave("clients")) return; if (metaToken() && (!metaLastPull() || Date.now() - Date.parse(metaLastPull()) > 3 * 3600e3)) metaPull({ quiet: true }); }
-function normAcctName(s) { return normName(s).replace(/\b(ad|ads|account|new|read only|the|x|ht syndicate|hts)\b/g, " ").replace(/\s+/g, " ").trim(); }
-function suggestAccount(c) {
-  const n = normAcctName(c.name + " " + (c.business || ""));
-  let best = null, score = 0;
-  META_ACCOUNTS.forEach((a) => { const words = (normAcctName(a.name) + " " + normAcctName(a.biz)).split(" ").filter((w) => w.length > 2); const hit = words.filter((w) => n.includes(w)).length; if (hit > score) { score = hit; best = a; } });
-  return score ? best : null;
-}
 async function linkAccount(cid, acct) {
   const c = clientById(cid); if (!c) return;
   const v = acct ? normAcct(String(acct).replace(/[^0-9a-z_]/gi, "")) : "";
@@ -1647,12 +1674,13 @@ function importMetaPack() {
     localStorage.setItem("dt_meta_accounts", JSON.stringify(META_ACCOUNTS));
     const cl = DB.clients.filter((c) => !leftProgram(c));
     const recent = addDays(TODAY, -45);
-    const taken = {};
+    const taken = {}, packSugs = {};
+    const sugByClient = suggestAccounts(cl, pack.accounts, metaTaken()); Object.keys(sugByClient).forEach((cid) => (packSugs[sugByClient[cid].id] = cid));
     const fields = pack.accounts.map((a) => {
       const spend = a.weeks.reduce((t, w) => t + num(w[1]), 0);
       const linked = cl.find((c) => c.adAccountId && "act_" + String(c.adAccountId).replace(/^act_/, "") === a.id);
       let def = linked ? linked.id : "";
-      if (!def) { const n = (normAcctName(a.name) + " " + normAcctName(a.biz)).split(" ").filter((w) => w.length > 2); let best = 0; cl.filter((c) => !c.adAccountId && !taken[c.id]).forEach((c) => { const cn = normAcctName(c.name + " " + (c.business || "")).split(" "); const hit = n.filter((w) => cn.includes(w)).length; if (hit > best) { best = hit; def = c.id; } }); }
+      if (!def && packSugs[a.id]) def = packSugs[a.id];
       if (def) taken[def] = true;
       if (!def && a.weeks.some((w) => w[0] >= recent && num(w[1]) > 0)) def = "__new";
       return { k: a.id, label: a.name + (a.biz && a.biz !== a.name ? " · " + a.biz : ""), type: "select", def, help: `${fmtMoney(spend)} spent in ${a.weeks.length} weeks with ads`, options: [["", "Skip"], ["__new", "Add as a new client"]].concat(cl.map((c) => [c.id, c.name])) };
@@ -1679,9 +1707,10 @@ function importMetaPack() {
 async function saveMetaToken() {
   const t = document.getElementById("m_token").value.trim();
   if (!t) return disconnectMeta();
+  const before = metaToken();
   localStorage.setItem("dt_meta_token", t);
   try { const me = await graph("/me", { fields: "name" }); toast("Connected to Meta as " + me.name); await metaPull({ full: true }); location.hash = "#/meta-connect"; rerender(); }
-  catch (e) { localStorage.removeItem("dt_meta_token"); toast("Meta didn't accept that token: " + e.message, true); }
+  catch (e) { if (before) localStorage.setItem("dt_meta_token", before); else localStorage.removeItem("dt_meta_token"); toast("Meta didn't accept that token: " + e.message, true); }
 }
 function disconnectMeta() {
   if (metaToken() && !confirm("Disconnect Meta in this browser? Numbers already pulled stay in the tracker.")) return;
@@ -1703,16 +1732,9 @@ const metaErrors = () => { try { return JSON.parse(localStorage.getItem("dt_meta
 const META_ACCT_STATUS = { 2: "Disabled", 3: "Payment due", 7: "Under review", 8: "Pending settlement", 9: "Grace period", 100: "Closing", 101: "Closed" };
 // Ad account IDs already linked to a (non-churned) client: { act_…: [client names] }
 function metaTaken() { const t = {}; DB.clients.forEach((c) => { const a = normAcct(c.adAccountId); if (a && !leftProgram(c)) (t[a] = t[a] || []).push(c.name); }); return t; }
-// Best name match among ad accounts not linked to anyone yet.
-function suggestFreeAccount(c, taken) {
-  const n = normAcctName(c.name + " " + (c.business || ""));
-  let best = null, score = 0;
-  META_ACCOUNTS.forEach((a) => { if (taken[a.id]) return; const words = (normAcctName(a.name) + " " + normAcctName(a.biz)).split(" ").filter((w) => w.length > 2); const hit = words.filter((w) => n.includes(w)).length; if (hit > score) { score = hit; best = a; } });
-  return score ? best : null;
-}
 async function linkAllSuggested() {
-  const taken = metaTaken(), upd = [];
-  DB.clients.filter((c) => !leftProgram(c) && !c.adAccountId).sort((a, b) => a.name.localeCompare(b.name)).forEach((c) => { const sg = suggestFreeAccount(c, taken); if (sg) { taken[sg.id] = [c.name]; upd.push(Object.assign({}, c, { adAccountId: sg.id })); } });
+  const cl = DB.clients.filter((c) => !leftProgram(c)), sugs = suggestAccounts(cl, META_ACCOUNTS, metaTaken());
+  const upd = cl.filter((c) => sugs[c.id]).sort((a, b) => a.name.localeCompare(b.name)).map((c) => Object.assign({}, c, { adAccountId: sugs[c.id].id }));
   if (!upd.length) return toast("No name matches to link");
   if (!confirm(`Link ${upd.length} clients to their suggested ad accounts?\n\n${upd.map((c) => c.name + " → " + metaAcctName(c.adAccountId)).join("\n")}`)) return;
   await saveRecs("clients", upd); toast(`Linked ${upd.length} clients`);
@@ -1740,7 +1762,7 @@ function pageMetaConnect() {
   const linked = cl.filter((c) => c.adAccountId), care = cl.filter((c) => st[c.id].k === "care"), live = cl.filter((c) => st[c.id].k === "live");
   const f = UI.filters.linkShow || "";
   const shown = cl.filter((c) => !f || (f === "unlinked" ? !c.adAccountId : f === "stale" ? st[c.id].k === "care" : f === "live" ? st[c.id].k === "live" : !!c.adAccountId));
-  const sugs = {}; if (META_ACCOUNTS.length) cl.filter((c) => !c.adAccountId).forEach((c) => { const sg = suggestFreeAccount(c, taken); if (sg) sugs[c.id] = sg; });
+  const sugs = suggestAccounts(cl, META_ACCOUNTS, taken);
   const freeAccts = META_ACCOUNTS.filter((a) => !taken[a.id]).sort((a, b) => a.name.localeCompare(b.name));
   const spend7 = (cid) => sum(byClient(DB, "meta", cid).filter((r) => normDate(r.date) >= addDays(TODAY, -7)), "spend");
   return `<div class="head"><div><h1>Meta integration</h1><p class="sub">Connect Meta once and link each client to their ad account. The Meta Command Centre reads its numbers from here.</p></div>
@@ -1755,7 +1777,7 @@ function pageMetaConnect() {
   <div class="cols2" style="margin-top:20px">
     <div class="card"><h3>1. Connect Meta</h3>
       <p class="muted small" style="margin-top:0">Paste a Meta access token with <code>ads_read</code> from the Business Manager that has your clients' ad accounts. It's saved in this browser only and only ever sent to Meta. Steps are in the <a href="https://github.com/surajmr134/AI-Agents/tree/main/delivery-tracker#meta-command-centre-live-from-meta" target="_blank">README</a>.</p>
-      <input type="password" id="m_token" value="${h(metaToken())}" placeholder="EAAG…">
+      <input type="${isAdmin() ? "text" : "password"}" id="m_token" value="${h(metaToken())}" placeholder="EAAG…" autocomplete="off" spellcheck="false"><p class="keys-state small" hidden></p>
       <div class="row" style="margin-top:12px"><button class="primary" onclick="saveMetaToken()">${metaToken() ? "Save and pull again" : "Save and pull data"}</button>${metaToken() ? `<button onclick="disconnectMeta()">Disconnect</button>` : ""}</div>
       ${metaToken() ? `<p class="muted small" style="margin-bottom:0">Refreshes on its own when the tracker opens and every 3 hours while it stays open. <button class="sm" onclick="metaPull()">Pull now</button> <button class="sm" onclick="metaPull({full:true,days:400})">Reload last 13 months</button></p>` : ""}</div>
     <div class="card"><h3>Other ways to bring numbers in</h3>
@@ -2562,12 +2584,13 @@ function pageSettings() {
     <p class="muted small">Status: ${metaToken() ? '<b class="ok">Connected</b> in this browser' : "<b>Not connected</b>"}. The Meta token and each client's ad account are set up on the Meta integration page.</p>
     <div class="row" style="margin-top:14px"><button class="primary" onclick="location.hash='#/meta-connect'">Open Meta integration</button></div></div>
   <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">HTS data sources</h2>
-    <p class="muted small">Tokens stay in Apps Script Script properties, never in this repo or the Sheet. Saved tokens stay in their boxes and only admins can see them. An empty box keeps the saved token. GHL location <b>SRJJM Creations PVT LTD</b> and pipeline <b>HTS | ₹199 Strategy Call Booking Funnel</b> are the defaults. Meta HTS sync is locked to <b>act_852524426835843</b>.</p>
+    <p class="muted small">Tokens stay in Apps Script Script properties, never in this repo or the Sheet. Saved tokens are shown in their boxes, to admins only. An empty box keeps the saved token. GHL location <b>SRJJM Creations PVT LTD</b> and pipeline <b>HTS | ₹199 Strategy Call Booking Funnel</b> are the defaults. Meta HTS sync is locked to <b>act_852524426835843</b>.</p>
+    <p class="keys-state small" hidden></p>
     <div class="kv">
-      <label><b>GHL API token</b><div class="help">${isSheet() ? (GHL ? "Saved. Press the eye to see it." : "Not saved yet.") : "Connect the Google Sheet first."} Private Integration token with opportunities.readonly.</div></label><input type="password" id="k_ghlToken" placeholder="${GHL ? "saved · paste a new token to replace" : "paste GHL token"}" autocomplete="off">
+      <label><b>GHL API token</b><div class="help"><span id="k_ghl_help">${isSheet() ? (GHL ? "Saved." : SHEET_FRESH ? "Not saved yet." : "") : "Connect the Google Sheet first."}</span> Private Integration token with opportunities.readonly.</div></label><input type="text" id="k_ghlToken" placeholder="${GHL ? "saved · paste a new token to replace" : SHEET_FRESH || !isSheet() ? "paste GHL token" : ""}" autocomplete="off" spellcheck="false">
       <label><b>GHL Location ID</b></label><input type="text" id="k_ghlLocationId" value="${h(SOURCE_META.ghlLocationId || S.ghlLocationId || DEFAULT_SETTINGS.ghlLocationId)}">
       <label><b>GHL Pipeline ID</b></label><input type="text" id="k_ghlPipelineId" value="${h(SOURCE_META.ghlPipelineId || S.ghlPipelineId || DEFAULT_SETTINGS.ghlPipelineId)}">
-      <label><b>Meta token (Sheet sync)</b><div class="help">${META_TOKEN ? "Saved. Press the eye to see it." : "Needed for hourly HTS ads sync."}</div></label><input type="password" id="k_metaToken" placeholder="${META_TOKEN ? "saved · paste a new token to replace" : "paste Meta system-user token"}" autocomplete="off">
+      <label><b>Meta token (Sheet sync)</b><div class="help"><span id="k_meta_help">${META_TOKEN ? "Saved." : ""}</span> Needed for hourly HTS ads sync.</div></label><input type="text" id="k_metaToken" placeholder="${META_TOKEN ? "saved · paste a new token to replace" : SHEET_FRESH || !isSheet() ? "paste Meta system-user token" : ""}" autocomplete="off" spellcheck="false">
       <label><b>HTS Sales Tracker Sheet ID</b></label><input type="text" id="k_salesSheetId" value="${h(S.salesSheetId || DEFAULT_SETTINGS.salesSheetId)}">
     </div>
     <div class="row" style="margin-top:14px">${isSheet() ? `<button class="primary" onclick="saveSourceKeys()">Save source keys</button><button onclick="syncAllNow()">Sync All Now</button>` : `<span class="muted small">Connect the Google Sheet to save these keys on the script.</span>`}</div></div>
@@ -2976,12 +2999,12 @@ async function saveSourceKeys() {
     metaToken: (document.getElementById("k_metaToken") || {}).value || "",
     salesSheetId: (document.getElementById("k_salesSheetId") || {}).value || "",
   };
-  S.ghlLocationId = keys.ghlLocationId.trim(); S.ghlPipelineId = keys.ghlPipelineId.trim(); S.salesSheetId = keys.salesSheetId.trim();
-  await saveSettings(false); await settled();
-  try {
+  try { // the tokens first: a refused or slow settings save reloads the page and would empty the boxes before they are sent
     const r = await api({ action: "setSourceKeys", keys });
     GHL = !!(r.result && r.result.ghl); META_TOKEN = !!(r.result && r.result.meta) || META_TOKEN;
     if (SAVED_KEYS) ["ghlToken", "metaToken"].forEach((k) => { if (keys[k].trim()) SAVED_KEYS[k] = keys[k].trim(); });
+    S.ghlLocationId = keys.ghlLocationId.trim(); S.ghlPipelineId = keys.ghlPipelineId.trim(); S.salesSheetId = keys.salesSheetId.trim();
+    await saveSettings(false); await settled();
     toast("Source keys saved on the Sheet script"); rerender();
   } catch (e) {
     if (/unknown action/i.test(e.message)) { SCRIPT_OUTDATED = true; return toast("Paste the new Code.gs, deploy a New version, then run setup.", true); }

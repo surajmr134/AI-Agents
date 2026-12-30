@@ -76,7 +76,7 @@ The login page has a **Sign up** link: a full name, a department, a user name an
 
 ### Saved keys in Settings
 
-The GHL token, the Sheet's Meta token and the team password stay in their boxes, hidden behind an eye button. The page asks for them (`getSavedKeys`) only when an admin opens Settings; the script refuses every other login. They are kept in memory, not in browser storage. Needs script version 14; with an older script the box is empty and says the key is saved.
+The GHL token and the Sheet's Meta token are shown in their boxes, and the team password behind an eye button. Meta integration shows the Sheet's Meta token when the browser has none of its own. The page asks for them (`getSavedKeys`) only for an admin; the script refuses every other login. They are kept in memory, not in browser storage. If the script doesn't answer, the page tries three times and then says the keys couldn't be loaded, with a **Try again** button. Needs script version 14.
 
 ### Sign everyone out once
 
@@ -92,7 +92,7 @@ The Meta Command Centre reads straight from Meta in the browser. No Google Sheet
 
 1. Get a Meta access token with `ads_read`. The token needs access to every client ad account. For a token that doesn't expire, use **Meta Business Settings → Users → System users → Add**. Make the system user an admin, assign it all client ad accounts, then click **Generate token** with `ads_read` and expiry set to never.
 2. In the tracker, open **Meta integration** (under Performance in the menu). Paste the token, then click **Save and pull data**. The token is saved in that browser only and is sent only to Meta.
-3. On the same page, link each client to their ad account. The page suggests matches by name, and the filters show who is not linked yet or has no fresh data.
+3. On the same page, link each client to their ad account. The page suggests an account only when a whole, distinctive word fits that one client and no other, and the filters show who is not linked yet or has no fresh data.
 
 The tracker pulls the last 6 months the first time. After that it refreshes by itself when it's opened and every 3 hours while it stays open. Daily rows are saved with the rest of the tracker's data, so the weekly, monthly and yearly comparisons keep working. Each pull also asks Meta for the reach of every Monday-to-Sunday week (kept in that browser), because adding up daily reach counts a person once per day. The Command Centre's weekly reach and frequency (impressions ÷ reach) use those weekly figures; monthly and yearly reach still add up daily reach. If the ad account has a spending limit, the funds left on it feed the low-budget reminders.
 
@@ -149,9 +149,13 @@ Reminders that go out:
 
 Wording and thresholds are in Settings.
 
+## Tabs shared with the team's own lists
+
+Google ignores capitals in tab names. If the Sheet already has a tab called "Payments" or "Settings", the tracker's `payments` / `settings` table goes into that same tab, right of the team's columns. From script version 15 the tracker finds its rows by the `id` column wherever it is and leaves the team's rows alone. With an older script those rows can't be read back: Payments looks empty, saved settings are forgotten, and the hourly Cashfree job adds the same payment again and again. Copies already in the Sheet are ignored, not deleted.
+
 ## Saving at the same time
 
-The page sends only the fields someone changed, with the values those fields had when it loaded them. If another person changed the same field meanwhile, the save is refused, the page says so and loads the latest version. Changes to different fields of one record are both kept. The timed jobs use the same lock as the page. This needs script version 8 or later; with an older script the page still works, but whole rows are written as before.
+The page sends only the fields someone changed, with the values those fields had when it loaded them. If another person changed the same field meanwhile, the save is refused, the page says so and loads the latest version. Changes to different fields of one record are both kept. The timed jobs use the same lock as the page. From script version 16, saving tokens and starting a sync don't wait for that lock, and the syncs write only the rows that changed, so they hold it briefly. When the lock is still taken, the page tries again up to three times. This needs script version 8 or later; with an older script the page still works, but whole rows are written as before.
 
 All settings are one cell. When someone changed a different setting meanwhile, or this browser's copy was old, the page loads the latest settings, puts only your change on top and saves again. If both sides changed the same setting, the Sheet's version stays and you get a message.
 

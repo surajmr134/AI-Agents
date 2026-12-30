@@ -269,6 +269,37 @@ function lifecycle(c, today, S) {
   if (c.startDate && daysBetween(c.startDate, today) < num(S.newClientDays)) return "New";
   return "Active";
 }
+// ---------- ad account name matching ----------
+// Words that say nothing about whose ad account it is.
+var ACCT_COMMON = " ad ads account accounts new old read only the and for with from my by of to in on at pvt ltd llp opc inc private limited company business agency digital marketing media sales system systems building funnel paid leads lead coach coaches coaching coached leadership training trainer solutions academy institute healing center centre health fitness yoga studio club group team online official india life mind mindset syndicate ht hts vip client dr mr mrs ms ";
+// Whole words only ("and" must not match "Sandra"); doubled letters count as one, so "Dipa" matches "Dipaa".
+function acctWords(s) {
+  var out = {};
+  normName(s).split(/[^a-z0-9]+/).forEach(function (w) { if (w.length > 2 && !/^\d+$/.test(w) && ACCT_COMMON.indexOf(" " + w + " ") < 0) out[w.replace(/(.)\1+/g, "$1")] = 1; });
+  return out;
+}
+function acctScore(c, a) {
+  var cw = acctWords([c.name, c.business || "", c.aliases || ""].join(" ")), aw = acctWords(a.name + " " + (a.biz || "")), n = 0;
+  for (var w in cw) if (aw[w]) n++;
+  return n;
+}
+// Ad account per unlinked client: { clientId: account }. Only when the two are each other's single best match, so a name
+// that fits two clients or two accounts is left for a person to pick. taken: accounts already linked { act_...: [...] }.
+function suggestAccounts(clients, accounts, taken) {
+  var out = {}, free = (accounts || []).filter(function (a) { return !(taken || {})[a.id]; });
+  // Already linked clients compete too: their second ad account is not offered to a namesake.
+  var best = function (list, score) {
+    var top = 0, hit = null;
+    list.forEach(function (x) { var n = score(x); if (n > top) { top = n; hit = x; } else if (n && n === top) hit = null; });
+    return hit;
+  };
+  (clients || []).forEach(function (c) {
+    if (c.adAccountId) return;
+    var a = best(free, function (x) { return acctScore(c, x); });
+    if (a && best(clients, function (x) { return acctScore(x, a); }) === c) out[c.id] = a;
+  });
+  return out;
+}
 // Weekly rows loaded from a Meta pack (id "mcpw_...", dated the Monday) give way to live daily rows for the same client and week.
 function dedupeMeta(rows) {
   var daily = {};
@@ -1926,4 +1957,4 @@ function sampleCallAnalyserLogs(clients, today) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, mergeFormParts: mergeFormParts, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, cashfreeRefunds: cashfreeRefunds, cashfreeHtsRows: cashfreeHtsRows, refundToCheck: refundToCheck, clientNameMatch: clientNameMatch, cashfreeWaiting: cashfreeWaiting, cashfreeSuggestion: cashfreeSuggestion, sameCell: sameCell, rowChanges: rowChanges, planSave: planSave, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, DEPARTMENTS: DEPARTMENTS, DEFAULT_ACCESS: DEFAULT_ACCESS, DEPT_ROUTES: DEPT_ROUTES, DEPT_TABLES: DEPT_TABLES, accessMap: accessMap, deptOf: deptOf, deptLabel: deptLabel, canSeeRoute: canSeeRoute, homeRoute: homeRoute, canReadTable: canReadTable, canWriteTable: canWriteTable, dbForDept: dbForDept, withUs: withUs, delaySide: delaySide, teamUserFor: teamUserFor, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, dailyRowBlank: dailyRowBlank, mapGhlOpportunities: mapGhlOpportunities, ghlNotesField: ghlNotesField, preferGhlRows: preferGhlRows, htsMetaAccountId: htsMetaAccountId, GHL_DEFAULT_LOCATION_ID: GHL_DEFAULT_LOCATION_ID, GHL_DEFAULT_PIPELINE_ID: GHL_DEFAULT_PIPELINE_ID, HTS_META_ACCOUNT: HTS_META_ACCOUNT, CALL_ANALYSER_URL: CALL_ANALYSER_URL, leftProgram: leftProgram, usedAnalyserCodes: usedAnalyserCodes, newAnalyserCode: newAnalyserCode, ensureClientAnalyser: ensureClientAnalyser, analyserAccessState: analyserAccessState, checkClientAccess: checkClientAccess, analyserLogFromPayload: analyserLogFromPayload, analyserLogs: analyserLogs, clientPracticeStats: clientPracticeStats, groupPracticeStats: groupPracticeStats, sampleCallAnalyserLogs: sampleCallAnalyserLogs, sheetSafe: sheetSafe };
+if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, mergeFormParts: mergeFormParts, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, suggestAccounts: suggestAccounts, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, cashfreeRefunds: cashfreeRefunds, cashfreeHtsRows: cashfreeHtsRows, refundToCheck: refundToCheck, clientNameMatch: clientNameMatch, cashfreeWaiting: cashfreeWaiting, cashfreeSuggestion: cashfreeSuggestion, sameCell: sameCell, rowChanges: rowChanges, planSave: planSave, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, DEPARTMENTS: DEPARTMENTS, DEFAULT_ACCESS: DEFAULT_ACCESS, DEPT_ROUTES: DEPT_ROUTES, DEPT_TABLES: DEPT_TABLES, accessMap: accessMap, deptOf: deptOf, deptLabel: deptLabel, canSeeRoute: canSeeRoute, homeRoute: homeRoute, canReadTable: canReadTable, canWriteTable: canWriteTable, dbForDept: dbForDept, withUs: withUs, delaySide: delaySide, teamUserFor: teamUserFor, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, dailyRowBlank: dailyRowBlank, mapGhlOpportunities: mapGhlOpportunities, ghlNotesField: ghlNotesField, preferGhlRows: preferGhlRows, htsMetaAccountId: htsMetaAccountId, GHL_DEFAULT_LOCATION_ID: GHL_DEFAULT_LOCATION_ID, GHL_DEFAULT_PIPELINE_ID: GHL_DEFAULT_PIPELINE_ID, HTS_META_ACCOUNT: HTS_META_ACCOUNT, CALL_ANALYSER_URL: CALL_ANALYSER_URL, leftProgram: leftProgram, usedAnalyserCodes: usedAnalyserCodes, newAnalyserCode: newAnalyserCode, ensureClientAnalyser: ensureClientAnalyser, analyserAccessState: analyserAccessState, checkClientAccess: checkClientAccess, analyserLogFromPayload: analyserLogFromPayload, analyserLogs: analyserLogs, clientPracticeStats: clientPracticeStats, groupPracticeStats: groupPracticeStats, sampleCallAnalyserLogs: sampleCallAnalyserLogs, sheetSafe: sheetSafe };
