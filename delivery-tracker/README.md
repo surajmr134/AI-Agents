@@ -155,7 +155,7 @@ Google ignores capitals in tab names. If the Sheet already has a tab called "Pay
 
 ## Saving at the same time
 
-The page sends only the fields someone changed, with the values those fields had when it loaded them. If another person changed the same field meanwhile, the save is refused, the page says so and loads the latest version. Changes to different fields of one record are both kept. The timed jobs use the same lock as the page. This needs script version 8 or later; with an older script the page still works, but whole rows are written as before.
+The page sends only the fields someone changed, with the values those fields had when it loaded them. If another person changed the same field meanwhile, the save is refused, the page says so and loads the latest version. Changes to different fields of one record are both kept. The timed jobs use the same lock as the page. From script version 16, saving tokens and starting a sync don't wait for that lock, and the syncs write only the rows that changed, so they hold it briefly. When the lock is still taken, the page tries again up to three times. This needs script version 8 or later; with an older script the page still works, but whole rows are written as before.
 
 All settings are one cell. When someone changed a different setting meanwhile, or this browser's copy was old, the page loads the latest settings, puts only your change on top and saves again. If both sides changed the same setting, the Sheet's version stays and you get a message.
 

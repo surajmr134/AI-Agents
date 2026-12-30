@@ -2757,11 +2757,21 @@ async function persistAnalyserCodes() {
   });
   if (dirty.length) await saveRecs("clients", dirty);
 }
-async function api(body) { await synced(); return apiNow(body); }
+// The script works on one change at a time and gives up after 20 seconds of waiting, before doing anything: try again.
+async function api(body) {
+  await synced();
+  for (let tries = 1; ; tries++) {
+    try { return await apiNow(body); }
+    catch (e) { if (!e.busy || tries >= 3) throw e; toast("The Google Sheet is busy. Trying again…"); await new Promise((r) => setTimeout(r, 2000 * tries)); }
+  }
+}
 async function apiNow(body) {
   const r = await fetch(CONN.url, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(Object.assign({ key: CONN.key }, body)) });
   const j = await r.json();
-  if (!j.ok) throw new Error(j.error || "Request failed");
+  if (!j.ok) {
+    const busy = /lock timeout|holding the lock/i.test(j.error || "");
+    throw Object.assign(new Error(busy ? "The Google Sheet is busy with another update. Please try again in a minute." : j.error || "Request failed"), { busy });
+  }
   return j;
 }
 // The Apps Script asks for a new login once (its LOGIN_EPOCH changed): true for a browser still logged in from before.

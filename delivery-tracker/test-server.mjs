@@ -4,7 +4,7 @@ import { randomUUID, createHmac } from "node:crypto";
 import vm from "node:vm";
 
 class Sheet {
-  constructor(name) { this.name = name; this.d = []; }
+  constructor(name) { this.name = name; this.d = []; this.writes = 0; }
   getName() { return this.name; }
   getLastRow() { return this.d.length; }
   getDataRange() { return this.getRange(1, 1, Math.max(1, this.d.length), Math.max(1, this.getLastColumn())); }
@@ -13,10 +13,10 @@ class Sheet {
   deleteRow(n) { this.deleteRows(n, 1); }
   deleteRows(n, k) { this.d.splice(n - 1, k); }
   getRange(r, c, nr = 1, nc = 1) {
-    const d = this.d, me = {
+    const me2 = this, d = this.d, me = {
       getValues: () => Array.from({ length: nr }, (_, i) => Array.from({ length: nc }, (_, j) => (d[r - 1 + i] || [])[c - 1 + j] ?? "")),
       setValues(v) {
-        if (r < 1 || v.length !== nr || v.some((x) => x.length !== nc)) throw new Error("Bad range");
+        me2.writes++; if (r < 1 || v.length !== nr || v.some((x) => x.length !== nc)) throw new Error("Bad range");
         v.forEach((x, i) => { while (d.length < r + i) d.push([]); x.forEach((y, j) => { d[r - 1 + i][c - 1 + j] = y; }); });
         return me;
       },
@@ -59,6 +59,7 @@ export function makeServer(passcode = "secret-pass") {
     api: (b) => JSON.parse(env.doPost({ postData: { contents: JSON.stringify(b) } }).t),
     get: (key) => JSON.parse(env.doGet({ parameter: { key } }).t),
     sheet: (t, values) => { book.insertSheet(t).d = values.map((r) => r.slice()); },
+    writes: (t) => (sheets.get(t) || { writes: 0 }).writes,
     rows: (t) => { const s = sheets.get(t); if (!s) return []; return s.d.slice(1).map((r) => Object.fromEntries(s.d[0].map((k, i) => [k, r[i] ?? ""]))); },
   };
 }
