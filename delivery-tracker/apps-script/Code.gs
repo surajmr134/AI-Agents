@@ -2499,7 +2499,7 @@ function loadApi(key) {
       ok: true, data: data, me: me ? { id: me.id, name: me.name, dept: who.dept } : { id: "", name: "", dept: role === "full" ? "admin" : "" },
       logins: role === "full" ? Object.keys(loginStore()) : null, signups: role === "full" ? signupsForAdmin() : null, metaToken: !!P.META_TOKEN, cashfree: !!P.CASHFREE_CLIENT_ID,
       zoom: !!P.ZOOM_CLIENT_ID, ghl: !!P.GHL_API_TOKEN, teamKeys: teamKeys,
-      scriptVersion: 13, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
+      scriptVersion: 14, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
       ghlLocationId: P.GHL_LOCATION_ID || GHL_DEFAULT_LOCATION_ID,
       ghlPipelineId: P.GHL_PIPELINE_ID || GHL_DEFAULT_PIPELINE_ID,
       htsMetaAccount: "act_" + htsMetaAccountId(P.HTS_META_ACCOUNT || HTS_META_ACCOUNT),
@@ -2613,6 +2613,10 @@ function doPost(e) {
     if (b.action === "syncGHL") { lock.releaseLock(); return json({ ok: true, result: syncGHL() }); }
     if (b.action === "syncHtsMeta") { lock.releaseLock(); return json({ ok: true, result: syncHtsMeta(b.days) }); }
     if (b.action === "syncAllSources") { lock.releaseLock(); return json({ ok: true, result: syncAllSources() }); }
+    if (b.action === "getSavedKeys") {
+      if (role !== "full") throw new Error("Not allowed");
+      return json({ ok: true, keys: savedKeys() });
+    }
     if (b.action === "setSourceKeys") {
       if (role !== "full") throw new Error("Not allowed");
       return json({ ok: true, result: setSourceKeys(b.keys || {}) });
@@ -3158,6 +3162,12 @@ function markSync(which) {
   if (which === "sales") props().setProperty("LAST_SYNC_SALES", now);
   if (which === "all") props().setProperty("LAST_SYNC_ALL", now);
   return now;
+}
+// The saved keys, for the Settings page of an admin. Asked for only when Settings opens, so they are never part of the data
+// every login loads.
+function savedKeys() {
+  var P = props().getProperties();
+  return { ghlToken: P.GHL_API_TOKEN || "", metaToken: P.META_TOKEN || "", passcode: P.PASSCODE || "" };
 }
 function setSourceKeys(keys) {
   keys = keys || {};

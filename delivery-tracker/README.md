@@ -74,6 +74,10 @@ Each team member logs in with their **own name and password** and sees only thei
 
 The login page has a **Sign up** link: a full name, a department, a user name and a password, or a Google account and a department. A sign-up opens nothing by itself. It waits in **Settings → Team & access → Waiting for approval** (admins also see a notice on the Dashboard) until an admin checks the department (the one the person picked is filled in) and approves it, as a new person or as someone already on the team list. Requests are kept 30 days, 20 at most, in Script property `SIGNUPS`. Needs script version 9; with an older script the link stays hidden.
 
+### Saved keys in Settings
+
+The GHL token, the Sheet's Meta token and the team password stay in their boxes, hidden behind an eye button. The page asks for them (`getSavedKeys`) only when an admin opens Settings; the script refuses every other login. They are kept in memory, not in browser storage. Needs script version 14; with an older script the box is empty and says the key is saved.
+
 ### Sign everyone out once
 
 Change `LOGIN_EPOCH` in `src/server.gs.js`, rebuild, and deploy the new `Code.gs`. Everyone has to log in again the next time they open the page; accounts and passwords stay. The team password also stays the same, so change it in Settings if only admins should have it.

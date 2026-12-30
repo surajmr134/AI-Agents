@@ -25,7 +25,7 @@ let SETUP = null;
 function needsLogin() { return !!(CONN.url && !CONN.key); }
 // Who is logged in: {id, name, dept} from a personal login, or dept "admin" for the team password (the admin key).
 let ME = (() => { try { return JSON.parse(localStorage.getItem("dt_me") || "null"); } catch (e) { return null; } })();
-function setMe(me) { ME = me || null; try { if (ME) localStorage.setItem("dt_me", JSON.stringify(ME)); else localStorage.removeItem("dt_me"); } catch (e) {} }
+function setMe(me) { ME = me || null; if (!ME) SAVED_KEYS = null; try { if (ME) localStorage.setItem("dt_me", JSON.stringify(ME)); else localStorage.removeItem("dt_me"); } catch (e) {} }
 // Data kept in this browser only (no Sheet) has no logins: everything is open, as before.
 function myDept() { return !isSheet() ? "admin" : (ME && ME.dept) || "admin"; }
 function isAdmin() { return myDept() === "admin"; }
@@ -338,7 +338,7 @@ function render() {
   const keepFoundation = r.name === "foundation" && !!$app.querySelector("iframe[data-fb]");
   if (!keepFoundation) {
     $app.classList.toggle("still", !!render.keepScroll);
-    try { CLIENT_IDX = new Map(); ID_IDX = null; const html = (ROUTES[r.name] || pageDashboard)(r.arg); CLIENT_IDX = null; $app.innerHTML = html; if (r.name === "settings") addEyes($app); }
+    try { CLIENT_IDX = new Map(); ID_IDX = null; const html = (ROUTES[r.name] || pageDashboard)(r.arg); CLIENT_IDX = null; $app.innerHTML = html; addEyes($app); if (r.name === "settings") fillSavedKeys(); }
     catch (e) { console.error(e); $app.innerHTML = `<div class="error">Something went wrong on this page: ${h(e.message)}</div>`; }
     finally { CLIENT_IDX = ID_IDX = null; }
   }
@@ -349,7 +349,7 @@ function render() {
 function rerender() { render.keepScroll = true; render(); }
 // For updates that arrive by themselves (Sheet refresh, form, Meta): redraw only when nobody is typing or in a form.
 function softRerender() {
-  const a = document.activeElement, busy = document.querySelector(".modal-bg") || (a && a !== document.body && $app.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
+  const a = document.activeElement, busy = document.querySelector(".modal-bg") || unsavedSettings() || (a && a !== document.body && $app.contains(a) && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));
   if (busy) { softRerender.pending = true; return; }
   softRerender.pending = false; rerender();
 }
@@ -357,17 +357,31 @@ window.addEventListener("hashchange", () => { if (DD.open) closeDetail(); render
 
 // ====================== modal forms ======================
 // fields: {k, label, type: text|email|number|date|select|textarea|checkbox, options:[[v,l]], full, help, req}
-// The eye button that shows or hides what is typed. Saved keys and tokens don't get one.
+// The eye button that shows or hides what is in a password or key box.
 const EYE = '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 4l16 16"/></svg>';
 function addEyes(root) {
   root.querySelectorAll('input[type="password"]').forEach((inp) => {
-    if (/^(m_token|k_|f_key)/.test(inp.id) || inp.parentNode.className === "pw-box") return;
+    if (inp.parentNode.className === "pw-box") return;
     const box = document.createElement("span"), b = document.createElement("button");
     box.className = "pw-box"; b.type = "button"; b.className = "pw-eye"; b.innerHTML = EYE; b.setAttribute("aria-label", "Show password");
     inp.replaceWith(box); box.append(inp, b);
     b.onclick = () => { const show = inp.type === "password"; inp.type = show ? "text" : "password"; b.classList.toggle("on", show); b.setAttribute("aria-label", show ? "Hide password" : "Show password"); inp.focus(); };
   });
 }
+// Settings, admins only: the saved keys stay in their boxes, hidden behind the eye. Kept in memory, never in browser storage.
+let SAVED_KEYS = null;
+async function fillSavedKeys() {
+  if (!isSheet() || !isAdmin() || SCRIPT_VERSION < 14) return;
+  const put = () => SAVED_KEYS && [["k_ghlToken", "ghlToken"], ["k_metaToken", "metaToken"], ["c_key", "passcode"]].forEach(([id, k]) => {
+    const el = document.getElementById(id); if (el && el.value === el.defaultValue) el.value = el.defaultValue = SAVED_KEYS[k] || "";
+  });
+  put();
+  if (SAVED_KEYS && Date.now() - SAVED_KEYS.at < 60e3) return;
+  const login = CONN.key;
+  try { const r = await apiNow({ action: "getSavedKeys" }); if (CONN.key !== login) return; SAVED_KEYS = Object.assign({ at: Date.now() }, r.keys); put(); } catch (e) { /* the boxes say that a key is saved */ }
+}
+// Something typed in Settings that isn't saved yet: a refresh that arrives by itself must not wipe it.
+function unsavedSettings() { return route().name === "settings" && [...$app.querySelectorAll("input")].some((i) => i.type !== "checkbox" && i.value !== i.defaultValue); }
 function openForm(title, fields, values, onSave, opts) {
   opts = opts || {};
   values = values || {};
@@ -2511,12 +2525,12 @@ function pageSettings() {
     <p class="muted small">Status: ${metaToken() ? '<b class="ok">Connected</b> in this browser' : "<b>Not connected</b>"}. The Meta token and each client's ad account are set up on the Meta integration page.</p>
     <div class="row" style="margin-top:14px"><button class="primary" onclick="location.hash='#/meta-connect'">Open Meta integration</button></div></div>
   <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">HTS data sources</h2>
-    <p class="muted small">Tokens stay in Apps Script Script properties, never in this repo or the Sheet. Leave a token blank to keep the one already saved. GHL location <b>SRJJM Creations PVT LTD</b> and pipeline <b>HTS | ₹199 Strategy Call Booking Funnel</b> are the defaults. Meta HTS sync is locked to <b>act_852524426835843</b>.</p>
+    <p class="muted small">Tokens stay in Apps Script Script properties, never in this repo or the Sheet. Saved tokens stay in their boxes and only admins can see them. An empty box keeps the saved token. GHL location <b>SRJJM Creations PVT LTD</b> and pipeline <b>HTS | ₹199 Strategy Call Booking Funnel</b> are the defaults. Meta HTS sync is locked to <b>act_852524426835843</b>.</p>
     <div class="kv">
-      <label><b>GHL API token</b><div class="help">${isSheet() ? (GHL ? "A token is already saved on the Sheet." : "Not saved yet.") : "Connect the Google Sheet first."} Private Integration token with opportunities.readonly.</div></label><input type="password" id="k_ghlToken" placeholder="${GHL ? "saved · paste a new token to replace" : "paste GHL token"}" autocomplete="off">
+      <label><b>GHL API token</b><div class="help">${isSheet() ? (GHL ? "Saved. Press the eye to see it." : "Not saved yet.") : "Connect the Google Sheet first."} Private Integration token with opportunities.readonly.</div></label><input type="password" id="k_ghlToken" placeholder="${GHL ? "saved · paste a new token to replace" : "paste GHL token"}" autocomplete="off">
       <label><b>GHL Location ID</b></label><input type="text" id="k_ghlLocationId" value="${h(SOURCE_META.ghlLocationId || S.ghlLocationId || DEFAULT_SETTINGS.ghlLocationId)}">
       <label><b>GHL Pipeline ID</b></label><input type="text" id="k_ghlPipelineId" value="${h(SOURCE_META.ghlPipelineId || S.ghlPipelineId || DEFAULT_SETTINGS.ghlPipelineId)}">
-      <label><b>Meta token (Sheet sync)</b><div class="help">${META_TOKEN ? "A META_TOKEN is already saved on the Sheet." : "Needed for hourly HTS ads sync."}</div></label><input type="password" id="k_metaToken" placeholder="${META_TOKEN ? "saved · paste a new token to replace" : "paste Meta system-user token"}" autocomplete="off">
+      <label><b>Meta token (Sheet sync)</b><div class="help">${META_TOKEN ? "Saved. Press the eye to see it." : "Needed for hourly HTS ads sync."}</div></label><input type="password" id="k_metaToken" placeholder="${META_TOKEN ? "saved · paste a new token to replace" : "paste Meta system-user token"}" autocomplete="off">
       <label><b>HTS Sales Tracker Sheet ID</b></label><input type="text" id="k_salesSheetId" value="${h(S.salesSheetId || DEFAULT_SETTINGS.salesSheetId)}">
     </div>
     <div class="row" style="margin-top:14px">${isSheet() ? `<button class="primary" onclick="saveSourceKeys()">Save source keys</button><button onclick="syncAllNow()">Sync All Now</button>` : `<span class="muted small">Connect the Google Sheet to save these keys on the script.</span>`}</div></div>
@@ -2879,6 +2893,7 @@ async function changeTeamPassword() {
   if (!confirm("Change the team password? Everyone else will be asked for the new one next time they open the tracker.")) return;
   let j; try { j = await api({ action: "setPasscode", passcode: a }); } catch (e) { return toast(/unknown action/i.test(e.message) ? "The Sheet is running the old script. Paste the new Code.gs and deploy a new version first." : e.message, true); }
   if (j.token) CONN.key = j.token; else if (!(ME && ME.id)) CONN.key = a;
+  if (SAVED_KEYS) SAVED_KEYS.passcode = a;
   WEAK_PASSCODE = false; localStorage.setItem("dt_conn", JSON.stringify(CONN)); toast("Team password changed"); rerender();
 }
 function logout() {
@@ -2887,7 +2902,8 @@ function logout() {
   forgetSharedKeys(); CONN.key = ""; localStorage.setItem("dt_conn", JSON.stringify(CONN)); setMe(null); delCache(); DB = emptyDb(); normalise(); render();
 }
 async function connectSheet() {
-  const url = document.getElementById("c_url").value.trim(), typed = document.getElementById("c_key").value.trim();
+  const url = document.getElementById("c_url").value.trim(), box = document.getElementById("c_key").value.trim();
+  const typed = url === CONN.url && CONN.key && SAVED_KEYS && box === SAVED_KEYS.passcode ? "" : box; // the saved password, not a new one: keep this login
   let key = typed || (url === CONN.url ? CONN.key : "");
   if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) return toast("That doesn't look like an Apps Script web app URL", true);
   try { if (typed) key = await teamToken(url, typed); GET_ONLY = false; LAST_LOAD = null; const j = await fetchAll(url, key); if (!j.ok) throw new Error(j.error); }
@@ -2917,6 +2933,7 @@ async function saveSourceKeys() {
   try {
     const r = await api({ action: "setSourceKeys", keys });
     GHL = !!(r.result && r.result.ghl); META_TOKEN = !!(r.result && r.result.meta) || META_TOKEN;
+    if (SAVED_KEYS) ["ghlToken", "metaToken"].forEach((k) => { if (keys[k].trim()) SAVED_KEYS[k] = keys[k].trim(); });
     toast("Source keys saved on the Sheet script"); rerender();
   } catch (e) {
     if (/unknown action/i.test(e.message)) { SCRIPT_OUTDATED = true; return toast("Paste the new Code.gs, deploy a New version, then run setup.", true); }
