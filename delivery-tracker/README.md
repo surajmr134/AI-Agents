@@ -76,7 +76,7 @@ The login page has a **Sign up** link: a full name, a department, a user name an
 
 ### Saved keys in Settings
 
-The GHL token, the Sheet's Meta token and the team password stay in their boxes, hidden behind an eye button. The page asks for them (`getSavedKeys`) only when an admin opens Settings; the script refuses every other login. They are kept in memory, not in browser storage. Needs script version 14; with an older script the box is empty and says the key is saved.
+The GHL token and the Sheet's Meta token are shown in their boxes, and the team password behind an eye button. Meta integration shows the Sheet's Meta token when the browser has none of its own. The page asks for them (`getSavedKeys`) only for an admin; the script refuses every other login. They are kept in memory, not in browser storage. If the script doesn't answer, the page tries three times and then says the keys couldn't be loaded, with a **Try again** button. Needs script version 14.
 
 ### Sign everyone out once
 
