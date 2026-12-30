@@ -7,10 +7,16 @@ const TABLE_NAMES = Object.keys(SCHEMA);
 let DB = emptyDb();
 let S = mergeSettings(null);
 let CONN = JSON.parse(localStorage.getItem("dt_conn") || "{}"); // {url, key}
+// The team's own Apps Script web app (public: the data is behind the logins). On the live site, the plain address opens its
+// login page, so nobody needs a special link. After a new deployment with a new URL: change TEAM_URL and add the start of
+// the previous URL to OLD_URLS, and every browser moves over by itself.
+const TEAM_URL = location.hostname === "surajmr134.github.io" ? "https://script.google.com/macros/s/AKfycbyKbmK_AbjqrjFcf4n4ie2cMNWM8drFOcocoVRBKyRtnH4P4DnmALShDJWQ1CSwpPsp/exec" : "";
+const OLD_URLS = ["https://script.google.com/macros/s/AKfycbx8WW"];
+const currentUrl = (url) => (TEAM_URL && OLD_URLS.some((o) => url.startsWith(o)) ? TEAM_URL : url);
 // Team link: ...#join=<web app URL>. Saves the Sheet's address in this browser; the person then only types the team password.
 (function joinFromLink() {
   const m = location.hash.match(/^#join=(.+)$/); if (!m) return;
-  const url = decodeURIComponent(m[1]);
+  const url = currentUrl(decodeURIComponent(m[1]));
   if (/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) { CONN = { url, key: CONN.url === url ? CONN.key : "" }; localStorage.setItem("dt_conn", JSON.stringify(CONN)); }
   history.replaceState(null, "", location.pathname + "#/");
 })();
@@ -22,6 +28,14 @@ let SETUP = null;
   if (/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) { CONN = { url, key: "" }; localStorage.setItem("dt_conn", JSON.stringify(CONN)); SETUP = { token: m[1] }; }
   history.replaceState(null, "", location.pathname + "#/");
 })();
+(function useTeamUrl() {
+  if (!TEAM_URL || SETUP) return;
+  // a login for the old script doesn't work on the new one: log in or sign up again
+  if (CONN.url && currentUrl(CONN.url) !== CONN.url) { CONN = { url: TEAM_URL, key: "" }; localStorage.setItem("dt_conn", JSON.stringify(CONN)); localStorage.removeItem("dt_me"); setTimeout(() => delCache(), 0); }
+  // not for someone who pressed Disconnect or keeps their data in this browser only
+  if (!CONN.url && !["dt_disconnected", "dt_local_ok", "dt_db", "dt_db_idb"].some((k) => localStorage.getItem(k))) CONN = { url: TEAM_URL, key: "" };
+})();
+function openTeamLogin() { CONN = { url: TEAM_URL, key: "" }; localStorage.setItem("dt_conn", JSON.stringify(CONN)); localStorage.removeItem("dt_disconnected"); location.hash = "#/"; render(); }
 function needsLogin() { return !!(CONN.url && !CONN.key); }
 // Who is logged in: {id, name, dept} from a personal login, or dept "admin" for the team password (the admin key).
 let ME = (() => { try { return JSON.parse(localStorage.getItem("dt_me") || "null"); } catch (e) { return null; } })();
@@ -2894,7 +2908,7 @@ async function removeUserLogin(uid) {
   const r = await api({ action: "removeUserLogin", userId: uid }); LOGINS = r.logins || LOGINS; toast("Login removed"); rerender();
 }
 function pageNoLink() {
-  return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>Open your invite link</h1><p class="muted">To get in, open the invite email an admin sent you and press the link in it. No invite? Open the team link once (it ends in <code>#join=…</code>), then log in or sign up.</p>
+  return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>Open your invite link</h1><p class="muted">To get in, open the invite email an admin sent you and press the link in it. No invite? Open the team link once (it ends in <code>#join=…</code>), then log in or sign up.</p>${TEAM_URL ? `<button class="primary wide" onclick="openTeamLogin()">Log in to the team tracker</button>` : ""}
   <p class="auth-foot"><a href="javascript:void 0" onclick="localStorage.setItem('dt_local_ok','1');render()">Use the tracker on this browser only</a> · <a href="#/settings">Settings</a></p></div></div>`;
 }
 // The team password is swapped for a login token, so this browser never keeps the password itself. An Apps Script older
@@ -2961,7 +2975,7 @@ async function shareKeys(off) {
   toast(off ? "Keys no longer shared" : "Keys shared: team browsers pick them up next time they open the tracker"); rerender();
 }
 function keysLine(k) { return [["Meta token", k.metaToken], ["Onboarding form sync", k.formSyncUrl], ["Claude API key (Build foundation)", k.claudeKey]].map(([n, v]) => `${v ? "✓" : "✗"} ${n}`).join(" · "); }
-function teamLink() { return location.origin + location.pathname + "#join=" + encodeURIComponent(CONN.url); }
+function teamLink() { return location.origin + location.pathname + (CONN.url === TEAM_URL ? "" : "#join=" + encodeURIComponent(CONN.url)); }
 async function copyTeamLink() { try { await navigator.clipboard.writeText(teamLink()); toast("Team link copied. Send it to your team with the password."); } catch (e) { prompt("Copy this link:", teamLink()); } }
 async function changeTeamPassword() {
   const a = document.getElementById("tp_new").value.trim(), b = document.getElementById("tp_new2").value.trim();
@@ -2988,7 +3002,7 @@ async function connectSheet() {
   FRESH_LOGIN = true; CONN = { url, key }; localStorage.setItem("dt_conn", JSON.stringify(CONN));
   await loadAll(); render(); toast("Connected to the Google Sheet");
 }
-function disconnectSheet() { if (!confirm("Disconnect? The page will go back to data saved in this browser.")) return; forgetSharedKeys(); CONN = {}; localStorage.removeItem("dt_conn"); loadAll().then(render); }
+function disconnectSheet() { if (!confirm("Disconnect? The page will go back to data saved in this browser.")) return; forgetSharedKeys(); CONN = {}; localStorage.removeItem("dt_conn"); localStorage.setItem("dt_disconnected", "1"); loadAll().then(render); }
 async function pushLocalToSheet() {
   const local = (await readLocal("dt_db")) || {};
   if (!confirm("Copy everything saved in this browser into the Google Sheet? Records with the same id are overwritten.")) return;

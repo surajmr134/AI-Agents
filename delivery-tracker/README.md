@@ -46,7 +46,7 @@ Only the person who created a web-app deployment can update it. If the Sheet bel
 2. Go to **script.google.com → New project**, name it (e.g. "HT Tracker"), paste the whole of `Code.gs`, save.
 3. **Project Settings** → Time zone **India Standard Time**, then **Script properties → Add**: `SHEET_ID` = the Sheet's ID (the long part of its URL between `/d/` and `/edit`). Add your other keys here too (Zoom, Cashfree), since a new project starts with none.
 4. Run **`setup`** and approve. There's no "Delivery Tracker" menu in the Sheet in this mode; use the tracker's buttons instead, and **View → Logs** (or run `showPasscode`) to see the passcode.
-5. **Deploy → New deployment → Web app** (Execute as **Me**, access **Anyone**). This gives a **new web app URL**: reconnect in Settings → Connection, then copy a fresh team link from Settings → Team access and re-share your keys there.
+5. **Deploy → New deployment → Web app** (Execute as **Me**, access **Anyone**). This gives a **new web app URL**: reconnect in Settings → Connection, then copy a fresh team link from Settings → Team access and re-share your keys there. On the live site, change `TEAM_URL` in `src/app.js` too and add the start of the old URL to `OLD_URLS`: then the plain tracker address keeps working for everyone.
 
 After changing `Code.gs` later: paste the new version, then **Deploy → Manage deployments → Edit → Version: New version → Deploy** (the URL stays the same).
 
