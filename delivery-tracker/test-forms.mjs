@@ -5,7 +5,7 @@ import vm from "node:vm";
 const read = (f) => readFileSync(new URL(f, import.meta.url), "utf8");
 
 const LIMIT = 30000, TYPES = { TEXT: 0, PARAGRAPH_TEXT: 1, MULTIPLE_CHOICE: 2, CHECKBOX: 4, SCALE: 5, SECTION_HEADER: 6, PAGE_BREAK: 8 };
-const forms = new Map(), books = new Map(), store = {}, triggers = [], logs = [];
+const forms = new Map(), books = new Map(), store = {}, triggers = [], logs = [], locked = new Set();
 let seq = 1, clock = 0;
 class Item {
   constructor(form, type, o = {}) { Object.assign(this, { form, type, id: seq++, title: "", help: "", required: false, options: [] }, o); }
@@ -35,7 +35,7 @@ class Sheet {
   getLastRow() { return this.rows.length; } getLastColumn() { return Math.max(...this.rows.map((r) => r.length)); } deleteRow(n) { this.rows.splice(n - 1, 1); }
   getRange(r, c, n) { return { getValues: () => this.rows.slice(r - 1, r - 1 + n), setValues: (v) => this.rows.push(...v) }; }
 }
-class Book { constructor(id) { this.id = id; this.sheets = []; books.set(id, this); } getSheets() { return this.sheets; } getSheetByName(n) { return this.sheets.find((s) => s.name === n) || null; } getNumSheets() { return this.sheets.length; } insertSheet(n) { const s = new Sheet(n); s.rows = []; this.sheets.push(s); return s; } }
+class Book { constructor(id) { this.id = id; this.sheets = []; books.set(id, this); } getSheets() { return this.sheets; } getSheetByName(n) { return this.sheets.find((s) => s.name === n) || null; } getNumSheets() { return this.sheets.length; } insertSheet(n) { const s = new Sheet(n); s.rows = []; this.sheets.push(s); return s; } deleteSheet(s) { this.sheets.splice(this.sheets.indexOf(s), 1); } }
 const reply = (body, code = 200) => ({ getContentText: () => body, getResponseCode: () => code });
 const env = {
   JSON, Math, String, encodeURIComponent, Error, Date: class extends Date { static now() { return clock; } },
@@ -46,7 +46,7 @@ const env = {
   FormApp: { ItemType: Object.fromEntries(Object.keys(TYPES).map((k) => [k, k])), DestinationType: { SPREADSHEET: 1 }, create: (t) => new Form(t),
     openById: (id) => { if (!forms.has(id)) throw new Error("no form " + id); return forms.get(id); }, createTextValidation: () => ({ requireTextIsEmail: () => ({ build: () => 1 }) }) },
   DriveApp: { getFileById: (id) => ({ makeCopy: () => { const s = forms.get(id), f = new Form(s.title); f.desc = s.desc; f.items = s.items.map((i) => new Item(f, i.type, { title: i.title, help: i.help, required: i.required, options: i.options })); return f; } }) },
-  SpreadsheetApp: { flush() {}, openById: (id) => books.get(id) },
+  SpreadsheetApp: { flush() {}, openById: (id) => { if (locked.has(id)) throw new Error("no access"); return books.get(id); }, create: () => { const b = new Book("own" + seq++); return { getId: () => b.id }; } },
   UrlFetchApp: { fetch: (url, o = {}) => {
     if (/googleapis/.test(url)) return reply("{}");
     const f = forms.get(url.match(/\/e\/([^/]+)/)[1]);
@@ -97,4 +97,13 @@ assert.deepEqual(parts.map((f) => f.responses.length), [1, 0, 0, 0], "test entri
 for (const f of [parts[1], parts[2]]) assert.equal(f.items.filter((i) => /Google Drive or Google Doc link/.test(i.title) && /Anyone with the link can view/.test(i.help)).length, 1);
 assert.ok(logs.some((l) => /oversized.*refused/.test(l)));
 assert.ok(books.get("sheet1").getSheetByName("Form setup log"));
+assert.equal(books.get("sheet1").getSheetByName("Form setup check"), null, "the access check leaves nothing behind");
+
+// The current form's Sheet belongs to someone else: the 4 forms get their own new Sheet.
+delete store.OB_STATE; delete store.FORM_PARTS; locked.add("sheet1");
+const untouched = books.get("sheet1").sheets.length;
+let again = 0; do { triggers.length = 0; const at = clock; env.buildOnboardingForms(); clock = at + 300e3; } while (triggers.length && ++again < 9);
+assert.ok(store.FORM_PARTS, logs.join("\n"));
+const dests = new Set(store.FORM_PARTS.split(",").map((id) => forms.get(id).dest));
+assert.equal(dests.size, 1); assert.match([...dests][0], /^own/); assert.equal(books.get("sheet1").sheets.length, untouched);
 console.log(`form split tests passed (${runs} run${runs > 1 ? "s" : ""})`);
