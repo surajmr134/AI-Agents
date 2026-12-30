@@ -306,3 +306,7 @@ summary:hover { color: var(--heading); }
   .search input { width: 160px; }
 }
 .step #viewer > h1:first-child { display: none; }
+.pw-box { position: relative; display: block; }
+.pw-box input { width: 100%; padding-right: 44px; }
+.pw-eye, .pw-eye:hover { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; background: none; box-shadow: none; color: var(--muted); }
+.pw-eye.on .slash { display: none; }

@@ -100,3 +100,14 @@ console.log("sign-out tests passed");
   assert.deepEqual([p.load.me.dept, p.load.data.clients.length, p.load.data.hts_sales.length, p.load.logins, p.load.signups], ["sales", 0, 1, null, null]);
   console.log("login-with-data tests passed");
 }
+
+// saved keys: only an admin login gets them, and they are not part of what a login loads
+admin({ action: "setSourceKeys", keys: { ghlToken: " ghl-1 ", metaToken: "meta-1" } });
+assert.deepEqual(admin({ action: "getSavedKeys" }).keys, { ghlToken: "ghl-1", metaToken: "meta-1", passcode: KEY });
+admin({ action: "setSourceKeys", keys: { ghlToken: "", metaToken: "meta-2" } });
+assert.deepEqual(admin({ action: "getSavedKeys" }).keys, { ghlToken: "ghl-1", metaToken: "meta-2", passcode: KEY });
+r = api({ action: "login", user: "asha", password: "longenough" });
+assert.equal(api({ key: r.token, action: "getSavedKeys" }).error, "Not allowed for your login");
+assert.equal(api({ action: "getSavedKeys" }).ok, false);
+assert.ok(!/ghl-1|meta-2/.test(JSON.stringify([get(KEY), get(r.token)])));
+console.log("saved key tests passed");

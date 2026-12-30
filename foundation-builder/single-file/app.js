@@ -1156,7 +1156,17 @@ async function autoSync() {
 setInterval(autoSync, 5 * 60 * 1000);
 
 // ============================================================ router
-const h = (html) => { $app.innerHTML = html; };
+const h = (html) => { $app.innerHTML = html; addEyes(); };
+// An eye button on every key box shows or hides what is in it.
+const EYE = '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path class="slash" d="M4 4l16 16"/></svg>';
+function addEyes() {
+  $app.querySelectorAll('input[type="password"]').forEach((inp) => {
+    const box = document.createElement("span"), b = document.createElement("button");
+    box.className = "pw-box"; b.type = "button"; b.className = "pw-eye"; b.innerHTML = EYE; b.setAttribute("aria-label", "Show key");
+    inp.replaceWith(box); box.append(inp, b);
+    b.onclick = () => { const show = inp.type === "password"; inp.type = show ? "text" : "password"; b.classList.toggle("on", show); b.setAttribute("aria-label", show ? "Hide key" : "Show key"); inp.focus(); };
+  });
+}
 let viewCleanup = null;
 let navDepth = 0; // in-app pages visited, so "Back" only goes back inside the tool
 window.addEventListener("hashchange", () => { navDepth++; route(); });
