@@ -58,6 +58,7 @@ export function makeServer(passcode = "secret-pass") {
     call: (f, ...a) => env[f](...a),
     api: (b) => JSON.parse(env.doPost({ postData: { contents: JSON.stringify(b) } }).t),
     get: (key) => JSON.parse(env.doGet({ parameter: { key } }).t),
+    sheet: (t, values) => { book.insertSheet(t).d = values.map((r) => r.slice()); },
     rows: (t) => { const s = sheets.get(t); if (!s) return []; return s.d.slice(1).map((r) => Object.fromEntries(s.d[0].map((k, i) => [k, r[i] ?? ""]))); },
   };
 }

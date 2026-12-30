@@ -114,12 +114,18 @@ function sheetFor(t) {
   return sh;
 }
 function headers(sh) { return sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0].map(String); }
+// The column with the record ids. Google ignores capitals in tab names, so in the live Sheet the "payments" and "settings"
+// tables share a tab with the team's own Payments and Settings lists: their id column is not the first one, and the
+// team's own rows have no id (Settings: other text) there.
+function idColumn(h) { return Math.max(0, h.indexOf("id")); }
 function readTable(t) {
   var sh = sheetFor(t);
   var all = sh.getDataRange().getValues(); // one call to Google for the whole table
   if (all.length < 2) return [];
-  var h = all.shift().map(String);
-  return all.filter(function (r) { return r[0] !== ""; }).map(function (r) {
+  var h = all.shift().map(String), idc = idColumn(h);
+  // An id that is in the tab twice counts once: the last copy, which is also the one saveRows_ writes to.
+  var lastAt = {}; all.forEach(function (r, i) { lastAt[String(r[idc])] = i; });
+  return all.filter(function (r, i) { return r[idc] !== "" && lastAt[String(r[idc])] === i && (t !== "settings" || r[idc] === "main"); }).map(function (r) {
     var o = {}; h.forEach(function (k, i) { o[k] = r[i] instanceof Date ? normDate(r[i]) : r[i]; }); return o;
   });
 }
@@ -143,8 +149,8 @@ function saveRows_(t, recs, was, atomic) {
   var h = headers(sh);
   var missing = SCHEMA[t].filter(function (c) { return h.indexOf(c) < 0; });
   if (missing.length) { sh.getRange(1, h.length + 1, 1, missing.length).setValues([missing]).setFontWeight("bold").setBackground("#14172f").setFontColor("#ffffff"); h = h.concat(missing); }
-  var last = sh.getLastRow(), first = last + 1, idCol = Math.max(0, h.indexOf("id"));
-  var rows = last > 1 ? sh.getRange(2, 1, last - 1, was ? h.length : 1).getValues() : [];
+  var last = sh.getLastRow(), first = last + 1, idCol = idColumn(h);
+  var rows = last > 1 ? (was ? sh.getRange(2, 1, last - 1, h.length) : sh.getRange(2, idCol + 1, last - 1, 1)).getValues() : [];
   var index = {}; rows.forEach(function (r, i) { index[String(r[was ? idCol : 0])] = i; });
   var appends = [], added = {}, touched = {};
   recs.forEach(function (rec, i) {
@@ -187,8 +193,8 @@ function deleteRowsWhere_(t, keep) {
   var hd = headers(sh), vals = sh.getRange(2, 1, last - 1, hd.length).getValues(), n = 0;
   for (var i = vals.length - 1; i >= 0; i--) {
     var o = {}; hd.forEach(function (k, c) { o[k] = vals[i][c]; });
-    if (keep(o)) continue;
-    var j = i; while (j > 0) { var o2 = {}; hd.forEach(function (k, c) { o2[k] = vals[j - 1][c]; }); if (keep(o2)) break; j--; }
+    if (blank(o.id) || keep(o)) continue; // a row without an id is not ours
+    var j = i; while (j > 0) { var o2 = {}; hd.forEach(function (k, c) { o2[k] = vals[j - 1][c]; }); if (blank(o2.id) || keep(o2)) break; j--; }
     sh.deleteRows(j + 2, i - j + 1); n += i - j + 1; i = j;
   }
   return n;
@@ -196,7 +202,8 @@ function deleteRowsWhere_(t, keep) {
 function deleteRowAt(t, id) { withLock(function () { deleteRowAt_(t, id); }); }
 function deleteRowAt_(t, id) {
   var sh = sheetFor(t); var last = sh.getLastRow(); if (last < 2) return;
-  var ids = sh.getRange(2, 1, last - 1, 1).getValues();
+  if (blank(id)) return;
+  var ids = sh.getRange(2, idColumn(headers(sh)) + 1, last - 1, 1).getValues();
   for (var i = ids.length - 1; i >= 0; i--) if (String(ids[i][0]) === String(id)) sh.deleteRow(i + 2);
 }
 
@@ -571,7 +578,7 @@ function loadApi(key) {
       ok: true, data: data, me: me ? { id: me.id, name: me.name, dept: who.dept } : { id: "", name: "", dept: role === "full" ? "admin" : "" },
       logins: role === "full" ? Object.keys(loginStore()) : null, signups: role === "full" ? signupsForAdmin() : null, metaToken: !!P.META_TOKEN, cashfree: !!P.CASHFREE_CLIENT_ID,
       zoom: !!P.ZOOM_CLIENT_ID, ghl: !!P.GHL_API_TOKEN, teamKeys: teamKeys,
-      scriptVersion: 14, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
+      scriptVersion: 15, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
       ghlLocationId: P.GHL_LOCATION_ID || GHL_DEFAULT_LOCATION_ID,
       ghlPipelineId: P.GHL_PIPELINE_ID || GHL_DEFAULT_PIPELINE_ID,
       htsMetaAccount: "act_" + htsMetaAccountId(P.HTS_META_ACCOUNT || HTS_META_ACCOUNT),

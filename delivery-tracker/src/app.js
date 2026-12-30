@@ -1615,13 +1615,6 @@ async function metaPull(opts) {
 }
 // pull automatically when the tracker opens, at most every 3 hours
 function metaAutoPull() { if (needsLogin() || !canSave("meta") || !canSave("clients")) return; if (metaToken() && (!metaLastPull() || Date.now() - Date.parse(metaLastPull()) > 3 * 3600e3)) metaPull({ quiet: true }); }
-function normAcctName(s) { return normName(s).replace(/\b(ad|ads|account|new|read only|the|x|ht syndicate|hts)\b/g, " ").replace(/\s+/g, " ").trim(); }
-function suggestAccount(c) {
-  const n = normAcctName(c.name + " " + (c.business || ""));
-  let best = null, score = 0;
-  META_ACCOUNTS.forEach((a) => { const words = (normAcctName(a.name) + " " + normAcctName(a.biz)).split(" ").filter((w) => w.length > 2); const hit = words.filter((w) => n.includes(w)).length; if (hit > score) { score = hit; best = a; } });
-  return score ? best : null;
-}
 async function linkAccount(cid, acct) {
   const c = clientById(cid); if (!c) return;
   const v = acct ? normAcct(String(acct).replace(/[^0-9a-z_]/gi, "")) : "";
@@ -1647,12 +1640,13 @@ function importMetaPack() {
     localStorage.setItem("dt_meta_accounts", JSON.stringify(META_ACCOUNTS));
     const cl = DB.clients.filter((c) => !leftProgram(c));
     const recent = addDays(TODAY, -45);
-    const taken = {};
+    const taken = {}, packSugs = {};
+    const sugByClient = suggestAccounts(cl, pack.accounts, metaTaken()); Object.keys(sugByClient).forEach((cid) => (packSugs[sugByClient[cid].id] = cid));
     const fields = pack.accounts.map((a) => {
       const spend = a.weeks.reduce((t, w) => t + num(w[1]), 0);
       const linked = cl.find((c) => c.adAccountId && "act_" + String(c.adAccountId).replace(/^act_/, "") === a.id);
       let def = linked ? linked.id : "";
-      if (!def) { const n = (normAcctName(a.name) + " " + normAcctName(a.biz)).split(" ").filter((w) => w.length > 2); let best = 0; cl.filter((c) => !c.adAccountId && !taken[c.id]).forEach((c) => { const cn = normAcctName(c.name + " " + (c.business || "")).split(" "); const hit = n.filter((w) => cn.includes(w)).length; if (hit > best) { best = hit; def = c.id; } }); }
+      if (!def && packSugs[a.id]) def = packSugs[a.id];
       if (def) taken[def] = true;
       if (!def && a.weeks.some((w) => w[0] >= recent && num(w[1]) > 0)) def = "__new";
       return { k: a.id, label: a.name + (a.biz && a.biz !== a.name ? " · " + a.biz : ""), type: "select", def, help: `${fmtMoney(spend)} spent in ${a.weeks.length} weeks with ads`, options: [["", "Skip"], ["__new", "Add as a new client"]].concat(cl.map((c) => [c.id, c.name])) };
@@ -1703,16 +1697,9 @@ const metaErrors = () => { try { return JSON.parse(localStorage.getItem("dt_meta
 const META_ACCT_STATUS = { 2: "Disabled", 3: "Payment due", 7: "Under review", 8: "Pending settlement", 9: "Grace period", 100: "Closing", 101: "Closed" };
 // Ad account IDs already linked to a (non-churned) client: { act_…: [client names] }
 function metaTaken() { const t = {}; DB.clients.forEach((c) => { const a = normAcct(c.adAccountId); if (a && !leftProgram(c)) (t[a] = t[a] || []).push(c.name); }); return t; }
-// Best name match among ad accounts not linked to anyone yet.
-function suggestFreeAccount(c, taken) {
-  const n = normAcctName(c.name + " " + (c.business || ""));
-  let best = null, score = 0;
-  META_ACCOUNTS.forEach((a) => { if (taken[a.id]) return; const words = (normAcctName(a.name) + " " + normAcctName(a.biz)).split(" ").filter((w) => w.length > 2); const hit = words.filter((w) => n.includes(w)).length; if (hit > score) { score = hit; best = a; } });
-  return score ? best : null;
-}
 async function linkAllSuggested() {
-  const taken = metaTaken(), upd = [];
-  DB.clients.filter((c) => !leftProgram(c) && !c.adAccountId).sort((a, b) => a.name.localeCompare(b.name)).forEach((c) => { const sg = suggestFreeAccount(c, taken); if (sg) { taken[sg.id] = [c.name]; upd.push(Object.assign({}, c, { adAccountId: sg.id })); } });
+  const cl = DB.clients.filter((c) => !leftProgram(c)), sugs = suggestAccounts(cl, META_ACCOUNTS, metaTaken());
+  const upd = cl.filter((c) => sugs[c.id]).sort((a, b) => a.name.localeCompare(b.name)).map((c) => Object.assign({}, c, { adAccountId: sugs[c.id].id }));
   if (!upd.length) return toast("No name matches to link");
   if (!confirm(`Link ${upd.length} clients to their suggested ad accounts?\n\n${upd.map((c) => c.name + " → " + metaAcctName(c.adAccountId)).join("\n")}`)) return;
   await saveRecs("clients", upd); toast(`Linked ${upd.length} clients`);
@@ -1740,7 +1727,7 @@ function pageMetaConnect() {
   const linked = cl.filter((c) => c.adAccountId), care = cl.filter((c) => st[c.id].k === "care"), live = cl.filter((c) => st[c.id].k === "live");
   const f = UI.filters.linkShow || "";
   const shown = cl.filter((c) => !f || (f === "unlinked" ? !c.adAccountId : f === "stale" ? st[c.id].k === "care" : f === "live" ? st[c.id].k === "live" : !!c.adAccountId));
-  const sugs = {}; if (META_ACCOUNTS.length) cl.filter((c) => !c.adAccountId).forEach((c) => { const sg = suggestFreeAccount(c, taken); if (sg) sugs[c.id] = sg; });
+  const sugs = suggestAccounts(cl, META_ACCOUNTS, taken);
   const freeAccts = META_ACCOUNTS.filter((a) => !taken[a.id]).sort((a, b) => a.name.localeCompare(b.name));
   const spend7 = (cid) => sum(byClient(DB, "meta", cid).filter((r) => normDate(r.date) >= addDays(TODAY, -7)), "spend");
   return `<div class="head"><div><h1>Meta integration</h1><p class="sub">Connect Meta once and link each client to their ad account. The Meta Command Centre reads its numbers from here.</p></div>

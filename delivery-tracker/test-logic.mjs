@@ -515,3 +515,17 @@ for (const [a, b] of [["", 0], ["5", "50"], ["Rahul", "rahul"], ["2026-12-01", "
 }
 
 console.log("logic tests passed");
+
+// Ad account suggestions: whole distinctive words, and only when client and account are each other's single best match.
+{
+  const acc = (id, name, biz) => ({ id, name, biz });
+  const A = [acc("a_monk", "Sailor and Poet", "Sailor & Poet | Mindset"), acc("a_lead", "Leadership Coach", "Esha Dcosta"), acc("a_meera", "Meera's Ad Account (IOC)", "Getfitwithmeera"), acc("a_lip", "Dipa's Healing Center", ""), acc("a_own", "Vikas Paid Funnel", "Vikas 3X"), acc("a_karan", "HT Syndicate Ad Account", "Karan Bose")];
+  const c = (id, name, business, adAccountId) => ({ id, name, business: business || "", adAccountId: adAccountId || "" });
+  const pick = (cl, taken) => Object.fromEntries(Object.entries(L.suggestAccounts(cl, A, taken || {})).map(([k, a]) => [k, a.id]));
+  assert.deepEqual(pick([c("1", "Sandra Iyer", "Pattern Lab"), c("2", "Poonam Randhawa"), c("3", "Harish Coach", "Harish Coaches"), c("4", "Chandra Raju", "Life Academy (name may change)")]), {});
+  assert.deepEqual(pick([c("1", "Meera Joshi"), c("2", "Esha Dcosta"), c("3", "Dr Dipaa Shah"), c("4", "Karan Bose"), c("5", "Karan Mehta"), c("6", "Sonal Rao", "Sailor and Poet")]), { 1: "a_meera", 2: "a_lead", 3: "a_lip", 4: "a_karan", 6: "a_monk" });
+  assert.deepEqual(pick([c("1", "Meera Joshi"), c("2", "Meera Rao")]), {}); // two clients fit: a person picks
+  assert.deepEqual(pick([c("1", "Meera Joshi", "", "act_9"), c("2", "Meera Rao")]), {});
+  assert.deepEqual(pick([c("1", "Meera Joshi")], { a_meera: ["Someone"] }), {});
+}
+console.log("ok ad account suggestions");

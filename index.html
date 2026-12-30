@@ -821,6 +821,37 @@ function lifecycle(c, today, S) {
   if (c.startDate && daysBetween(c.startDate, today) < num(S.newClientDays)) return "New";
   return "Active";
 }
+// ---------- ad account name matching ----------
+// Words that say nothing about whose ad account it is.
+var ACCT_COMMON = " ad ads account accounts new old read only the and for with from my by of to in on at pvt ltd llp opc inc private limited company business agency digital marketing media sales system systems building funnel paid leads lead coach coaches coaching coached leadership training trainer solutions academy institute healing center centre health fitness yoga studio club group team online official india life mind mindset syndicate ht hts vip client dr mr mrs ms ";
+// Whole words only ("and" must not match "Sandra"); doubled letters count as one, so "Dipa" matches "Dipaa".
+function acctWords(s) {
+  var out = {};
+  normName(s).split(/[^a-z0-9]+/).forEach(function (w) { if (w.length > 2 && !/^\d+$/.test(w) && ACCT_COMMON.indexOf(" " + w + " ") < 0) out[w.replace(/(.)\1+/g, "$1")] = 1; });
+  return out;
+}
+function acctScore(c, a) {
+  var cw = acctWords([c.name, c.business || "", c.aliases || ""].join(" ")), aw = acctWords(a.name + " " + (a.biz || "")), n = 0;
+  for (var w in cw) if (aw[w]) n++;
+  return n;
+}
+// Ad account per unlinked client: { clientId: account }. Only when the two are each other's single best match, so a name
+// that fits two clients or two accounts is left for a person to pick. taken: accounts already linked { act_...: [...] }.
+function suggestAccounts(clients, accounts, taken) {
+  var out = {}, free = (accounts || []).filter(function (a) { return !(taken || {})[a.id]; });
+  // Already linked clients compete too: their second ad account is not offered to a namesake.
+  var best = function (list, score) {
+    var top = 0, hit = null;
+    list.forEach(function (x) { var n = score(x); if (n > top) { top = n; hit = x; } else if (n && n === top) hit = null; });
+    return hit;
+  };
+  (clients || []).forEach(function (c) {
+    if (c.adAccountId) return;
+    var a = best(free, function (x) { return acctScore(c, x); });
+    if (a && best(clients, function (x) { return acctScore(x, a); }) === c) out[c.id] = a;
+  });
+  return out;
+}
 // Weekly rows loaded from a Meta pack (id "mcpw_...", dated the Monday) give way to live daily rows for the same client and week.
 function dedupeMeta(rows) {
   var daily = {};
@@ -2478,7 +2509,7 @@ function sampleCallAnalyserLogs(clients, today) {
   return out;
 }
 
-if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, mergeFormParts: mergeFormParts, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, cashfreeRefunds: cashfreeRefunds, cashfreeHtsRows: cashfreeHtsRows, refundToCheck: refundToCheck, clientNameMatch: clientNameMatch, cashfreeWaiting: cashfreeWaiting, cashfreeSuggestion: cashfreeSuggestion, sameCell: sameCell, rowChanges: rowChanges, planSave: planSave, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, DEPARTMENTS: DEPARTMENTS, DEFAULT_ACCESS: DEFAULT_ACCESS, DEPT_ROUTES: DEPT_ROUTES, DEPT_TABLES: DEPT_TABLES, accessMap: accessMap, deptOf: deptOf, deptLabel: deptLabel, canSeeRoute: canSeeRoute, homeRoute: homeRoute, canReadTable: canReadTable, canWriteTable: canWriteTable, dbForDept: dbForDept, withUs: withUs, delaySide: delaySide, teamUserFor: teamUserFor, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, dailyRowBlank: dailyRowBlank, mapGhlOpportunities: mapGhlOpportunities, ghlNotesField: ghlNotesField, preferGhlRows: preferGhlRows, htsMetaAccountId: htsMetaAccountId, GHL_DEFAULT_LOCATION_ID: GHL_DEFAULT_LOCATION_ID, GHL_DEFAULT_PIPELINE_ID: GHL_DEFAULT_PIPELINE_ID, HTS_META_ACCOUNT: HTS_META_ACCOUNT, CALL_ANALYSER_URL: CALL_ANALYSER_URL, leftProgram: leftProgram, usedAnalyserCodes: usedAnalyserCodes, newAnalyserCode: newAnalyserCode, ensureClientAnalyser: ensureClientAnalyser, analyserAccessState: analyserAccessState, checkClientAccess: checkClientAccess, analyserLogFromPayload: analyserLogFromPayload, analyserLogs: analyserLogs, clientPracticeStats: clientPracticeStats, groupPracticeStats: groupPracticeStats, sampleCallAnalyserLogs: sampleCallAnalyserLogs, sheetSafe: sheetSafe };
+if (typeof module !== "undefined") module.exports = { SCHEMA: SCHEMA, DEFAULT_SETTINGS: DEFAULT_SETTINGS, DEFAULT_USERS: DEFAULT_USERS, HTS_FUNCTIONS: HTS_FUNCTIONS, computeReminders: computeReminders, budgetInfo: budgetInfo, lifecycle: lifecycle, weekStart: weekStart, shiftPeriod: shiftPeriod, termEnd: termEnd, settingsFrom: settingsFrom, formIntake: formIntake, mergeFormParts: mergeFormParts, classifyMeeting: classifyMeeting, dedupeMeta: dedupeMeta, suggestAccounts: suggestAccounts, teamMatcher: teamMatcher, whatsappCharges: whatsappCharges, cashfreeApply: cashfreeApply, cashfreeRefunds: cashfreeRefunds, cashfreeHtsRows: cashfreeHtsRows, refundToCheck: refundToCheck, clientNameMatch: clientNameMatch, cashfreeWaiting: cashfreeWaiting, cashfreeSuggestion: cashfreeSuggestion, sameCell: sameCell, rowChanges: rowChanges, planSave: planSave, clientMatcher: clientMatcher, paymentSlots: paymentSlots, withSlots: withSlots, paymentOutstanding: paymentOutstanding, paymentState: paymentState, paymentLadder: paymentLadder, launchInfo: launchInfo, bottleneckOf: bottleneckOf, commandItems: commandItems, DEPARTMENTS: DEPARTMENTS, DEFAULT_ACCESS: DEFAULT_ACCESS, DEPT_ROUTES: DEPT_ROUTES, DEPT_TABLES: DEPT_TABLES, accessMap: accessMap, deptOf: deptOf, deptLabel: deptLabel, canSeeRoute: canSeeRoute, homeRoute: homeRoute, canReadTable: canReadTable, canWriteTable: canWriteTable, dbForDept: dbForDept, withUs: withUs, delaySide: delaySide, teamUserFor: teamUserFor, ownerPlate: ownerPlate, reminderCopy: reminderCopy, waLink: waLink, waDigits: waDigits, ownerNames: ownerNames, BOTTLENECKS: BOTTLENECKS, mergeSettings: mergeSettings, ensureUsers: ensureUsers, nextUserId: nextUserId, findUser: findUser, userLabel: userLabel, usersFrom: usersFrom, pendingStage: pendingStage, hydrateAction: hydrateAction, assignAction: assignAction, completeAction: completeAction, reopenAction: reopenAction, actionAudit: actionAudit, teamMetrics: teamMetrics, funnelFromDaily: funnelFromDaily, dailyInPeriod: dailyInPeriod, closerBreakdown: closerBreakdown, leadStats: leadStats, cashfreeStats: cashfreeStats, topUtms: topUtms, bookingStages: bookingStages, sampleSalesTracker: sampleSalesTracker, sheetSerialToDate: sheetSerialToDate, namesMatch: namesMatch, dailyRowBlank: dailyRowBlank, mapGhlOpportunities: mapGhlOpportunities, ghlNotesField: ghlNotesField, preferGhlRows: preferGhlRows, htsMetaAccountId: htsMetaAccountId, GHL_DEFAULT_LOCATION_ID: GHL_DEFAULT_LOCATION_ID, GHL_DEFAULT_PIPELINE_ID: GHL_DEFAULT_PIPELINE_ID, HTS_META_ACCOUNT: HTS_META_ACCOUNT, CALL_ANALYSER_URL: CALL_ANALYSER_URL, leftProgram: leftProgram, usedAnalyserCodes: usedAnalyserCodes, newAnalyserCode: newAnalyserCode, ensureClientAnalyser: ensureClientAnalyser, analyserAccessState: analyserAccessState, checkClientAccess: checkClientAccess, analyserLogFromPayload: analyserLogFromPayload, analyserLogs: analyserLogs, clientPracticeStats: clientPracticeStats, groupPracticeStats: groupPracticeStats, sampleCallAnalyserLogs: sampleCallAnalyserLogs, sheetSafe: sheetSafe };
 
 </script>
 <script>
@@ -4099,13 +4130,6 @@ async function metaPull(opts) {
 }
 // pull automatically when the tracker opens, at most every 3 hours
 function metaAutoPull() { if (needsLogin() || !canSave("meta") || !canSave("clients")) return; if (metaToken() && (!metaLastPull() || Date.now() - Date.parse(metaLastPull()) > 3 * 3600e3)) metaPull({ quiet: true }); }
-function normAcctName(s) { return normName(s).replace(/\b(ad|ads|account|new|read only|the|x|ht syndicate|hts)\b/g, " ").replace(/\s+/g, " ").trim(); }
-function suggestAccount(c) {
-  const n = normAcctName(c.name + " " + (c.business || ""));
-  let best = null, score = 0;
-  META_ACCOUNTS.forEach((a) => { const words = (normAcctName(a.name) + " " + normAcctName(a.biz)).split(" ").filter((w) => w.length > 2); const hit = words.filter((w) => n.includes(w)).length; if (hit > score) { score = hit; best = a; } });
-  return score ? best : null;
-}
 async function linkAccount(cid, acct) {
   const c = clientById(cid); if (!c) return;
   const v = acct ? normAcct(String(acct).replace(/[^0-9a-z_]/gi, "")) : "";
@@ -4131,12 +4155,13 @@ function importMetaPack() {
     localStorage.setItem("dt_meta_accounts", JSON.stringify(META_ACCOUNTS));
     const cl = DB.clients.filter((c) => !leftProgram(c));
     const recent = addDays(TODAY, -45);
-    const taken = {};
+    const taken = {}, packSugs = {};
+    const sugByClient = suggestAccounts(cl, pack.accounts, metaTaken()); Object.keys(sugByClient).forEach((cid) => (packSugs[sugByClient[cid].id] = cid));
     const fields = pack.accounts.map((a) => {
       const spend = a.weeks.reduce((t, w) => t + num(w[1]), 0);
       const linked = cl.find((c) => c.adAccountId && "act_" + String(c.adAccountId).replace(/^act_/, "") === a.id);
       let def = linked ? linked.id : "";
-      if (!def) { const n = (normAcctName(a.name) + " " + normAcctName(a.biz)).split(" ").filter((w) => w.length > 2); let best = 0; cl.filter((c) => !c.adAccountId && !taken[c.id]).forEach((c) => { const cn = normAcctName(c.name + " " + (c.business || "")).split(" "); const hit = n.filter((w) => cn.includes(w)).length; if (hit > best) { best = hit; def = c.id; } }); }
+      if (!def && packSugs[a.id]) def = packSugs[a.id];
       if (def) taken[def] = true;
       if (!def && a.weeks.some((w) => w[0] >= recent && num(w[1]) > 0)) def = "__new";
       return { k: a.id, label: a.name + (a.biz && a.biz !== a.name ? " · " + a.biz : ""), type: "select", def, help: `${fmtMoney(spend)} spent in ${a.weeks.length} weeks with ads`, options: [["", "Skip"], ["__new", "Add as a new client"]].concat(cl.map((c) => [c.id, c.name])) };
@@ -4187,16 +4212,9 @@ const metaErrors = () => { try { return JSON.parse(localStorage.getItem("dt_meta
 const META_ACCT_STATUS = { 2: "Disabled", 3: "Payment due", 7: "Under review", 8: "Pending settlement", 9: "Grace period", 100: "Closing", 101: "Closed" };
 // Ad account IDs already linked to a (non-churned) client: { act_…: [client names] }
 function metaTaken() { const t = {}; DB.clients.forEach((c) => { const a = normAcct(c.adAccountId); if (a && !leftProgram(c)) (t[a] = t[a] || []).push(c.name); }); return t; }
-// Best name match among ad accounts not linked to anyone yet.
-function suggestFreeAccount(c, taken) {
-  const n = normAcctName(c.name + " " + (c.business || ""));
-  let best = null, score = 0;
-  META_ACCOUNTS.forEach((a) => { if (taken[a.id]) return; const words = (normAcctName(a.name) + " " + normAcctName(a.biz)).split(" ").filter((w) => w.length > 2); const hit = words.filter((w) => n.includes(w)).length; if (hit > score) { score = hit; best = a; } });
-  return score ? best : null;
-}
 async function linkAllSuggested() {
-  const taken = metaTaken(), upd = [];
-  DB.clients.filter((c) => !leftProgram(c) && !c.adAccountId).sort((a, b) => a.name.localeCompare(b.name)).forEach((c) => { const sg = suggestFreeAccount(c, taken); if (sg) { taken[sg.id] = [c.name]; upd.push(Object.assign({}, c, { adAccountId: sg.id })); } });
+  const cl = DB.clients.filter((c) => !leftProgram(c)), sugs = suggestAccounts(cl, META_ACCOUNTS, metaTaken());
+  const upd = cl.filter((c) => sugs[c.id]).sort((a, b) => a.name.localeCompare(b.name)).map((c) => Object.assign({}, c, { adAccountId: sugs[c.id].id }));
   if (!upd.length) return toast("No name matches to link");
   if (!confirm(`Link ${upd.length} clients to their suggested ad accounts?\n\n${upd.map((c) => c.name + " → " + metaAcctName(c.adAccountId)).join("\n")}`)) return;
   await saveRecs("clients", upd); toast(`Linked ${upd.length} clients`);
@@ -4224,7 +4242,7 @@ function pageMetaConnect() {
   const linked = cl.filter((c) => c.adAccountId), care = cl.filter((c) => st[c.id].k === "care"), live = cl.filter((c) => st[c.id].k === "live");
   const f = UI.filters.linkShow || "";
   const shown = cl.filter((c) => !f || (f === "unlinked" ? !c.adAccountId : f === "stale" ? st[c.id].k === "care" : f === "live" ? st[c.id].k === "live" : !!c.adAccountId));
-  const sugs = {}; if (META_ACCOUNTS.length) cl.filter((c) => !c.adAccountId).forEach((c) => { const sg = suggestFreeAccount(c, taken); if (sg) sugs[c.id] = sg; });
+  const sugs = suggestAccounts(cl, META_ACCOUNTS, taken);
   const freeAccts = META_ACCOUNTS.filter((a) => !taken[a.id]).sort((a, b) => a.name.localeCompare(b.name));
   const spend7 = (cid) => sum(byClient(DB, "meta", cid).filter((r) => normDate(r.date) >= addDays(TODAY, -7)), "spend");
   return `<div class="head"><div><h1>Meta integration</h1><p class="sub">Connect Meta once and link each client to their ad account. The Meta Command Centre reads its numbers from here.</p></div>

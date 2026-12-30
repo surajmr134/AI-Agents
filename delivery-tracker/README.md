@@ -92,7 +92,7 @@ The Meta Command Centre reads straight from Meta in the browser. No Google Sheet
 
 1. Get a Meta access token with `ads_read`. The token needs access to every client ad account. For a token that doesn't expire, use **Meta Business Settings → Users → System users → Add**. Make the system user an admin, assign it all client ad accounts, then click **Generate token** with `ads_read` and expiry set to never.
 2. In the tracker, open **Meta integration** (under Performance in the menu). Paste the token, then click **Save and pull data**. The token is saved in that browser only and is sent only to Meta.
-3. On the same page, link each client to their ad account. The page suggests matches by name, and the filters show who is not linked yet or has no fresh data.
+3. On the same page, link each client to their ad account. The page suggests an account only when a whole, distinctive word fits that one client and no other, and the filters show who is not linked yet or has no fresh data.
 
 The tracker pulls the last 6 months the first time. After that it refreshes by itself when it's opened and every 3 hours while it stays open. Daily rows are saved with the rest of the tracker's data, so the weekly, monthly and yearly comparisons keep working. Each pull also asks Meta for the reach of every Monday-to-Sunday week (kept in that browser), because adding up daily reach counts a person once per day. The Command Centre's weekly reach and frequency (impressions ÷ reach) use those weekly figures; monthly and yearly reach still add up daily reach. If the ad account has a spending limit, the funds left on it feed the low-budget reminders.
 
@@ -148,6 +148,10 @@ Reminders that go out:
 - **Payment ladder:** Day -3, Day 0 and Day +2 the client gets a payment reminder. Day +3 Pawan is asked to call (48-hour grace). Day +5 flags Delivery / Ads / 1:1 Pause. Day +7 flags VIP Group Pause.
 
 Wording and thresholds are in Settings.
+
+## Tabs shared with the team's own lists
+
+Google ignores capitals in tab names. If the Sheet already has a tab called "Payments" or "Settings", the tracker's `payments` / `settings` table goes into that same tab, right of the team's columns. From script version 15 the tracker finds its rows by the `id` column wherever it is and leaves the team's rows alone. With an older script those rows can't be read back: Payments looks empty, saved settings are forgotten, and the hourly Cashfree job adds the same payment again and again. Copies already in the Sheet are ignored, not deleted.
 
 ## Saving at the same time
 
