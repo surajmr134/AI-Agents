@@ -13,7 +13,7 @@ A web app that turns a client's onboarding answers into the agency's complete ma
 | 2 | Positioning (7-petal "me only" wheel, all 6 petals combined) | `frameworks/03-positioning.md` | ✓ |
 | 3 | Customer avatar (PQFRR, 10 angles, 11 pm thoughts, voice-of-customer bank) | `frameworks/04-avatar.md` | ✓ |
 | 4 | Offer (value equation, worked deep; INR pricing, guarantee, bonuses, MAGIC name) | `frameworks/05-offer.md` | ✓ |
-| 5 | Ad scripts (12 scripts, each a different creative angle, + 20 hooks + test plan) | `frameworks/06-ad-scripts.md` | ✓ |
+| 5 | Ad scripts (12 scripts, 3 per awareness stage, each a different persona, angle and format; per script: 3 hooks, spoken script, production table, thumbnail, shoot note, proof slot, caption, headline; + testing plan) | `frameworks/06-ad-scripts.md` | ✓ |
 | 6 | Landing page copy (FunnelFix call-booking framework, exact output template) | `frameworks/07-landing-page.md` | – |
 | 7 | VSL 1 script (bold claim → … → CTA) | `frameworks/08-vsl1.md` | – |
 | 8 | VSL 2 script (20–30 min post-booking pitch, slides, WhatsApp reminders) | `frameworks/09-vsl2.md` | – |
@@ -27,7 +27,7 @@ A web app that turns a client's onboarding answers into the agency's complete ma
 3. Generate the steps in order. Each step receives the intake **plus the output of every earlier step**, so the avatar is built for the chosen niche, the offer delivers the positioning, the ads use the avatar's 11 pm thoughts, and so on.
 4. After each step, write **Your decisions** (e.g. "Go with niche #2, client confirmed passion 9"). Decisions override the draft and are passed to every later step. You can also **Regenerate with feedback**, edit the text directly, restore previous versions, and mark steps approved.
 5. **Run this + all remaining** generates everything back to back, accepting each recommendation as-is. Useful for a first full draft; then refine step by step.
-6. Export the whole foundation, or a single step, as **.docx** (opens in Google Docs/Word) or **.md**. For the client, **Client PDF** (single-file tool) writes a clean version: final decisions only, why, outcome, full scripts and next steps (prompt: `frameworks/10-client-document.md`).
+6. Export the whole foundation, or a single step, as **.docx** (opens in Google Docs/Word) or **.md**. For the client, the **Client document** (single-file tool) writes a clean version in this order: Part 1, the business foundation on 2 pages (micro-niche, positioning, ideal client, offer, method, what we need); Part 2, every ad script; Part 3, VSL 1 and VSL 2 (prompt: `frameworks/10-client-document.md`).
 
 Generation runs on the server, so you can close the tab and come back. Steps that research show a live status ("Researching: …"), a summary of Claude's reasoning, and the list of sources used.
 
