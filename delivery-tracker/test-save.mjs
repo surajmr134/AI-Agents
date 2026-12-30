@@ -1,5 +1,6 @@
 // Runs the built Apps Script (apps-script/Code.gs) against a small stand-in for Google Sheets: saves that must not overwrite each other.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { makeServer } from "./test-server.mjs";
 
 const { api, get, rows, call, setReply, props, lock } = makeServer();
@@ -60,4 +61,13 @@ r = call("syncCashfree", true); // the next run keeps the waiting rows, small on
 assert.ok(row("payments", "p_cf_502") && row("payments", "p_cf_503")); assert.equal(row("payments", "p_cf_504"), undefined);
 assert.equal(lock.held, false);
 assert.equal(get(KEY).data.clients.length, 1);
+// settings refused because the page's copy was old: only this person's changes go on top of the latest
+const src = readFileSync(new URL("./src/app.js", import.meta.url), "utf8");
+const mergeChanges = new Function(src.match(/\nfunction mergeChanges[\s\S]*?\n}\n/)[0] + "return mergeChanges;")();
+const from = { a: 1, b: 1, access: { x: "tech" }, list: [1], users: [1] }, latest = { a: 1, b: 2, access: { x: "tech", y: "sales" }, list: [1], users: [3] };
+let m = mergeChanges(from, { a: 5, b: 1, access: { x: "tech", z: "admin" }, list: [1, 2], users: [2] }, latest);
+assert.deepEqual([m.changed, m.lost, latest], [true, [], { a: 5, b: 2, access: { x: "tech", y: "sales", z: "admin" }, list: [1, 2], users: [3] }]);
+m = mergeChanges(from, { ...from, b: 7 }, latest); // both changed b: the Sheet's stays
+assert.deepEqual([m.changed, m.lost, latest.b], [false, ["b"], 2]);
+
 console.log("save tests passed");
