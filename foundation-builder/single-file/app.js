@@ -29,7 +29,7 @@ const STEPS = [
   { id: "offer", title: "4. Offer", file: "05-offer.md", maxSearches: 12,
     task: "Research competitor offers and prices in this niche, then build the no-brainer offer with the value equation, worked at a deep level." },
   { id: "ads", title: "5. Ad scripts", file: "06-ad-scripts.md", maxSearches: 8,
-    task: "Write the ad scripts. Every script uses a different creative angle; hooks come from the avatar's 11 pm thoughts and questions; the offer, guarantee and mechanism must match the earlier steps exactly." },
+    task: "Write the full set of 12 ad scripts (3 per awareness stage) in the exact layout from the framework: the plan, every script with its persona table, three hooks, spoken script, production table, thumbnail, shoot note, proof slot, caption and headline, then the testing plan. No two scripts share the same persona, angle, stage and format. Hooks come from the avatar's 11 pm thoughts and voice-of-customer phrases; the offer, guarantee, method and call to action must match the earlier steps exactly." },
   { id: "landing", title: "6. Landing page copy", file: "07-landing-page.md", maxSearches: 0,
     task: "Write the full call-booking landing page copy in the exact output template from the framework." },
   { id: "vsl1", title: "7. VSL 1 script", file: "08-vsl1.md", maxSearches: 0,
@@ -774,12 +774,14 @@ async function practiceRun(prompt, cb) {
   const title = prompt.instruction.match(/^# Your task now: (.*)$/m)?.[1] ?? "Step";
   const body = `# ${title} (practice output)\n\nThis is placeholder text because **Practice mode** is on in Settings. Turn it off and add your API key to generate the real foundation.\n\n## Example table\n\n| Item | Score |\n|---|---|\n| One | **9** |\n| Two | 7 |\n\n- Bullet with **bold** and _italic_\n- Second bullet\n\n## Open questions & assumptions\n\n- The prompt for this step was ${Math.round((prompt.system.length + prompt.context.length + prompt.instruction.length) / 1000)}k characters long.\n`;
   let out = body;
-  if (/Part 1, the one-page business plan/.test(prompt.instruction)) out = JSON.stringify({
+  if (/Part 1, the business foundation/.test(prompt.instruction)) out = JSON.stringify({
     tagline: "Practice: I help new mothers in Pune get back to their pre-pregnancy energy in 90 days",
-    niche: { problem: "Practice problem: low energy and weight gain after pregnancy", avatar: "Practice avatar: first-time mothers, 6-18 months after delivery, working from home", why: "Practice reason: she lived it and has helped 40 mothers already." },
+    niche: { statement: "Practice: I help first-time mothers in Pune get their energy back after delivery", problem: "Practice problem: low energy and weight gain after pregnancy", avatar: "Practice avatar: first-time mothers, 6-18 months after delivery, working from home",
+      why: ["Practice reason: she lived it herself.", "Practice reason: mothers here already ask her for help."], notFor: "Practice: mothers who want a 10-day crash diet." },
     positioning: { statement: "Practice statement: I am the only postnatal coach who helps new mothers regain energy in 90 days without crash diets.",
-      petals: ["Who", "Problem", "Mechanism", "Outcome", "Without", "Stage", "Me only"].map((n) => ({ name: n, text: `Practice ${n.toLowerCase()} petal text` })) },
+      petals: ["Who", "Problem", "Method", "Outcome", "Without", "Stage", "Only you"].map((n) => ({ name: n, text: `Practice ${n.toLowerCase()} petal text` })) },
     offer: { name: "Practice Offer", promise: "Practice promise in one sentence.", price: "₹24,999", includes: ["12 weekly calls", "Meal plan", "WhatsApp support"], bonuses: ["Recipe book"], guarantee: "Practice guarantee." },
+    idealClient: { snapshot: "Practice: a first-time mother who can't find an hour for herself.", pains: ["Practice pain one", "Practice pain two", "Practice pain three"], tried: ["Practice: gym membership", "Practice: YouTube workouts"], wants: "Practice: to feel like herself again.", words: ["Practice: I'm tired all the time"] },
     mechanism: { name: "The Practice Method", summary: "Practice summary of the mechanism.", steps: [{ name: "Reset", text: "Practice step" }, { name: "Rebuild", text: "Practice step" }, { name: "Sustain", text: "Practice step" }] },
     needFromYou: ["Practice: two client testimonials"],
   });
@@ -1596,7 +1598,7 @@ function nextAction(p) {
   if (missingB.length) return { tone: "gold", icon: "hammer", title: "3 · Build the foundation", text: `The client chose <b>${esc(p.approval.label || p.approval.problem)}</b>. Claude now builds ${missingB.length === BUILD.length ? "positioning, avatar, offer, ads, landing page and both VSLs" : missingB.map((x) => SHORT[x]).join(", ")} back to back. Keep this tab open.`, btn: `<button class="primary" data-run="${missingB.join(",")}">${icon("sparkles")} Build everything else (${missingB.length})</button>` };
   const stale = BUILD.filter((sid) => isStale(p, sid));
   if (stale.length) return { tone: "gold", icon: "refresh", title: `${stale.length} step${stale.length > 1 ? "s were" : " was"} built before the latest change`, text: `${stale.map((x) => SHORT[x]).join(", ")} may not match the newest version of the earlier steps.`, btn: `<button class="primary" data-run="${stale.join(",")}">${icon("refresh")} Rebuild ${stale.length === 1 ? "it" : `these ${stale.length}`}</button>` };
-  return { tone: "ok", icon: "check", title: "Foundation ready", text: "Create the client document: a one-page business plan, with the ad and VSL scripts as separate parts.", btn: `<a class="btn primary" href="#/p/${p.id}/client">${icon("file")} Open client document</a>` };
+  return { tone: "ok", icon: "check", title: "Foundation ready", text: "Create the client document: the business foundation on 2 pages, then the ad scripts, then VSL 1 and VSL 2.", btn: `<a class="btn primary" href="#/p/${p.id}/client">${icon("file")} Open client document</a>` };
 }
 const nextBarHtml = (n) => `<div class="next ${n.tone}" id="nextBar"><span class="next-ic">${icon(n.icon, n.spin ? "spin" : "")}</span><div class="next-body"><b>${n.title}</b><span id="nextText">${n.text}</span></div>${n.btn || ""}</div>`;
 
@@ -1933,19 +1935,34 @@ async function viewApproval(id) {
   $("saveOnly").onclick = () => save(false);
 }
 
-// ============================================================ client document: one-page business plan + script extensions
+// ============================================================ client document: Part 1 business foundation (2 pages) + ad scripts + VSL scripts
+// The order is the order the client reads: foundation, then every ad, then VSL 1 and VSL 2.
 const EXTS = [
-  { id: "ads", title: "Ad scripts", on: true },
-  { id: "vsl1", title: "VSL 1 script", on: true },
-  { id: "vsl2", title: "VSL 2 script", on: true },
-  { id: "landing", title: "Landing page copy", on: false },
+  { id: "ads", title: "Ad scripts", group: "Ad scripts", on: true },
+  { id: "vsl1", title: "VSL 1: before the call", group: "VSL scripts", on: true },
+  { id: "vsl2", title: "VSL 2: after booking", group: "VSL scripts", on: true },
+  { id: "landing", title: "Landing page copy", group: "Landing page", on: false },
 ];
+// Bump when the client document's layout changes, so documents written in the old layout show "out of date".
+const DOC_LAYOUT = "v2";
 const PLAN_FROM = ["niche", "positioning", "avatar", "offer"];
 const hashStr = (t) => { let h = 5381; for (let i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0; return (h >>> 0).toString(36); };
 const docOf = (p) => p.doc || {};
 const extOn = (p, x) => (docOf(p).include?.[x.id] ?? x.on);
-const planBasis = (p) => hashStr(PLAN_FROM.map((s) => p.steps[s]?.output || "").join("\u0000") + "\u0000" + JSON.stringify(p.approval || {}));
-const extBasis = (p, sid) => hashStr(p.steps[sid]?.output || "");
+const planBasis = (p) => hashStr(DOC_LAYOUT + "\u0000" + PLAN_FROM.map((s) => p.steps[s]?.output || "").join("\u0000") + "\u0000" + JSON.stringify(p.approval || {}));
+const extBasis = (p, sid) => hashStr(DOC_LAYOUT + "\u0000" + (p.steps[sid]?.output || ""));
+/** Part numbers for the client document: Part 1 is the foundation, then one part per group (ad scripts, VSL scripts, landing page). */
+function partLabels(onExts) {
+  const groups = [...new Set(onExts.map((x) => x.group))];
+  return Object.fromEntries(onExts.map((x) => [x.id, { n: groups.indexOf(x.group) + 2, group: x.group }]));
+}
+function contentsLine(onExts) {
+  const names = { "Ad scripts": "the ad scripts", "Landing page": "the landing page copy" };
+  const bits = [...new Set(onExts.map((x) => x.group))].map((g) => g === "VSL scripts"
+    ? onExts.filter((x) => x.group === g).map((x) => x.id === "vsl1" ? "VSL 1 (before the call)" : "VSL 2 (after booking)").join(" and ")
+    : names[g]);
+  return `Your business foundation (2 pages)${bits.length ? ", then " + bits.join(", then ") : ""}.`;
+}
 function docState(p) {
   const d = docOf(p);
   const planState = !d.plan?.data ? "missing" : d.plan.basedOn !== planBasis(p) ? "stale" : "ok";
@@ -1976,6 +1993,13 @@ function parsePlan(text) {
   for (const k of ["includes", "bonuses"]) j.offer[k] = Array.isArray(j.offer[k]) ? j.offer[k] : [];
   j.mechanism.steps = Array.isArray(j.mechanism.steps) ? j.mechanism.steps : [];
   j.needFromYou = Array.isArray(j.needFromYou) ? j.needFromYou : [];
+  return normPlan(j);
+}
+/** Fills the fields the two-page layout expects; plans written in the older one-page shape still render. */
+function normPlan(j) {
+  const arr = (v) => (Array.isArray(v) ? v : v ? [v] : []).filter((x) => typeof x === "string" && x.trim());
+  j.niche ??= {}; j.niche.why = arr(j.niche.why);
+  if (j.idealClient) for (const k of ["pains", "tried", "words"]) j.idealClient[k] = arr(j.idealClient[k]);
   return j;
 }
 
@@ -1998,11 +2022,11 @@ async function buildClientDoc(id, { only } = {}) {
         if (j.abort.signal.aborted) break;
         j.current = part;
         if (part === "plan") {
-          j.status = "Writing the one-page business plan…"; emit("status", j.status);
+          j.status = "Writing the business foundation…"; emit("status", j.status);
           const basedOn = planBasis(p);
           let data = null, lastErr = null;
           for (let attempt = 0; attempt < 2 && !data; attempt++) {
-            const r = await runClaude({ system, context, instruction: `# Your task now: Part 1, the one-page business plan\n\nWrite the one-page business plan for ${p.name} as JSON, exactly in the shape from the client document format. Keep every field short so it fits one page with room to breathe.${attempt ? "\n\nYour last answer was not valid JSON. Output only the JSON object." : ""}` }, 0, cb("Business plan"));
+            const r = await runClaude({ system, context, instruction: `# Your task now: Part 1, the business foundation\n\nWrite Part 1, the business foundation for ${p.name}, as JSON, exactly in the shape from the client document format. Keep every field to its word limit so it fits two pages with room to breathe.${attempt ? "\n\nYour last answer was not valid JSON. Output only the JSON object." : ""}` }, 0, cb("Business foundation"));
             try { data = parsePlan(r.text); } catch (e) { lastErr = e; }
           }
           if (!data) throw lastErr;
@@ -2011,7 +2035,7 @@ async function buildClientDoc(id, { only } = {}) {
           const x = EXTS.find((e) => e.id === part);
           j.status = `Writing “${x.title}”…`; emit("status", j.status);
           const basedOn = extBasis(p, part);
-          const r = await runClaude({ system, context, instruction: `# Your task now: Part 2, the "${x.title}" extension\n\nWrite the client-ready "${x.title}" from the internal step "${SHORT[part]}" (step id ${part}), following the script extension format. Use "${x.title}" as the top heading. Reproduce every script in full.` }, 0, cb(x.title));
+          const r = await runClaude({ system, context, instruction: `# Your task now: the "${x.title}" part\n\nWrite the client-ready "${x.title}" from the internal step "${SHORT[part]}" (step id ${part}), following the layout for this part in the client document format exactly. Use "${x.title}" as the top heading. Reproduce every script in full, word for word.` }, 0, cb(x.title));
           if (!r.text.trim()) throw new Error("Claude returned an empty answer. Try again.");
           p = await updateProject(id, (y) => { y.doc ??= {}; y.doc.ext ??= {}; y.doc.ext[part] = { text: r.text.trim(), basedOn, at: nowIso(), by: Team.me() }; });
         }
@@ -2089,44 +2113,81 @@ const DOC_CSS = `
 .paper .srcs { font-size: 8.5pt; color: var(--mute); word-break: break-word; }
 .paper [contenteditable=true] { outline: 1px dashed #c9a45c; outline-offset: 2px; border-radius: 4px; }
 .paper [contenteditable=true]:focus { outline: 2px solid #c9a45c; background: #fffdf7; }
-@media print { .paper .sheet { margin: 0; width: auto; min-height: 0; padding: 0; break-after: page; } .paper .sheet:last-child { break-after: auto; } .paper .foot { position: fixed; bottom: 0; left: 0; right: 0; } }
+.paper .contents { font-size: 9pt; color: var(--ink2); margin: -6px 0 14px; }
+.paper .contents b { color: var(--ink); }
+.paper .notfor { font-size: 9.5pt; color: var(--ink2); margin: 8px 0 0; padding-top: 7px; border-top: 1px dashed var(--line); }
+.paper .notfor b { color: var(--ink); }
+.paper .three { display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px; }
+.paper .three .t { font-size: 9.5pt; line-height: 1.4; }
+.paper .quote { font-size: 9pt; font-style: italic; color: var(--ink2); margin: 3px 0; }
+.paper ol.needs { margin: 4px 0 0; padding-left: 18px; font-size: 9.5pt; } .paper ol.needs li { margin: 3px 0; }
+/* Ad and VSL parts: laid out like the agency's sample script document (clean tables, one ad per page). */
+.paper .ext-ads h2, .paper .ext-vsl1 h2, .paper .ext-vsl2 h2, .paper .ext-landing h2 { font-size: 17pt; font-weight: 600; letter-spacing: -.015em; }
+.paper .ext-ads h2 ~ h2 { break-before: page; border-top: 0; padding-top: 0; }
+.paper .ext h3 { font-size: 11pt; letter-spacing: 0; text-transform: none; color: var(--ink); margin: 18px 0 6px; }
+.paper .ext p.label { margin: 16px 0 6px; font-size: 10.5pt; }
+.paper .ext table { border: 0; font-size: 9.5pt; }
+.paper .ext th { border: 0; border-bottom: 1px solid var(--line); color: var(--mute); font-weight: 500; background: #f7f8fb; }
+.paper .ext td { border: 0; border-bottom: 1px solid var(--line); }
+.paper .ext tr { break-inside: avoid; }
+@media print { .paper .sheet { margin: 0; width: auto; min-height: 0; padding: 0; break-after: page; } .paper .sheet:last-child { break-after: auto; } .paper .foot { position: static; margin-top: 10mm; } }
 `;
 const docDate = () => new Date().toLocaleDateString("en-IN", { day: "numeric", month: "long", year: "numeric" });
 function planHtml(p, data, edit = false) {
   const e = (path, v, tag = "span", cls = "") => `<${tag} class="${cls}" data-k="${path}"${edit ? ' contenteditable="true"' : ""}>${esc(v ?? "")}</${tag}>`;
-  const d = data, pos = d.positioning, of = d.offer, me = d.mechanism;
+  const d = normPlan(structuredClone(data)), n = d.niche, pos = d.positioning, of = d.offer, me = d.mechanism, ic = d.idealClient;
+  const ticks = (key, xs) => `<ul class="ticks">${xs.map((x, i) => `<li>${e(`${key}.${i}`, x)}</li>`).join("")}</ul>`;
+  const onExts = docState(p).exts.filter((x) => x.on);
+  let sec = 0; const num = () => `<span class="n">${++sec}</span>`;
+  const foot = () => `<div class="foot"><span>HT SYNDICATE</span><span>${esc(p.name)} · Business foundation</span></div>`;
   return `<div class="sheet plan">
-    <div class="plan-head"><div><div class="kicker">One-page business plan</div><h1>${esc(p.name)}</h1>${e("tagline", d.tagline, "p", "tagline")}</div><div class="date">HT SYNDICATE · ${esc(docDate())}</div></div>
-    <section class="blk"><h2><span class="n">1</span> Your micro-niche</h2>
-      <div class="pair"><div class="card soft"><div class="lbl">The problem you solve</div>${e("niche.problem", d.niche.problem, "div", "big")}</div>
-        <div class="card soft"><div class="lbl">The person you serve</div>${e("niche.avatar", d.niche.avatar, "div", "big")}</div></div>
-      ${d.niche.why ? e("niche.why", d.niche.why, "p", "why") : ""}</section>
-    <section class="blk"><h2><span class="n">2</span> Your positioning</h2>
+    <div class="plan-head"><div><div class="kicker">Part 1 · Your business foundation</div><h1>${esc(p.name)}</h1>${e("tagline", d.tagline, "p", "tagline")}</div><div class="date">HT SYNDICATE · ${esc(docDate())}</div></div>
+    <p class="contents"><b>In this document:</b> ${esc(contentsLine(onExts))}</p>
+    <section class="blk niche-blk"><h2>${num()} Your micro-niche</h2>
+      ${n.statement ? e("niche.statement", n.statement, "p", "statement") : ""}
+      <div class="pair"><div class="card soft"><div class="lbl">The problem you solve</div>${e("niche.problem", n.problem, "div", "big")}</div>
+        <div class="card soft"><div class="lbl">The person you serve</div>${e("niche.avatar", n.avatar, "div", "big")}</div></div>
+      ${n.why.length ? `<div class="lbl" style="margin-top:9px">Why this niche is right for you</div>${ticks("niche.why", n.why)}` : ""}
+      ${n.notFor ? `<p class="notfor"><b>Not for:</b> ${e("niche.notFor", n.notFor)}</p>` : ""}</section>
+    <section class="blk"><h2>${num()} Your positioning</h2>
       ${e("positioning.statement", pos.statement, "p", "statement")}
       <div class="petals">${pos.petals.map((pt, i) => `<div class="petal ${i === 6 ? "me" : ""}"><div class="lbl"><i>${i + 1}</i>${e(`positioning.petals.${i}.name`, pt.name)}</div>${e(`positioning.petals.${i}.text`, pt.text, "div", "t")}</div>`).join("")}</div></section>
+    ${foot()}
+  </div>
+  <div class="sheet plan">
+    ${ic ? `<section class="blk"><h2>${num()} Your ideal client</h2>
+      ${ic.snapshot ? e("idealClient.snapshot", ic.snapshot, "p", "statement") : ""}
+      <div class="three">
+        <div class="card"><div class="lbl">What hurts right now</div>${ticks("idealClient.pains", ic.pains)}</div>
+        <div class="card"><div class="lbl">What they already tried</div>${ticks("idealClient.tried", ic.tried)}</div>
+        <div class="card soft"><div class="lbl">What they want instead</div>${e("idealClient.wants", ic.wants, "div", "t")}
+          ${ic.words.length ? `<div class="lbl" style="margin-top:7px">In their words</div>${ic.words.map((x, i) => `<div class="quote">“${e(`idealClient.words.${i}`, x)}”</div>`).join("")}` : ""}</div>
+      </div></section>` : ""}
     <div class="two">
-      <section class="blk card"><h2><span class="n">3</span> Your offer</h2>
+      <section class="blk card"><h2>${num()} Your offer</h2>
         ${e("offer.name", of.name, "p", "offer-name")}${e("offer.promise", of.promise, "div", "why")}
         ${of.price ? e("offer.price", of.price, "span", "price") : ""}
         <ul class="ticks">${of.includes.map((x, i) => `<li>${e(`offer.includes.${i}`, x)}</li>`).join("")}</ul>
         ${of.bonuses.length ? `<div class="lbl" style="margin-top:6px">Bonuses</div><ul class="ticks">${of.bonuses.map((x, i) => `<li>${e(`offer.bonuses.${i}`, x)}</li>`).join("")}</ul>` : ""}
         ${of.guarantee ? `<div class="guarantee"><b>Guarantee:</b> ${e("offer.guarantee", of.guarantee)}</div>` : ""}</section>
-      <section class="blk card"><h2><span class="n">4</span> Your unique mechanism</h2>
+      <section class="blk card"><h2>${num()} Your method</h2>
         ${e("mechanism.name", me.name, "p", "offer-name")}${e("mechanism.summary", me.summary, "div", "why")}
         <ol class="flow">${me.steps.map((s, i) => `<li>${e(`mechanism.steps.${i}.name`, s.name, "b")}${e(`mechanism.steps.${i}.text`, s.text)}</li>`).join("")}</ol></section>
     </div>
-    ${d.needFromYou.length ? `<div class="need"><b>Before we launch, we need from you:</b> ${d.needFromYou.map((x, i) => e(`needFromYou.${i}`, x)).join(" · ")}</div>` : ""}
-    <div class="foot"><span>HT SYNDICATE</span><span>${esc(p.name)} · Business plan</span></div>
+    ${d.needFromYou.length ? `<section class="blk"><h2>${num()} What we need from you</h2><ol class="needs">${d.needFromYou.map((x, i) => `<li>${e(`needFromYou.${i}`, x)}</li>`).join("")}</ol></section>` : ""}
+    ${foot()}
   </div>`;
 }
-function extHtml(p, x, text, letter) {
-  return `<div class="sheet"><div class="ext-head"><div class="kicker">Extension ${letter} · to the business plan</div><h1 style="display:block">${esc(x.title)}</h1></div>
-    <div class="ext">${md(text)}</div><div class="foot"><span>HT SYNDICATE</span><span>${esc(p.name)} · ${esc(x.title)}</span></div></div>`;
+function extHtml(p, x, text, part) {
+  // The part's own "# Title" becomes the page title; the kicker says which part of the document this is.
+  const body = String(text).replace(/^\s*#\s+.*\n?/, "");
+  return `<div class="sheet"><div class="ext-head"><div class="kicker">Part ${part.n} · ${esc(part.group)}</div><h1 style="display:block">${esc(x.title)}</h1></div>
+    <div class="ext ext-${x.id}">${md(body).replace(/<p><strong>([^<]*)<\/strong><\/p>/g, '<p class="label"><strong>$1</strong></p>')}</div><div class="foot"><span>HT SYNDICATE</span><span>${esc(p.name)} · ${esc(x.title)}</span></div></div>`;
 }
 function clientPackHtml(p) {
   const { d, exts } = docState(p);
-  const on = exts.filter((x) => x.on && x.sec?.text);
-  return (d.plan?.data ? planHtml(p, d.plan.data) : "") + on.map((x, i) => extHtml(p, x, x.sec.text, String.fromCharCode(65 + i))).join("");
+  const onExts = exts.filter((x) => x.on), parts = partLabels(onExts);
+  return (d.plan?.data ? planHtml(p, d.plan.data) : "") + onExts.filter((x) => x.sec?.text).map((x) => extHtml(p, x, x.sec.text, parts[x.id])).join("");
 }
 function researchHtml(p) {
   const steps = STEPS.filter((s) => hasOutput(p.steps[s.id]));
@@ -2142,15 +2203,26 @@ function researchHtml(p) {
       ${st.sources?.length ? `<h3>Research sources</h3><ol class="srcs">${st.sources.map((x) => `<li>${esc(x.title || "")} ${esc(x.url)}</li>`).join("")}</ol>` : ""}</div></div>`; }).join("")}
     </div>`;
 }
-function planMarkdown(p, d) {
+function planMarkdown(p, data) {
+  const d = normPlan(structuredClone(data)), n = d.niche, ic = d.idealClient;
   const b = (xs) => xs.map((x) => `- ${x}`).join("\n");
-  return `# ${p.name}: One-page business plan\n\n_${d.tagline || ""}_\n\n## 1. Your micro-niche\n\n**The problem you solve:** ${d.niche.problem}\n\n**The person you serve:** ${d.niche.avatar}\n\n${d.niche.why || ""}\n\n## 2. Your positioning\n\n> ${d.positioning.statement}\n\n${d.positioning.petals.map((x, i) => `${i + 1}. **${x.name}:** ${x.text}`).join("\n")}\n\n## 3. Your offer: ${d.offer.name}\n\n${d.offer.promise}\n\n**Investment:** ${d.offer.price}\n\n${b(d.offer.includes)}\n${d.offer.bonuses.length ? `\n**Bonuses**\n\n${b(d.offer.bonuses)}\n` : ""}${d.offer.guarantee ? `\n**Guarantee:** ${d.offer.guarantee}\n` : ""}\n## 4. Your unique mechanism: ${d.mechanism.name}\n\n${d.mechanism.summary}\n\n${d.mechanism.steps.map((x, i) => `${i + 1}. **${x.name}:** ${x.text}`).join("\n")}\n${d.needFromYou.length ? `\n## Before we launch, we need from you\n\n${b(d.needFromYou)}\n` : ""}`;
+  let sec = 0; const h = (t) => `## ${++sec}. ${t}`;
+  const onExts = docState(p).exts.filter((x) => x.on);
+  let out = `_Part 1_\n\n# ${p.name}: Your business foundation\n\n_${d.tagline || ""}_\n\n**In this document:** ${contentsLine(onExts)}\n\n`;
+  out += `${h("Your micro-niche")}\n\n${n.statement ? `> ${n.statement}\n\n` : ""}**The problem you solve:** ${n.problem}\n\n**The person you serve:** ${n.avatar}\n\n${n.why.length ? `**Why this niche is right for you**\n\n${b(n.why)}\n\n` : ""}${n.notFor ? `**Not for:** ${n.notFor}\n\n` : ""}`;
+  out += `${h("Your positioning")}\n\n> ${d.positioning.statement}\n\n${d.positioning.petals.map((x, i) => `${i + 1}. **${x.name}:** ${x.text}`).join("\n")}\n\n`;
+  if (ic) out += `${h("Your ideal client")}\n\n${ic.snapshot || ""}\n\n**What hurts right now**\n\n${b(ic.pains)}\n\n**What they already tried**\n\n${b(ic.tried)}\n\n**What they want instead:** ${ic.wants || ""}\n\n${ic.words.length ? `**In their words**\n\n${ic.words.map((x) => `- “${x}”`).join("\n")}\n\n` : ""}`;
+  out += `${h(`Your offer: ${d.offer.name}`)}\n\n${d.offer.promise}\n\n**Investment:** ${d.offer.price}\n\n${b(d.offer.includes)}\n${d.offer.bonuses.length ? `\n**Bonuses**\n\n${b(d.offer.bonuses)}\n` : ""}${d.offer.guarantee ? `\n**Guarantee:** ${d.offer.guarantee}\n` : ""}\n`;
+  out += `${h(`Your method: ${d.mechanism.name}`)}\n\n${d.mechanism.summary}\n\n${d.mechanism.steps.map((x, i) => `${i + 1}. **${x.name}:** ${x.text}`).join("\n")}\n`;
+  if (d.needFromYou.length) out += `\n${h("What we need from you")}\n\n${d.needFromYou.map((x, i) => `${i + 1}. ${x}`).join("\n")}\n`;
+  return out;
 }
 function clientPackMarkdown(p) {
   const { d, exts } = docState(p);
+  const onExts = exts.filter((x) => x.on), labels = partLabels(onExts);
   const parts = [];
   if (d.plan?.data) parts.push(planMarkdown(p, d.plan.data));
-  exts.filter((x) => x.on && x.sec?.text).forEach((x, i) => parts.push(x.sec.text.replace(/^#\s+(.+)$/m, `# Extension ${String.fromCharCode(65 + i)}: $1`)));
+  onExts.filter((x) => x.sec?.text).forEach((x) => parts.push(`_Part ${labels[x.id].n} · ${labels[x.id].group}_\n\n${x.sec.text}`));
   return parts.join("\n\n---\n\n") + "\n";
 }
 function researchMarkdown(p) {
@@ -2202,7 +2274,7 @@ async function viewClientDoc(id) {
   const running = clientJob && clientJob.projectId === id ? clientJob : null;
   const busy = (clientJob && !running) || job;
   const anyPart = !!d.plan?.data || exts.some((x) => x.sec?.text);
-  const tabs = [{ id: "plan", title: "Business plan", state: planState }, ...exts.filter((x) => x.on).map((x) => ({ id: x.id, title: x.title, state: x.state }))];
+  const tabs = [{ id: "plan", title: "Business foundation", state: planState }, ...exts.filter((x) => x.on).map((x) => ({ id: x.id, title: x.title, state: x.state }))];
   if (!tabs.some((t) => t.id === docTab)) docTab = "plan";
   const stateTxt = { ok: '<span class="pill ok">ready</span>', stale: '<span class="pill gold" title="The foundation changed after this was written">out of date</span>', missing: '<span class="pill">not written</span>' };
   const cur = tabs.find((t) => t.id === docTab);
@@ -2214,10 +2286,10 @@ async function viewClientDoc(id) {
       <aside class="doc-side">
         <div class="panel">
           <div class="eyebrow">For the client</div>
-          <h3 class="h3">One-page business plan + scripts</h3>
-          <p class="muted small">Niche, positioning (7 petals), offer and unique mechanism on one page. The scripts follow as separate extensions. No diagnosis, no research, no options we didn't pick.</p>
+          <h3 class="h3">Foundation + scripts</h3>
+          <p class="muted small">Part 1 is the business foundation on 2 pages: micro-niche, positioning, ideal client, offer, method and what we need. Then every ad script, then VSL 1 and VSL 2. No diagnosis, no research, no options we didn't pick.</p>
           <ul class="parts">
-            <li><span>Business plan</span>${stateTxt[planState]}</li>
+            <li><span>Business foundation</span>${stateTxt[planState]}</li>
             ${exts.map((x) => `<li><label><input type="checkbox" data-inc="${x.id}" ${x.on ? "checked" : ""} ${running ? "disabled" : ""}> ${esc(x.title)}</label>${x.on ? stateTxt[x.state] : '<span class="muted small">left out</span>'}</li>`).join("")}
           </ul>
           ${missingSteps.length ? `<div class="notice warn small">Finish the foundation first: ${missingSteps.map((s) => `<a href="#/p/${id}/${s}">${esc(SHORT[s])}</a>`).join(", ")}.</div>` : ""}
@@ -2239,8 +2311,8 @@ async function viewClientDoc(id) {
           ${(docTab === "plan" ? d.plan?.data : curExt?.sec?.text) && !running ? `<button type="button" id="editDoc">${icon("pencil")} Edit</button>${!busy && !missingSteps.length ? `<button type="button" id="redoDoc" title="Write this part again">${icon("refresh")} Rewrite</button>` : ""}` : ""}
         </div>
         <div class="paper preview" id="paper">
-          ${docTab === "plan" ? (d.plan?.data ? planHtml(p, d.plan.data) : `<div class="sheet placeholder"><div class="empty">${icon("file", "big")}<h3>The one-page business plan</h3><p class="muted">Click <b>Write the client document</b>. Claude writes the plan and the scripts in a few minutes. Keep this tab open.</p></div></div>`)
-            : curExt?.sec?.text ? extHtml(p, curExt, curExt.sec.text, String.fromCharCode(65 + exts.filter((x) => x.on).indexOf(curExt))) : `<div class="sheet placeholder"><div class="empty">${icon("file", "big")}<h3>${esc(cur.title)}</h3><p class="muted">Not written yet.</p></div></div>`}
+          ${docTab === "plan" ? (d.plan?.data ? planHtml(p, d.plan.data) : `<div class="sheet placeholder"><div class="empty">${icon("file", "big")}<h3>The business foundation</h3><p class="muted">Click <b>Write the client document</b>. Claude writes the foundation and the scripts in a few minutes. Keep this tab open.</p></div></div>`)
+            : curExt?.sec?.text ? extHtml(p, curExt, curExt.sec.text, partLabels(exts.filter((x) => x.on))[curExt.id]) : `<div class="sheet placeholder"><div class="empty">${icon("file", "big")}<h3>${esc(cur.title)}</h3><p class="muted">Not written yet.</p></div></div>`}
         </div>
         <div id="extEditor" style="display:none"><textarea class="code" id="extText">${esc(curExt?.sec?.text || "")}</textarea></div>
         <div class="row edit-bar" id="editBar" style="display:none"><span class="muted small">${docTab === "plan" ? "Click any text on the page to change it." : "Edit the Markdown text."}</span><span class="spacer"></span><button id="cancelDoc">Cancel</button><button class="primary" id="saveDoc">Save</button></div>
@@ -2250,7 +2322,7 @@ async function viewClientDoc(id) {
   document.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => { docTab = b.dataset.tab; route(); });
   document.querySelectorAll("[data-inc]").forEach((c) => c.onchange = async () => { await updateProject(id, (x) => { x.doc ??= {}; x.doc.include ??= {}; x.doc.include[c.dataset.inc] = c.checked; }); route(); });
   if ($("buildCd")) $("buildCd").onclick = async () => {
-    const edited = (planState === "stale" && d.plan?.edited ? ["Business plan"] : []).concat(exts.filter((x) => x.on && x.state === "stale" && x.sec?.edited).map((x) => x.title));
+    const edited = (planState === "stale" && d.plan?.edited ? ["Business foundation"] : []).concat(exts.filter((x) => x.on && x.state === "stale" && x.sec?.edited).map((x) => x.title));
     if (edited.length && !confirm(`Your hand edits to ${edited.join(", ")} will be replaced because the foundation changed. Continue?`)) return;
     if (!requireKey()) return;
     try { await buildClientDoc(id); route(); } catch (e) { alert(e.message); }
@@ -2265,9 +2337,9 @@ async function viewClientDoc(id) {
   $("pdfCd").onclick = async () => {
     const fresh = await Store.get(id); const st = docState(fresh);
     if (st.todo && !confirm(`${st.todo} part${st.todo > 1 ? "s are" : " is"} not written or out of date. Download the PDF anyway?`)) return;
-    printPages(`${fresh.name} - Business plan`, clientPackHtml(fresh));
+    printPages(`${fresh.name} - Foundation and scripts`, clientPackHtml(fresh));
   };
-  $("docxCd").onclick = async () => { const fresh = await Store.get(id); download(`${safeName(fresh.name)}-business-plan.docx`, markdownToDocx(clientPackMarkdown(fresh))); };
+  $("docxCd").onclick = async () => { const fresh = await Store.get(id); download(`${safeName(fresh.name)}-foundation-and-scripts.docx`, markdownToDocx(clientPackMarkdown(fresh))); };
   $("pdfRs").onclick = async () => { const fresh = await Store.get(id); printPages(`${fresh.name} - Research and reasoning (internal)`, researchHtml(fresh)); };
   $("docxRs").onclick = async () => { const fresh = await Store.get(id); download(`${safeName(fresh.name)}-research-and-reasoning-INTERNAL.docx`, markdownToDocx(researchMarkdown(fresh))); };
   if ($("editDoc")) $("editDoc").onclick = () => {
@@ -2278,7 +2350,7 @@ async function viewClientDoc(id) {
   if ($("cancelDoc")) $("cancelDoc").onclick = () => route();
   if ($("saveDoc")) $("saveDoc").onclick = async () => {
     if (docTab === "plan") {
-      const data = structuredClone(d.plan.data);
+      const data = normPlan(structuredClone(d.plan.data));
       $("paper").querySelectorAll("[data-k]").forEach((el) => {
         const path = el.dataset.k.split("."); let o = data;
         for (const k of path.slice(0, -1)) o = o[k];
@@ -2286,6 +2358,8 @@ async function viewClientDoc(id) {
       });
       for (const k of ["includes", "bonuses"]) data.offer[k] = data.offer[k].filter(Boolean);
       data.needFromYou = data.needFromYou.filter(Boolean);
+      data.niche.why = data.niche.why.filter(Boolean);
+      if (data.idealClient) for (const k of ["pains", "tried", "words"]) data.idealClient[k] = data.idealClient[k].filter(Boolean);
       await updateProject(id, (x) => { Object.assign(x.doc.plan, { data, edited: true, at: nowIso(), by: Team.me() }); });
     } else {
       const text = $("extText").value;

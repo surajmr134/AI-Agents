@@ -42,7 +42,7 @@ export const STEPS: StepDef[] = [
   },
   {
     id: "ads", title: "5. Ad scripts", file: "06-ad-scripts.md", maxSearches: 8,
-    task: "Write the ad scripts. Every script uses a different creative angle; hooks come from the avatar's 11 pm thoughts and questions; the offer, guarantee and mechanism must match the earlier steps exactly.",
+    task: "Write the full set of 12 ad scripts (3 per awareness stage) in the exact layout from the framework: the plan, every script with its persona table, three hooks, spoken script, production table, thumbnail, shoot note, proof slot, caption and headline, then the testing plan. No two scripts share the same persona, angle, stage and format. Hooks come from the avatar's 11 pm thoughts and voice-of-customer phrases; the offer, guarantee, method and call to action must match the earlier steps exactly.",
   },
   {
     id: "landing", title: "6. Landing page copy", file: "07-landing-page.md", maxSearches: 0,
