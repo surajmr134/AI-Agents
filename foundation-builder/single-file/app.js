@@ -1047,7 +1047,20 @@ const syncState = () => { try { return { seen: {}, ...JSON.parse(localStorage.ge
 const saveSyncState = (st) => { try { localStorage.setItem(SYNC_STATE_KEY, JSON.stringify(st)); } catch { /* private window */ } };
 const oldFormSyncOn = () => { const s = settings(); return !!(s.formSyncUrl && s.formSyncKey); };
 const formSyncOn = () => oldFormSyncOn() || !!Team.conn();
-const withSections = (list) => list.map((a) => { const section = SECTION_OF.get(norm(a.question)); return section ? { question: a.question, answer: a.answer, section } : { question: a.question, answer: a.answer }; });
+// The Google Form asks big questions as several small ones: their answers are joined back under the original question.
+const BIG_OF = new Map(QUESTIONNAIRE.sections.flatMap((s) => s.questions).flatMap((q) => (q.small || []).map((t) => [norm(t), q])));
+function joinSmall(list) {
+  const out = [], at = new Map();
+  for (const a of list) {
+    const q = BIG_OF.get(norm(a.question));
+    if (!q) { out.push(a); continue; }
+    if (!at.has(q)) { at.set(q, []); out.push({ question: q.title, parts: at.get(q) }); }
+    at.get(q).push(a);
+  }
+  // Only the first small question answered: the older form's one big answer, or a complete answer by itself.
+  return out.map((a) => !a.parts ? a : { question: a.question, answer: a.parts.length === 1 && norm(a.parts[0].question) === norm(BIG_OF.get(norm(a.parts[0].question)).small[0]) ? a.parts[0].answer : a.parts.map((p) => p.question + "\n" + p.answer).join("\n\n") });
+}
+const withSections = (list) => joinSmall(list).map((a) => { const section = SECTION_OF.get(norm(a.question)); return section ? { question: a.question, answer: a.answer, section } : { question: a.question, answer: a.answer }; });
 const emailOf = (answers) => (answers || []).find((a) => /^email/i.test(a.question))?.answer?.trim().toLowerCase() || "";
 
 async function fetchFormResponses(url, key) {

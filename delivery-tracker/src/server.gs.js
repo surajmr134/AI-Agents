@@ -589,7 +589,7 @@ function loadApi(key) {
       ok: true, data: data, me: me ? { id: me.id, name: me.name, dept: who.dept } : { id: "", name: "", dept: role === "full" ? "admin" : "" },
       logins: role === "full" ? Object.keys(loginStore()) : null, signups: role === "full" ? signupsForAdmin() : null, metaToken: !!P.META_TOKEN, cashfree: !!P.CASHFREE_CLIENT_ID,
       zoom: !!P.ZOOM_CLIENT_ID, ghl: !!P.GHL_API_TOKEN, teamKeys: teamKeys,
-      scriptVersion: 17, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
+      scriptVersion: 16, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
       ghlLocationId: P.GHL_LOCATION_ID || GHL_DEFAULT_LOCATION_ID,
       ghlPipelineId: P.GHL_PIPELINE_ID || GHL_DEFAULT_PIPELINE_ID,
       htsMetaAccount: "act_" + htsMetaAccountId(P.HTS_META_ACCOUNT || HTS_META_ACCOUNT),
@@ -698,8 +698,7 @@ function doPost(e) {
     if (b.action === "formResponses") { // the Foundation Builder reads clients' answers from here
       if (role !== "full") throw new Error("Not allowed");
       var fr = questionnaireResponses(settingsFrom(readAll()).timezone || "Asia/Kolkata");
-      var all = fr.responses.concat(smallFormResponses(settingsFrom(readSome(["settings"])).timezone || "Asia/Kolkata"));
-      return json({ ok: true, form: "Foundation Questionnaire", count: all.length, responses: all, unmatched: fr.unmatched });
+      return json({ ok: true, form: "Foundation Questionnaire", count: fr.responses.length, responses: fr.responses, unmatched: fr.unmatched });
     }
     if (b.action === "syncMeta") return json({ ok: true, result: syncMeta(b.days) });
     if (b.action === "syncSales") return json({ ok: true, result: syncSales() });
@@ -1128,14 +1127,14 @@ function questionnaireResponses(tz) {
 }
 // Every onboarding response: the original single form plus the 4-part questionnaire.
 function onboardingResponses(tz) {
-  var parts = formPartIds(), old = [], small = smallFormResponses(tz);
+  var parts = formPartIds(), old = [];
   try {
     var form = openForm_(props().getProperty("FORM_ID") || DEFAULT_FORM_ID, "the onboarding form; set FORM_ID in Script properties");
     try { fbOpenFormLimits(form); } catch (e) { Logger.log("Form limits: " + e.message); }
     old = formResponsesOf(form, tz);
-  } catch (e) { if (!parts.length && !props().getProperty("SMALL_FORM_ID")) throw e; Logger.log(e.message); } // the single form may be deleted once the 4 parts are in use
+  } catch (e) { if (!parts.length) throw e; Logger.log(e.message); } // the single form may be deleted once the 4 parts are in use
   var merged = questionnaireResponses(tz);
-  return { responses: old.concat(merged.responses, small), unmatched: merged.unmatched };
+  return { responses: old.concat(merged.responses), unmatched: merged.unmatched };
 }
 
 // ---------- HTS Sales Tracker (Pawan's workbook) ----------

@@ -18,27 +18,18 @@ const html = src("template.html")
 writeFileSync(join(root, "index.html"), html.replace("__FOUNDATION_URL__", "../foundation-builder/index.html"));
 writeFileSync(join(root, "..", "index.html"), html.replace("__FOUNDATION_URL__", "foundation-builder/index.html"));
 
-// The onboarding form with small questions: src/form-questions.json asks big questions as several small ones
-// ([question, help, "o" optional / "s" one line]). "of" is the original question that the answers are joined back under.
-const questionnaire = JSON.parse(readFileSync(join(root, "..", "foundation-builder", "intake", "questionnaire.json"), "utf8"));
-const parts = JSON.parse(src("form-questions.json")), used = new Set(), titles = new Set();
-const smallForm = questionnaire.sections.flatMap((s) => {
-  const pages = [[]];
-  for (const q of s.questions) {
-    let list = [{ title: q.title, type: q.type, required: q.required, help: q.help, options: q.options && q.options.filter((o) => !(q.other && o === "Other")), other: q.other, min: q.min, max: q.max, minLabel: q.minLabel, maxLabel: q.maxLabel }];
-    if (parts[q.id]) {
-      used.add(q.id);
-      list = parts[q.id].map(([title, help, flags = ""]) => ({ title, of: q.title, type: flags.includes("s") ? "short" : "paragraph", required: q.required && !flags.includes("o"), help: help || undefined }));
-      if (q.required !== list.some((x) => x.required)) throw new Error(q.id + ": required doesn't match the questionnaire");
-    }
-    for (const x of list) { if (titles.has(x.title)) throw new Error("Two questions are called " + x.title); titles.add(x.title); }
-    const page = pages[pages.length - 1]; // about 9 questions a page, and the small questions of one original stay together
-    if (page.length && page.length + list.length > 9) pages.push(list); else page.push(...list);
-  }
-  return pages.map((questions, i) => ({ title: pages.length > 1 ? `${s.title} (${i + 1} of ${pages.length})` : s.title, help: i ? "" : s.description, questions }));
+// Big onboarding questions are asked as several small ones: foundation-builder/intake/small-questions.json
+// ([question, help, "o" optional / "s" one line]). For each: the original wordings, then [question, help, required, one line].
+const intake = (f) => JSON.parse(readFileSync(join(root, "..", "foundation-builder", "intake", f), "utf8"));
+const questions = intake("questionnaire.json").sections.flatMap((s) => s.questions), small = intake("small-questions.json"), titles = new Set();
+const splitList = Object.entries(small).map(([id, list]) => {
+  const q = questions.find((x) => x.id === id); if (!q || q.type !== "paragraph") throw new Error("small-questions.json: no long question " + id);
+  const parts = list.map(([title, help = "", flags = ""]) => [title, help, q.required && !flags.includes("o"), flags.includes("s")]);
+  if (q.required !== parts[0][2]) throw new Error(id + ": the first small question must be " + (q.required ? "required" : "optional"));
+  return [[q.title, ...(q.oldTitles || [])], parts];
 });
-for (const id of Object.keys(parts)) if (!used.has(id)) throw new Error("form-questions.json: no question " + id);
+for (const t of [...questions.filter((q) => !small[q.id]).map((q) => q.title), ...splitList.flatMap((x) => x[1].map((p) => p[0]))]) { if (titles.has(t)) throw new Error("Two questions are called " + t); titles.add(t); }
 
-const gs = (src("server.gs.js") + "\n" + src("forms.gs.js").replace("/*__SMALL_FORM__*/", () => smallForm.map((p) => JSON.stringify(p)).join(",\n  "))).replace("/*__LOGIC__*/", () => logic.replace(/\nif \(typeof module[^\n]*\n?/, "\n"));
+const gs = (src("server.gs.js") + "\n" + src("forms.gs.js").replace("/*__SMALL_QUESTIONS__*/", () => splitList.map((x) => JSON.stringify(x)).join(",\n  "))).replace("/*__LOGIC__*/", () => logic.replace(/\nif \(typeof module[^\n]*\n?/, "\n"));
 writeFileSync(join(root, "apps-script", "Code.gs"), gs);
 console.log(`Wrote index.html (${Math.round(html.length / 1024)} KB) and apps-script/Code.gs (${Math.round(gs.length / 1024)} KB)`);

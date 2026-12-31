@@ -219,104 +219,79 @@ function obTest(formId, sheetId, size) {
 }
 
 // ===================================================================================
-// One onboarding Google Form with small questions
+// Small questions in the current onboarding form
 // ===================================================================================
-// Run "buildSmallQuestionForm" once from the toolbar; run it again if it says so. The current form is not changed.
-var SMALL_FORM = [
-  /*__SMALL_FORM__*/
+// Run "splitBigQuestions" once from the toolbar; run it again if it says so. It changes the current form itself: same link,
+// nothing deleted. A big question becomes its first small question (so earlier answers stay with it) and the others are added after it.
+var SMALL_QUESTIONS = [
+  /*__SMALL_QUESTIONS__*/
 ];
-var SF_TITLE = "Client Onboarding: Foundation Questionnaire (short questions)";
-var SF_SIZES = [10000, 20000, 30000, 45000, 60000, 90000, 130000, 200000];
+function splitBigQuestions() {
+  var started = Date.now(), form = FormApp.openById(props().getProperty("FORM_ID") || DEFAULT_FORM_ID), items = form.getItems();
+  var st = JSON.parse(props().getProperty("SPLIT_STATE") || "{}"), title = function (it) { return String(it.getTitle()).trim(); };
+  // A run that was cut off can leave one new question without a name at the end.
+  if (st.started) while (items.length && !title(items[items.length - 1]) && items[items.length - 1].getType() !== FormApp.ItemType.PAGE_BREAK) form.deleteItem(items.pop());
+  var names = items.map(title), find = function (list) { for (var i = 0; i < list.length; i++) { var n = names.indexOf(list[i].trim()); if (n >= 0) return n; } return -1; };
+  var missing = SMALL_QUESTIONS.filter(function (q) { return find([q[1][0][0]].concat(q[0])) < 0; });
+  if (missing.length) throw new Error("Nothing was changed: the form has no question \"" + missing[0][0][0] + "\". Send this message to Claude.");
+  if (!st.started) { splitBackup(form); st.started = new Date().toISOString(); props().setProperty("SPLIT_STATE", JSON.stringify(st)); Logger.log("The answers so far are copied to the Sheet tab \"form_backup\"."); }
 
-function buildSmallQuestionForm() {
-  var started = Date.now(), say = function (m) { Logger.log(m); };
-  var st = JSON.parse(props().getProperty("SMALL_FORM_STATE") || "{}"), save = function () { props().setProperty("SMALL_FORM_STATE", JSON.stringify(st)); };
-  var late = function () { return Date.now() - started > 270e3; }, again = "NOT FINISHED YET. Please click Run once more; it carries on where it stopped.";
-  if (!st.id) { st.id = FormApp.create(SF_TITLE).getId(); save(); }
-  var form = FormApp.openById(st.id);
-  if (!st.built) {
-    var plan = sfPlan(), have = form.getItems();
-    // The last item of a run that was cut off may be half finished: make it again.
-    if (have.length) { form.deleteItem(have[have.length - 1]); have.length--; }
-    for (var i = have.length; i < plan.length; i++) { if (late()) { say(i + " of " + plan.length + " items are in the form. " + again); return; } sfAdd(form, plan[i]); }
-    if (form.getItems().length !== plan.length) throw new Error("The form has " + form.getItems().length + " items instead of " + plan.length + ".");
-    form.setCollectEmail(false).setAllowResponseEdits(true).setProgressBar(true).setDescription(sfIntro(0))
-      .setConfirmationMessage("Thank you! We have all your answers. Our team will read them and get in touch.");
-    obPublish(form, say);
-    st.built = true; save();
-  }
-  if (!st.measured) {
-    for (var n = st.next || 0; n < SF_SIZES.length; n++) {
-      if (late()) { say(again); return; }
-      var ok = sfTry(form, SF_SIZES[n]);
-      if (!ok) break;
-      st.most = SF_SIZES[n]; st.next = n + 1; save();
+  for (var n = 0; n < SMALL_QUESTIONS.length; n++) {
+    if (Date.now() - started > 240e3) { Logger.log(n + " of " + SMALL_QUESTIONS.length + " big questions are done. NOT FINISHED YET. Please click Run once more; it carries on where it stopped."); return; }
+    var q = SMALL_QUESTIONS[n], parts = q[1], at = find([parts[0][0]].concat(q[0]));
+    for (var k = 1; k < parts.length; k++) {
+      var p = parts[k], have = names.indexOf(p[0]);
+      if (have < 0) {
+        var it = p[3] ? form.addTextItem() : form.addParagraphTextItem();
+        it.setTitle(p[0]).setRequired(p[2]); if (p[1]) it.setHelpText(p[1]);
+        have = names.length; names.push(p[0]);
+      }
+      if (have !== at + k) { form.moveItem(have, at + k); names.splice(at + k, 0, names.splice(have, 1)[0]); }
     }
-    sfCleanTests(form);
-    if (!st.most) throw new Error("The new form did not accept a test response, so the tracker is not using it. Send this message to Claude.");
-    form.setDescription(sfIntro(st.most));
-    st.measured = true; st.refused = SF_SIZES[n] || 0; save();
+    if (names[at] !== parts[0][0]) { form.getItems()[at].asParagraphTextItem().setTitle(parts[0][0]).setHelpText(parts[0][1]); names[at] = parts[0][0]; }
   }
-  props().setProperty("SMALL_FORM_ID", st.id);
-  // The timer that reads the forms: make it again from here, so that it runs the code that knows this form.
-  var timers = ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === "syncForm"; });
-  if (timers.length) { ScriptApp.newTrigger("syncForm").timeBased().everyMinutes(15).create(); timers.forEach(function (t) { ScriptApp.deleteTrigger(t); }); }
-  say("DONE. The test responses were deleted and the tracker now reads the new form too.");
-  say("LONGEST RESPONSE THAT WENT THROUGH: " + st.most + " characters in all answers together." + (st.refused ? " Refused: " + st.refused + "." : ""));
-  say("LINK FOR CLIENTS: " + form.getPublishedUrl());
-  say("Edit the form: " + form.getEditUrl());
+  form.setDescription(splitIntro(form.getDescription()));
+  var now = form.getItems().map(title);
+  if (now.join("\n") !== names.join("\n")) throw new Error("The questions are not in the expected order. Send this message to Claude.");
+  Logger.log(splitCheckBackup(form));
+  splitDropExtraForm();
+  Logger.log("DONE. The form now has the small questions. The link for clients is the same: " + form.getPublishedUrl());
 }
-function sfIntro(most) {
-  return "This form helps us build your foundation: your micro-niche, positioning, offer, ads and videos. The questions are short. It takes about 45-60 minutes. Write the way you speak; there are no wrong answers. If you are signed in to Google, your progress is saved as you go."
-    + (most ? "\n\nAll your answers together can be about " + String(Math.floor(most * 0.8 / 1000)) + ",000 characters long." : "") + " For very long material (chats, testimonials, documents), share a Google Drive link.";
+function splitIntro(text) {
+  var d = String(text || "").replace(/\s*There is no length limit on any answer: write as much as you like\.?/gi, "").trim();
+  if (/All your answers together/.test(d)) return d;
+  return d + "\n\nAll your answers together can be about 24,000 characters long. For very long material (chats, testimonials, documents), share a Google Drive link.";
 }
-function sfPlan() {
-  var out = [];
-  SMALL_FORM.forEach(function (p, i) { out.push({ type: i ? "page" : "header", title: p.title, help: p.help }); p.questions.forEach(function (q) { out.push(q); }); });
-  return out;
-}
-function sfAdd(form, q) {
-  if (q.type === "header" || q.type === "page") { (q.type === "page" ? form.addPageBreakItem() : form.addSectionHeaderItem()).setTitle(q.title).setHelpText(q.help || ""); return; }
-  var it = q.type === "paragraph" ? form.addParagraphTextItem() : q.type === "choice" ? form.addMultipleChoiceItem() : q.type === "checkbox" ? form.addCheckboxItem() : q.type === "scale" ? form.addScaleItem() : form.addTextItem();
-  it.setTitle(q.title).setRequired(!!q.required);
-  if (q.help) it.setHelpText(q.help);
-  if (q.type === "email") it.setValidation(FormApp.createTextValidation().requireTextIsEmail().build());
-  if (q.options) { it.setChoiceValues(q.options); if (q.other) it.showOtherOption(true); }
-  if (q.type === "scale") it.setBounds(q.min, q.max).setLabels(q.minLabel, q.maxLabel);
-}
-// Sends one test response with about this many characters through the public link. true = Google recorded it in full.
-function sfTry(form, total) {
-  var url = form.getPublishedUrl(), pub = obPublicForm(UrlFetchApp.fetch(url, { muteHttpExceptions: true }).getContentText());
-  var size = Math.ceil(total / pub.fields.filter(function (f) { return f.type === 1; }).length);
-  UrlFetchApp.fetch(url.replace(/\/viewform.*$/, "/formResponse"), { method: "post", contentType: "application/x-www-form-urlencoded", payload: obTestBody(pub, size), muteHttpExceptions: true });
-  for (var i = 0; i < 6; i++) {
-    Utilities.sleep(2500);
-    var got = obTestResponses(form.getId());
-    if (!got.length) continue;
-    var sum = got[0].getItemResponses().reduce(function (n, ir) { return n + String(ir.getResponse()).length; }, 0);
-    sfCleanTests(form);
-    return sum >= total;
-  }
-  return false;
-}
-function sfCleanTests(form) { obTestResponses(form.getId()).forEach(function (r) { form.deleteResponse(r.getId()); }); }
-
-// The new form's responses, with the small answers joined back under the original questions, so the rest of the tracker and
-// the Foundation Builder read them like any other response.
-function smallFormResponses(tz) {
-  var id = props().getProperty("SMALL_FORM_ID"); if (!id) return [];
-  return formResponsesOf(openForm_(id, "the onboarding form with short questions"), tz).filter(function (r) {
-    return !r.answers.some(function (a) { return a.answer === OB_TEST_EMAIL; });
-  }).map(function (r) { r.answers = joinSmallAnswers(r.answers); return r; });
-}
-function joinSmallAnswers(answers) {
-  var of = {}, out = [], at = {};
-  SMALL_FORM.forEach(function (p) { p.questions.forEach(function (q) { if (q.of) of[q.title] = q.of; }); });
-  answers.forEach(function (a) {
-    var big = of[a.question];
-    if (!big) { out.push(a); return; }
-    if (!at[big]) { at[big] = { question: big, answer: "" }; out.push(at[big]); }
-    at[big].answer += (at[big].answer ? "\n\n" : "") + a.question + "\n" + a.answer;
+function splitAnswers(r) { var out = {}; r.getItemResponses().forEach(function (ir) { out[ir.getItem().getId()] = { question: ir.getItem().getTitle(), answer: ir.getResponse() }; }); return out; }
+function splitBackup(form) {
+  var sh = fbSheet("form_backup", ["id", "part", "data"]), rows = [];
+  form.getResponses().forEach(function (r) {
+    var text = JSON.stringify({ submittedAt: r.getTimestamp().toISOString(), answers: splitAnswers(r) });
+    for (var i = 0, n = 0; i < text.length; i += FB_CHUNK, n++) rows.push([r.getId(), n, "|" + text.slice(i, i + FB_CHUNK)]);
   });
-  return out;
+  if (rows.length) sh.getRange(sh.getLastRow() + 1, 1, rows.length, 3).setValues(rows);
+  SpreadsheetApp.flush();
+}
+// Every answer in the backup must still be in the form.
+function splitCheckBackup(form) {
+  var sh = fbSheet("form_backup", ["id", "part", "data"]), text = {}, now = {}, lost = 0;
+  if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, 3).getValues().forEach(function (r) { (text[r[0]] = text[r[0]] || [])[Number(r[1])] = String(r[2]).slice(1); });
+  form.getResponses().forEach(function (r) { now[r.getId()] = splitAnswers(r); });
+  var ids = Object.keys(text);
+  ids.forEach(function (id) {
+    var was = JSON.parse(text[id].join("")).answers;
+    if (!now[id] || Object.keys(was).some(function (k) { return !now[id][k] || JSON.stringify(now[id][k].answer) !== JSON.stringify(was[k].answer); })) lost++;
+  });
+  return lost ? "CHECK: " + lost + " of " + ids.length + " earlier responses look different now (a client may have edited theirs). Their answers are safe in the Sheet tab \"form_backup\". Send this to Claude."
+    : "Checked: all " + ids.length + " earlier responses still have every answer.";
+}
+// The separate form that an earlier version made is not needed: move it to the bin, unless somebody answered it.
+function splitDropExtraForm() {
+  var st = JSON.parse(props().getProperty("SMALL_FORM_STATE") || "{}"); if (!st.id) return;
+  try {
+    if (FormApp.openById(st.id).getResponses().length) { Logger.log("The separate form \"(short questions)\" has responses, so it was kept."); return; }
+    DriveApp.getFileById(st.id).setTrashed(true);
+    ["SMALL_FORM_STATE", "SMALL_FORM_ID"].forEach(function (k) { props().deleteProperty(k); });
+    Logger.log("The separate form \"(short questions)\" from yesterday was moved to the bin.");
+  } catch (e) { Logger.log("The separate form could not be moved to the bin: " + e.message); }
 }
