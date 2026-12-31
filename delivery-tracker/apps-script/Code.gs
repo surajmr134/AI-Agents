@@ -2181,6 +2181,8 @@ function deleteRowAt_(t, id) {
 function json(o) { return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON); }
 // Who is calling. The team passcode is the admin key ("full"); SYNC_KEY is the scheduled Meta sync ("sync": read + Meta
 // writes only); a session token from a personal login is "full" for admins and "user" (one department) for everyone else.
+// Tech runs the tracker with the admins: every page, Settings and the saved keys.
+function fullAccess(dept) { return dept === "admin" || dept === "tech"; }
 function whoIs(k) {
   k = String(k || "");
   var sess = sessionFor(k);
@@ -2188,7 +2190,7 @@ function whoIs(k) {
   if (sess) {
     var S = settingsFrom({ settings: readTable("settings") });
     var dept = deptOf(S, sess.u);
-    if (dept) return { role: dept === "admin" ? "full" : "user", dept: dept, uid: sess.u };
+    if (dept) return { role: fullAccess(dept) ? "full" : "user", dept: dept, uid: sess.u };
   }
   if (!k || /^[0-9a-f]{64}$/.test(k)) throw new Error("Wrong passcode"); // an ended login, not a guess
   var bad = passwordTries(k);
@@ -2299,7 +2301,7 @@ function newSession(u, dept) {
   var token = randomToken(); all[token] = { u: u.id, x: now + 30 * 864e5, e: LOGIN_EPOCH };
   if (!u.id) all[token].p = shortHash(props().getProperty("PASSCODE"));
   props().setProperty("SESSIONS", JSON.stringify(all));
-  return { ok: true, token: token, me: { id: u.id, name: u.name, dept: dept } };
+  return { ok: true, token: token, me: { id: u.id, name: u.name, dept: dept, full: fullAccess(dept) } };
 }
 function acceptInviteApi(b) {
   var inv = inviteFor(b.token); if (!inv) return { ok: false, error: "This link has expired or was already used. Ask an admin for a new one." };
@@ -2361,21 +2363,26 @@ function userNameTaken(name) {
 }
 // The department a person picks while signing up only fills in the admin's choice. Admin is never offered or accepted here.
 function teamWord() { return String(props().getProperty("TEAM_WORD") || ""); }
+// Tech sees everything, so it has a word of its own (Script property TECH_WORD). Until an admin saves one, nobody can sign up as Tech.
+function techWord() { return String(props().getProperty("TECH_WORD") || ""); }
+function cleanWord(x) { return String(x || "").toLowerCase().replace(/[\s-]/g, ""); }
 var WORD_TRIES = 15;
 // "" when the word is right, otherwise what to tell the person. A word is easy to guess, so 15 wrong ones (from anyone) close
 // sign-up until 6 hours pass without another, or until an admin saves the word again.
-function wrongWord(v) {
-  var clean = function (x) { return String(x || "").toLowerCase().replace(/[\s-]/g, ""); }, cache = CacheService.getScriptCache(), n = Number(cache.get("word_bad") || 0);
-  if (!clean(v)) return "Type the special word. Ask your team if you don't know it.";
+function wrongWord(v, dept) {
+  var tech = dept === "tech", want = cleanWord(tech ? techWord() : teamWord()), cache = CacheService.getScriptCache(), n = Number(cache.get("word_bad") || 0);
+  if (!want) return "Nobody can sign up as Tech yet. An admin first saves the Tech word in Settings → Team & access.";
+  if (!cleanWord(v)) return "Type the special word. Ask your team if you don't know it.";
   if (n >= WORD_TRIES) return "Too many wrong tries, so sign-up is closed for a few hours. An admin can open it again in Settings → Team & access.";
-  if (clean(v) === clean(teamWord())) return "";
+  if (cleanWord(v) === want) return "";
   cache.put("word_bad", String(n + 1), 21600);
-  return "That special word isn't right. Ask your team for it.";
+  return tech ? "That word isn't right. Tech has its own special word: ask an admin for it." : "That special word isn't right. Ask your team for it.";
 }
-function setTeamWord(v) {
-  v = String(v || "").replace(/\s+/g, " ").trim();
-  if (v && (v.length < 5 || v.length > 40)) throw new Error("Use 5 to 40 characters for the special word");
-  props().setProperty("TEAM_WORD", v); CacheService.getScriptCache().remove("word_bad");
+function setWords(word, tech) {
+  var tidy = function (v, old) { v = v === undefined ? old : String(v || "").replace(/\s+/g, " ").trim(); if (v && (cleanWord(v).length < 5 || v.length > 40)) throw new Error("Use 5 to 40 letters or numbers for a special word"); return v; };
+  word = tidy(word, teamWord()); tech = tidy(tech, techWord());
+  if (tech && cleanWord(tech) === cleanWord(word)) throw new Error("Use a different word for Tech: everyone on the team knows the other one");
+  props().setProperty("TEAM_WORD", word); props().setProperty("TECH_WORD", tech); CacheService.getScriptCache().remove("word_bad");
 }
 // The email step. The sign-up waits 15 minutes in the script's cache, with the code hashed.
 function sendSignupCode(rec) {
@@ -2413,6 +2420,7 @@ function joinNow(r, dept) {
   if (!hits.length) hits = users.filter(function (x) { return x.active && first && normName(x.name) === first; });
   var u = hits.length === 1 ? hits[0] : null, has = u ? deptOf(S, u.id) : "";
   if (hits.some(function (x) { return deptOf(S, x.id) === "admin"; })) return { ok: false, error: r.name + " is an admin on the team list, so you can't sign up under that name. Another admin can set your login in Settings → Team & access." };
+  if (r.d !== "tech" && hits.some(function (x) { return deptOf(S, x.id) === "tech"; })) return { ok: false, error: r.name + " is in Tech on the team list. Sign up again with Tech as your department and the Tech word." };
   if (u && (store[u.id] || (u.email && u.email.toLowerCase() !== String(r.e || "").toLowerCase()))) {
     if (normName(u.name) === want) return { ok: false, error: r.name + " is already on the team list with another login or email. Log in with that one, or ask an admin." };
     u = null; // only the first name is the same: a different person
@@ -2446,7 +2454,7 @@ function signUpApi(b) {
     else if (!/^[^\s@,;<>"]+@[^\s@,;<>"]+\.[a-z]{2,}$/.test(email) || email.length > 120) no = b.email === undefined ? "Refresh the page and sign up again." : "Enter your email address.";
     else if (!askedDept(b.dept)) no = "Pick your department.";
     else if (pw.length < 8) no = "Use at least 8 characters for the password.";
-    else no = wrongWord(b.word); // before the email, so strangers can't make the tracker send any
+    else no = wrongWord(b.word, b.dept); // before the email, so strangers can't make the tracker send any
     if (no) return { ok: false, error: no };
     var store = loginStore(); if (teamUsers().some(function (u) { return store[u.id] && String(u.email || "").toLowerCase() === email; })) return { ok: false, error: "You already have a login. Log in, or press Forgot password." };
     return sendSignupCode({ name: name, e: email, s: salt, h: pwHash(pw, salt), d: askedDept(b.dept) });
@@ -2463,7 +2471,7 @@ function googleSignup(j, email, dept, word) {
   var rec = { name: cleanPersonName(j.name) || email.split("@")[0], e: email.slice(0, 120), d: askedDept(dept) };
   if (teamWord()) {
     if (!dept && !word) return { ok: false, needDept: true, email: email, error: "You're new here. Refresh the page and try again to pick your department." };
-    var bad = rec.d ? wrongWord(word) : "Pick your department."; return bad ? { ok: false, error: bad } : joinNow(rec, rec.d);
+    var bad = rec.d ? wrongWord(word, rec.d) : "Pick your department."; return bad ? { ok: false, error: bad } : joinNow(rec, rec.d);
   }
   if (signupList().some(function (r) { return r.e === email; })) return { ok: true, pending: true, message: SIGNUP_WAIT };
   if (!dept) return { ok: false, needDept: true, email: email, error: "You're new here. Refresh the page and try again to pick your department." };
@@ -2639,10 +2647,10 @@ function loadApi(key) {
     if (role === "user") data = dbForDept(data, who.dept);
     var me = who.uid ? (teamUsers(data).filter(function (u) { return u.id === who.uid; })[0] || { id: who.uid }) : null;
     return {
-      ok: true, data: data, me: me ? { id: me.id, name: me.name, dept: who.dept } : { id: "", name: "", dept: role === "full" ? "admin" : "" },
+      ok: true, data: data, me: me ? { id: me.id, name: me.name, dept: who.dept, full: role === "full" } : { id: "", name: "", dept: role === "full" ? "admin" : "", full: role === "full" },
       logins: role === "full" ? Object.keys(loginStore()) : null, signups: role === "full" ? signupsForAdmin() : null, metaToken: !!P.META_TOKEN, cashfree: !!P.CASHFREE_CLIENT_ID,
       zoom: !!P.ZOOM_CLIENT_ID, ghl: !!P.GHL_API_TOKEN, teamKeys: teamKeys,
-      scriptVersion: 17, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
+      scriptVersion: 18, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
       ghlLocationId: P.GHL_LOCATION_ID || GHL_DEFAULT_LOCATION_ID,
       ghlPipelineId: P.GHL_PIPELINE_ID || GHL_DEFAULT_PIPELINE_ID,
       htsMetaAccount: "act_" + htsMetaAccountId(P.HTS_META_ACCOUNT || HTS_META_ACCOUNT),
@@ -2761,8 +2769,8 @@ function doPost(e) {
     if (b.action === "syncAllSources") return json({ ok: true, result: syncAllSources() });
     if (b.action === "teamWord") { // admins see the special word for sign-up, and change it by sending word ("" = an admin approves everyone)
       if (role !== "full") throw new Error("Not allowed");
-      if (b.word !== undefined) setTeamWord(b.word);
-      return json({ ok: true, word: teamWord() });
+      if (b.word !== undefined || b.tech !== undefined) setWords(b.word, b.tech);
+      return json({ ok: true, word: teamWord(), tech: techWord() });
     }
     if (b.action === "getSavedKeys") {
       if (role !== "full") throw new Error("Not allowed");

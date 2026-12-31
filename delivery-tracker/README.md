@@ -58,7 +58,7 @@ Each team member logs in with their **own name and password** and sees only thei
 |---|---|
 | Admin | everything, including Settings |
 | Marketing | Needs action, Clients, Milestones, Build foundation, Meta Command Centre, Meta integration, Client results, Review calls |
-| Tech & funnel | Needs action, Clients, Milestones, Build foundation, Reminders |
+| Tech & funnel | Everything, like an admin: all pages, Settings and the saved keys (script version 18) |
 | Business coach & accounts | Dashboard, Needs action, Clients, Milestones, Payments, Review calls, Attendance, Client results, Reminders |
 | Sales | HTSyndicate |
 
@@ -77,7 +77,7 @@ The login page has a **Sign up** link: a full name, a department, a user name an
 - **Email and password**: they type the word, get a 6-digit code by email (15 minutes, 5 tries), type it and are in.
 - **Google**: the word only. Google has already checked the address.
 
-An admin sets the word in **Settings → Team & access → Special word for sign-up**. It is kept in Script property `TEAM_WORD` and must never be written in this public repository. Capitals and spaces don't matter. After 15 wrong words sign-up closes until 6 hours pass without another, or until an admin saves the word again. The word is checked before any email is sent, at most 25 codes go out an hour, and the emails count towards Google's daily limit. Change the word when someone leaves.
+An admin sets the word in **Settings → Team & access → Special word for sign-up**. It is kept in Script property `TEAM_WORD` and must never be written in this public repository. Capitals and spaces don't matter. **Tech has a word of its own** (`TECH_WORD`), because Tech sees and changes everything: the team's word doesn't work for Tech, and until an admin saves a Tech word nobody can sign up as Tech. After 15 wrong words sign-up closes until 6 hours pass without another, or until an admin saves the word again. The word is checked before any email is sent, at most 25 codes go out an hour, and the emails count towards Google's daily limit. Change the word when someone leaves.
 
 Signing up never makes anyone an admin. Someone whose email is already on the team list gets their own place there, with the department an admin gave them. A name on the list is linked only if that person is not an admin and has no login or other email.
 
