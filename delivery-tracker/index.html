@@ -2555,7 +2555,7 @@ function openTeamLogin() { CONN = { url: TEAM_URL, key: "" }; localStorage.setIt
 function needsLogin() { return !!(CONN.url && !CONN.key); }
 // Who is logged in: {id, name, dept} from a personal login, or dept "admin" for the team password (the admin key).
 let ME = (() => { try { return JSON.parse(localStorage.getItem("dt_me") || "null"); } catch (e) { return null; } })();
-function setMe(me) { ME = me || null; if (!ME) SAVED_KEYS = TEAM_CODE = null; try { if (ME) localStorage.setItem("dt_me", JSON.stringify(ME)); else localStorage.removeItem("dt_me"); } catch (e) {} }
+function setMe(me) { ME = me || null; if (!ME) SAVED_KEYS = JOIN = null; try { if (ME) localStorage.setItem("dt_me", JSON.stringify(ME)); else localStorage.removeItem("dt_me"); } catch (e) {} }
 // Data kept in this browser only (no Sheet) has no logins: everything is open, as before.
 function myDept() { return !isSheet() ? "admin" : (ME && ME.dept) || "admin"; }
 function isAdmin() { return myDept() === "admin"; }
@@ -2920,7 +2920,7 @@ function render() {
   const keepFoundation = r.name === "foundation" && !!$app.querySelector("iframe[data-fb]");
   if (!keepFoundation) {
     $app.classList.toggle("still", !!render.keepScroll);
-    try { CLIENT_IDX = new Map(); ID_IDX = null; const html = (ROUTES[r.name] || pageDashboard)(r.arg); CLIENT_IDX = null; $app.innerHTML = html; addEyes($app); if (r.name === "settings" || r.name === "meta-connect") fillSavedKeys(); if (r.name === "settings") loadTeamCode(); }
+    try { CLIENT_IDX = new Map(); ID_IDX = null; const html = (ROUTES[r.name] || pageDashboard)(r.arg); CLIENT_IDX = null; $app.innerHTML = html; addEyes($app); if (r.name === "settings" || r.name === "meta-connect") fillSavedKeys(); if (r.name === "settings") loadJoin(); }
     catch (e) { console.error(e); $app.innerHTML = `<div class="error">Something went wrong on this page: ${h(e.message)}</div>`; }
     finally { CLIENT_IDX = ID_IDX = null; }
   }
@@ -5194,11 +5194,11 @@ function pageLogin() {
   <p id="login_err" class="auth-err"></p><p class="auth-foot"><a href="javascript:void 0" onclick="UI.forgot=false;render()">Back to log in</a></p></div></div>`;
   if (UI.signupDone) return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>Request sent</h1><p class="muted">${h(UI.signupDone)}</p>
   <button class="primary wide" onclick="UI.signupDone='';render()">Back to log in</button></div></div>`;
-  if (UI.googleNew) return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>One last thing</h1><p class="muted">Pick your department${byCode() ? " and type the team code" : ". An admin checks it before you can get in"}.</p>
+  if (UI.googleNew) return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>One last thing</h1><p class="muted">Pick your department${{ code: " and type the team code", open: " and you're in" }[joinMode()] || ". An admin checks it before you can get in"}.</p>
   <form onsubmit="event.preventDefault();googleDept()"><label class="q" for="su_dept">Your department</label><select id="su_dept">${deptChoices()}</select><div id="su_code_box">${byCode() ? codeBox() : ""}</div>
   <button class="primary wide" type="submit">Sign up with Google</button></form>
   <p id="login_err" class="down auth-err"></p><p class="auth-foot">Signing up as ${h(UI.googleNew.email)} · <a href="javascript:void 0" onclick="UI.googleNew=null;render()">Back to log in</a></p></div></div>`;
-  if (UI.signup) return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>Create your login</h1><p class="muted">${byCode() ? "You get in right away with the team code." : "No invite email needed. An admin approves you before you can get in."}</p>
+  if (UI.signup) return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>Create your login</h1><p class="muted">${{ code: "You get in right away with the team code.", open: "Sign up once and you're in. This browser keeps you logged in." }[joinMode()] || "No invite email needed. An admin approves you before you can get in."}</p>
   <div id="g_btn" class="g-btn"></div><div id="g_or" class="auth-or" hidden><span>or</span></div>
   <form method="post" action="#" onsubmit="event.preventDefault();signUp()">
   <label class="q" for="su_full">Your full name</label><input type="text" id="su_full" autocomplete="name" maxlength="50">
@@ -5218,10 +5218,11 @@ function pageLogin() {
   <p id="login_err" class="down auth-err"></p>
   <p class="auth-foot"><span id="new_here">${newHere()}</span> · <a href="javascript:void 0" onclick="UI.adminLogin=true;render()">Admin login</a></p></div></div>`;
 }
-function deptChoices() { return `<option value="">Pick one…</option>${DEPARTMENTS.filter((d) => d.key !== "admin").map((d) => `<option value="${d.key}">${h(d.label)}</option>`).join("")}${byCode() ? "" : `<option value="other">Something else</option>`}`; }
+function deptChoices() { return `<option value="">Pick one…</option>${DEPARTMENTS.filter((d) => d.key !== "admin").map((d) => `<option value="${d.key}">${h(d.label)}</option>`).join("")}${joinMode() !== "approve" ? "" : `<option value="other">Something else</option>`}`; }
 // The sign-up link shows once the Apps Script behind the page has it (script version 9).
-// With a team code people get in at once; without one (an older script, or no code made yet) an admin approves them.
-function byCode() { return !!(LOGIN_CFG && LOGIN_CFG.teamCode); }
+// Who gets in after signing up: "open" (anyone, at once), "code" (with the team code) or "approve" (also every older script).
+function joinMode() { return (LOGIN_CFG && LOGIN_CFG.signupMode) || "approve"; }
+function byCode() { return joinMode() === "code"; }
 function codeBox() { return `<label class="q" for="su_code">Team code <span class="muted">(from the message with the link)</span></label><input type="text" id="su_code" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="20" placeholder="XXXX-XXXX">`; }
 function newHere() { return LOGIN_CFG && LOGIN_CFG.signup ? `New to the team? <a href="javascript:void 0" onclick="UI.signup=true;render()"><b>Sign up</b></a>` : "New to the team? Ask an admin to send you an invite email."; }
 // Focus the first empty box and, when an admin has set it up, show the Google button.
@@ -5351,24 +5352,31 @@ async function changeMyPassword() {
   });
 }
 let LOGINS = null, SIGNUPS = []; // SIGNUPS: people who signed up on the login page and wait for an admin
-// The code people type when they sign up. Only an admin's page can ask for it; it is kept in memory.
-let TEAM_CODE = null;
-async function loadTeamCode(fresh) {
-  if (!isSheet() || !isAdmin() || SCRIPT_VERSION < 17) return;
-  if (TEAM_CODE === null || fresh) { const login = CONN.key; try { const j = await api({ action: "teamCode", fresh: !!fresh }); if (CONN.key !== login) return; TEAM_CODE = j.code; } catch (e) { return toast("Couldn't get the team code: " + e.message, true); } }
-  const el = document.getElementById("team_code"); if (el) el.textContent = TEAM_CODE;
+// Who can sign up. Only an admin's page can ask for it (the team code is part of it); it is kept in memory.
+let JOIN = null; // {mode, code}
+async function loadJoin(change) {
+  if (!isSheet() || !isAdmin() || SCRIPT_VERSION < 17) return false;
+  if (!JOIN || change) { const login = CONN.key; try { const j = await api(Object.assign({ action: "signupSettings" }, change)); if (CONN.key !== login) return false; JOIN = { mode: j.mode, code: j.code }; } catch (e) { toast("Couldn't load who can sign up: " + e.message, true); return false; } }
+  const el = document.getElementById("join_box"); if (el) el.innerHTML = joinBox();
+  return true;
 }
 function teamMessage() {
-  return `Hi team, please open our Delivery Tracker and sign up once:\n\n${teamLink()}\n\nTeam code: ${TEAM_CODE}\n\n1. Click Sign up.\n2. Use the Google button, or choose a user name and password.\n3. Choose your department and type the team code.\n\nYou get in right away. Please don't share the code outside the team.`;
+  return `Hi team, please open our Delivery Tracker and sign up once:\n\n${teamLink()}\n${JOIN.mode === "code" ? "\nTeam code: " + JOIN.code + "\n" : ""}\n1. Click Sign up.\n2. Use the Google button, or choose a user name and password.\n3. Choose your department${JOIN.mode === "code" ? " and type the team code" : ""}.\n\n${JOIN.mode === "approve" ? "I'll approve you, then you can log in." : "You get in right away."}`;
 }
-async function copyTeamMessage() { if (!TEAM_CODE) await loadTeamCode(); if (!TEAM_CODE) return; try { await navigator.clipboard.writeText(teamMessage()); toast("Message copied. Paste it in your team chat."); } catch (e) { prompt("Copy this message:", teamMessage()); } }
-async function freshTeamCode() { if (!confirm("Make a new team code? The old one stops working. People who already signed up stay in.")) return; await loadTeamCode(true); toast("New team code ready"); }
-function teamCodePanel() {
-  if (SCRIPT_VERSION < 17) return "";
-  return `<h3 style="margin-top:22px">Team code for sign-up</h3>
-    <p class="muted small">Anyone who has this code can sign up and gets in right away, in the department they choose. No approval needed. Nobody can become an admin with it. Share it only with your team, and make a new code when someone leaves.</p>
-    <div class="row"><code id="team_code" style="font-size:18px;padding:8px 14px">${h(TEAM_CODE || "…")}</code><button class="primary" onclick="copyTeamMessage()">Copy message for the team</button><button onclick="freshTeamCode()">Make a new code</button></div>`;
+async function copyTeamMessage() { try { await navigator.clipboard.writeText(teamMessage()); toast("Message copied. Paste it in your team chat."); } catch (e) { prompt("Copy this message:", teamMessage()); } }
+async function setJoinMode(mode) {
+  if (mode === "open" && !confirm("Let anyone in? Every person who finds the tracker link can sign up and see the clients and payments of the department they choose.")) return loadJoin();
+  if (await loadJoin({ mode })) toast("Saved");
 }
+async function freshTeamCode() { if (!confirm("Make a new team code? The old one stops working. People who already signed up stay in.")) return; if (await loadJoin({ fresh: true })) toast("New team code ready"); }
+const JOIN_MODES = [["open", "Anyone with the link, no check"], ["code", "Only people with the team code"], ["approve", "Only after an admin approves"]];
+function joinBox() {
+  if (!JOIN) return `<p class="muted small">Loading…</p>`;
+  return `<div class="row"><select id="join_mode" onchange="setJoinMode(this.value)" style="max-width:320px">${JOIN_MODES.map(([k, l]) => `<option value="${k}" ${JOIN.mode === k ? "selected" : ""}>${l}</option>`).join("")}</select><button class="primary" onclick="copyTeamMessage()">Copy message for the team</button></div>
+    ${JOIN.mode === "open" ? `<p class="small down">The tracker link is public. Anyone who finds it can sign up and see the data of the department they choose. To remove someone, set their department to "No access" below.</p>` : ""}
+    ${JOIN.mode === "code" ? `<div class="row" style="margin-top:10px"><code id="team_code" style="font-size:18px;padding:8px 14px">${h(JOIN.code)}</code><button onclick="freshTeamCode()">Make a new code</button></div><p class="muted small">Share it only with your team, and make a new code when someone leaves.</p>` : ""}`;
+}
+function joinPanel() { return SCRIPT_VERSION < 17 ? "" : `<h3 style="margin-top:22px">Who can sign up</h3><p class="muted small">Nobody becomes an admin by signing up. People whose email is in the Users directory always get in with Google.</p><div id="join_box">${joinBox()}</div>`; }
 function signupsNotice() { return isSheet() && isAdmin() && SIGNUPS.length ? `<div class="notice warn"><b>${SIGNUPS.length} ${SIGNUPS.length === 1 ? "person is" : "people are"} waiting for access:</b> ${SIGNUPS.map((r) => h(r.name)).join(", ")}. <a href="#/settings">Approve or reject in Settings → Team & access</a></div>` : ""; }
 function signupsPanel(users) {
   if (!SIGNUPS.length) return "";
@@ -5399,7 +5407,7 @@ async function rejectSignup(id) {
 function teamLoginsPanel() {
   const users = (S.users || []).filter((u) => u.active !== false && u.active !== "false");
   const acc = accessMap(S);
-  return `${teamCodePanel()}${signupsPanel(users)}<h3 style="margin-top:22px">Team logins</h3>
+  return `${joinPanel()}${signupsPanel(users)}<h3 style="margin-top:22px">Team logins</h3>
     <p class="muted small">Give each person a department, then press <b>Email invite</b>. They get an email with their user ID and a link to choose their own user name and password (the link works for 7 days). They see only their department's pages; admins see everything. Passwords are stored hashed in the Apps Script, never in the Sheet or this page. ${LOGINS === null ? "<b>The Apps Script needs the new version deployed before logins work.</b>" : ""}</p>
     <div class="tbl-wrap"><table class="t compact"><thead><tr><th>Person</th><th>Department</th><th>Login</th><th></th></tr></thead><tbody>
     ${users.map((u) => { const has = (LOGINS || []).includes(u.id); return `<tr><td><b>${h(u.name)}</b><div class="muted small">${u.email ? h(u.email) : "No email yet: add it in Users directory above"}</div></td>

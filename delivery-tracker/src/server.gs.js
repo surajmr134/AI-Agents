@@ -298,7 +298,7 @@ function loginApi(b) {
   var dept = u ? deptOf(S, u.id) : "";
   if (!u || !rec || pwHash(b.password, rec.s) !== rec.h || !dept) {
     var asked = signupList().filter(function (r) { return r.n && r.n === String(b.user || "").trim().toLowerCase(); })[0];
-    if (asked && pwHash(b.password, asked.s) === asked.h) return { ok: false, error: SIGNUP_WAIT };
+    if (asked && pwHash(b.password, asked.s) === asked.h) return signupMode() === "open" && asked.d ? joinNow(asked, asked.d) : { ok: false, error: SIGNUP_WAIT };
     cache.put(rk, String(Number(cache.get(rk) || 0) + 1), 900);
     return { ok: false, error: "That name or password isn't right." };
   }
@@ -381,9 +381,11 @@ function googleLoginApi(b) {
   return newSession(u, dept);
 }
 // ---------- sign-up from the login page (no invite email needed) ----------
-// With the team code (Script property TEAM_CODE, shown to admins in Settings) a person gets in at once, in the department they
-// pick, but never as an admin. The page and this script's address are public, so the code is what keeps strangers out.
-// Until an admin has opened Settings once there is no code, and a request opens nothing: it waits in
+// Script property SIGNUP_MODE, changed by admins in Settings, says who gets in:
+//   open (default): anyone, at once, in the department they pick. The page is public, so this includes strangers who find it.
+//   code: only with the team code (Script property TEAM_CODE).
+//   approve: nobody until an admin says yes.
+// Signing up never makes anyone an admin. In approve mode a request opens nothing: it waits in
 // Script property SIGNUPS until an admin approves it and picks a department, or rejects it. Kept 30 days, at most 20 at a time
 // (a Script property holds 9 KB, and this stops a stranger from filling it).
 var SIGNUP_MAX = 20;
@@ -400,6 +402,17 @@ function userNameTaken(name) {
 }
 // The department a person picks while signing up only fills in the admin's choice. Admin is never offered or accepted here.
 function teamCode() { return String(props().getProperty("TEAM_CODE") || ""); }
+function signupMode() { var m = props().getProperty("SIGNUP_MODE"); return m === "code" || m === "approve" ? m : "open"; }
+function signupSettings() { return { ok: true, mode: signupMode(), code: signupMode() === "code" ? teamCode() || newTeamCode() : "" }; }
+// "" when this person may come in now, otherwise what to tell them. A Script property holds 9 KB (about 55 logins), so a
+// flood of made-up sign-ups must stop well before it breaks the logins of the team.
+function joinRefused(code, store, users) {
+  if (Object.keys(store).length >= 45 || users.length >= 80) return "There are too many accounts. Ask an admin to remove old ones.";
+  if (signupMode() === "code") return wrongTeamCode(code);
+  var cache = CacheService.getScriptCache(), n = Number(cache.get("signup_n") || 0);
+  if (n >= 30) return "Too many sign-ups right now. Wait an hour and try again.";
+  cache.put("signup_n", String(n + 1), 3600); return "";
+}
 function newTeamCode() {
   var abc = "ABCDEFGHJKMNPQRSTUVWXYZ23456789", hex = randomToken(), out = "";
   for (var i = 0; i < 8; i++) out += (i === 4 ? "-" : "") + abc.charAt(parseInt(hex.substr(i * 6, 6), 16) % abc.length);
@@ -414,15 +427,16 @@ function wrongTeamCode(v) {
   cache.put("code_bad", String(n + 1), 3600);
   return "That team code isn't right. Check the message with the tracker link, or ask for the new code.";
 }
-// Lets someone with the right team code in. Someone already on the team list keeps their place there, so their work stays
+// Lets someone in at once. Someone already on the team list keeps their place there, so their work stays
 // theirs, but only when that takes over nothing: not an admin, no login yet, no other email.
-function joinWithCode(r, dept) {
+function joinNow(r, dept, code) {
   if (!dept) return { ok: false, error: "Pick your department." };
   var rows = readTable("users"), S = settingsFrom({ settings: readTable("settings") }), users = usersFrom({ users: rows }, S), store = loginStore(), want = normName(r.name), first = want.split(" ")[0];
+  var no = joinRefused(code, store, users); if (no) return { ok: false, error: no };
   var hits = users.filter(function (x) { return x.active && want && normName(x.name) === want; });
   if (!hits.length) hits = users.filter(function (x) { return x.active && first && normName(x.name) === first; });
   var u = hits.length === 1 ? hits[0] : null, has = u ? deptOf(S, u.id) : "";
-  if (hits.some(function (x) { return deptOf(S, x.id) === "admin"; })) return { ok: false, error: r.name + " is an admin on the team list, so this can't be done with the team code. Another admin can set your login in Settings → Team & access." };
+  if (hits.some(function (x) { return deptOf(S, x.id) === "admin"; })) return { ok: false, error: r.name + " is an admin on the team list, so you can't sign up under that name. Another admin can set your login in Settings → Team & access." };
   if (u && (store[u.id] || (u.email && u.email.toLowerCase() !== String(r.e || "").toLowerCase()))) {
     if (normName(u.name) === want) return { ok: false, error: r.name + " is already on the team list with another login or email. Log in with that one, or ask an admin." };
     u = null; // only the first name is the same: a different person
@@ -446,18 +460,17 @@ function signUpApi(b) {
   if (name.length < 2) return { ok: false, error: "Enter your full name." };
   if (!/^[a-z0-9._-]{3,30}$/.test(user)) return { ok: false, error: "User name: 3 to 30 letters, numbers, dots, dashes or underscores." };
   if (pw.length < 8) return { ok: false, error: "Use at least 8 characters for the password." };
-  if (userNameTaken(user) || signupList().some(function (r) { return r.n === user && !(teamCode() && pwHash(pw, r.s) === r.h); })) return { ok: false, error: "That user name is taken. Pick another one." };
-  var bad = teamCode() ? wrongTeamCode(b.code) : ""; if (bad) return { ok: false, error: bad };
+  if (userNameTaken(user) || signupList().some(function (r) { return r.n === user && !(signupMode() !== "approve" && pwHash(pw, r.s) === r.h); })) return { ok: false, error: "That user name is taken. Pick another one." };
   var salt = randomToken().slice(0, 24), rec = { name: name, n: user, s: salt, h: pwHash(pw, salt), d: askedDept(b.dept) };
-  return teamCode() ? joinWithCode(rec, rec.d) : addSignup(rec);
+  return signupMode() !== "approve" ? joinNow(rec, rec.d, b.code) : addSignup(rec);
 }
 // A Google account that isn't on the team list: j is Google's own answer, already checked by googleLoginApi.
 function googleSignup(j, email, dept, code) {
   if (readTable("users").some(function (u) { return String(u.email || "").toLowerCase() === email; })) return { ok: false, error: "This login has been switched off. Ask an admin." };
   var rec = { name: cleanPersonName(j.name) || email.split("@")[0], e: email.slice(0, 120), d: askedDept(dept) };
-  if (teamCode()) {
+  if (signupMode() !== "approve") {
     if (!dept && !code) return { ok: false, needDept: true, email: email, error: "You're new here. Refresh the page and try again to pick your department." };
-    var bad = wrongTeamCode(code); return bad ? { ok: false, error: bad } : joinWithCode(rec, rec.d);
+    return joinNow(rec, rec.d, code);
   }
   if (signupList().some(function (r) { return r.e === email; })) return { ok: true, pending: true, message: SIGNUP_WAIT };
   if (!dept) return { ok: false, needDept: true, email: email, error: "You're new here. Refresh the page and try again to pick your department." };
@@ -619,7 +632,7 @@ function doGet(e) {
   try {
     var action = e && e.parameter && e.parameter.action;
     if (action === "checkClientAccess" || action === "logCallAnalyser") return json({ ok: false, allowed: false, reason: "Use POST so the access code is not written into the URL." });
-    if (action === "loginConfig") { var LS = settingsFrom({ settings: readTable("settings") }); return json({ ok: true, googleClientId: LS.googleClientId || "", personalLogins: true, signup: true, teamCode: !!teamCode() }); }
+    if (action === "loginConfig") { var LS = settingsFrom({ settings: readTable("settings") }); return json({ ok: true, googleClientId: LS.googleClientId || "", personalLogins: true, signup: true, signupMode: signupMode() }); }
     return json(loadApi(e.parameter.key));
   } catch (err) { return json({ ok: false, error: String(err.message || err) }); }
 }
@@ -752,9 +765,11 @@ function doPost(e) {
     if (b.action === "syncGHL") return json({ ok: true, result: syncGHL() });
     if (b.action === "syncHtsMeta") return json({ ok: true, result: syncHtsMeta(b.days) });
     if (b.action === "syncAllSources") return json({ ok: true, result: syncAllSources() });
-    if (b.action === "teamCode") { // fresh: true makes a new one, and the old one stops working
+    if (b.action === "signupSettings") { // mode: change who can sign up; fresh: true makes a new code, and the old one stops working
       if (role !== "full") throw new Error("Not allowed");
-      return json({ ok: true, code: b.fresh !== true && teamCode() || newTeamCode() });
+      if (b.mode) { if (["open", "code", "approve"].indexOf(b.mode) < 0) throw new Error("Unknown sign-up choice"); props().setProperty("SIGNUP_MODE", b.mode); }
+      if (b.fresh === true) newTeamCode();
+      return json(signupSettings());
     }
     if (b.action === "getSavedKeys") {
       if (role !== "full") throw new Error("Not allowed");

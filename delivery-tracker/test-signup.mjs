@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { makeServer } from "./test-server.mjs";
 
 const { api, get, rows, props, setReply } = makeServer();
+props.SIGNUP_MODE = "approve"; // the first part: sign-ups wait for an admin
 const KEY = "secret-pass", admin = (b) => api(Object.assign({ key: KEY }, b)), names = () => rows("users").map((u) => u.name);
 const signUp = (name, username, password = "longenough") => api({ action: "signUp", name, username, password });
 
@@ -85,7 +86,7 @@ console.log("sign-out tests passed");
 
 // ---- one answer for login and data (load: true), and a department login never reads tables it can't see ----
 {
-  const sv = makeServer("secret-pass-long"), K = "secret-pass-long";
+  const sv = makeServer("secret-pass-long"), K = "secret-pass-long"; sv.props.SIGNUP_MODE = "approve";
   sv.api({ key: K, action: "bulk", table: "clients", records: [{ id: "c1", name: "A" }] });
   sv.api({ key: K, action: "bulk", table: "hts_sales", records: [{ id: "s1", name: "B" }] });
   assert.equal(sv.api({ action: "teamLogin", password: K }).load, undefined, "older pages get the same answer as before");
@@ -117,12 +118,13 @@ console.log("saved key tests passed");
   const K = "secret-pass-long", sv = makeServer(K), adm = (b) => sv.api({ key: K, ...b });
   const up = (name, username, dept, code, more) => sv.api({ action: "signUp", name, username, password: "longenough", dept, code, ...more });
   const cfg = () => JSON.parse(sv.call("doGet", { parameter: { action: "loginConfig" } }).t);
-  assert.equal(cfg().teamCode, false);
-  assert.equal(up("Early Bird", "early", "sales").pending, true, "no code made yet: an admin approves");
-  assert.equal(sv.api({ action: "teamCode" }).ok, false);
-  const code = adm({ action: "teamCode" }).code;
-  assert.match(code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/); assert.equal(adm({ action: "teamCode" }).code, code, "the same code until a new one is asked for");
-  assert.equal(cfg().teamCode, true); assert.ok(!JSON.stringify([cfg(), adm({ action: "load" })]).includes(code));
+  assert.equal(cfg().signupMode, "open"); assert.equal(adm({ action: "signupSettings", mode: "approve" }).mode, "approve");
+  assert.equal(up("Early Bird", "early", "sales").pending, true);
+  assert.equal(adm({ action: "signupSettings", mode: "nobody" }).ok, false);
+  assert.equal(sv.api({ action: "signupSettings", mode: "open" }).ok, false);
+  const code = adm({ action: "signupSettings", mode: "code" }).code;
+  assert.match(code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/); assert.equal(adm({ action: "signupSettings" }).code, code, "the same code until a new one is asked for");
+  assert.equal(cfg().signupMode, "code"); assert.ok(!JSON.stringify([cfg(), adm({ action: "load" })]).includes(code));
 
   assert.match(up("Asha Rao", "asha", "tech").error, /Type the team code/);
   assert.match(up("Asha Rao", "asha", "tech", "AAAA-AAAA").error, /isn't right/);
@@ -131,7 +133,7 @@ console.log("saved key tests passed");
   assert.ok(!sv.rows("users").some((u) => u.name === "Asha Rao"));
   let j = up("Asha Rao", "asha", "tech", " " + code.toLowerCase().replace("-", " "), { load: true });
   assert.deepEqual([j.ok, j.me.dept, j.load.me.dept, j.load.logins], [true, "tech", "tech", null]);
-  assert.equal(sv.api({ key: j.token, action: "teamCode" }).ok, false, "only admins see the code");
+  assert.equal(sv.api({ key: j.token, action: "signupSettings" }).ok, false, "only admins see the code");
   assert.equal(sv.api({ action: "login", user: "asha", password: "longenough" }).me.dept, "tech");
   assert.ok(sv.rows("users").some((u) => u.name === "Suraj More"));
   assert.equal(up("Early Bird", "early", "sales", code).ok, true, "someone who was waiting gets in with the code");
@@ -157,10 +159,31 @@ console.log("saved key tests passed");
   assert.equal(goo().me.name, "Neha Jain", "next time straight in, without the code");
 
   // a new code ends the old one; too many wrong codes close sign-up, also for the right code
-  const next = adm({ action: "teamCode", fresh: true }).code; assert.notEqual(next, code);
+  const next = adm({ action: "signupSettings", fresh: true }).code; assert.notEqual(next, code);
   assert.match(up("Late One", "late", "sales", code).error, /isn't right/);
   for (let i = 0; i < 40; i++) up("Guess", "guess" + i, "sales", "BBBB-BBB" + (i % 9));
   assert.match(up("Late One", "late", "sales", next).error, /Too many/);
   assert.equal(sv.api({ action: "login", user: "asha", password: "longenough" }).ok, true, "logging in still works");
   console.log("team code tests passed");
+}
+
+// ---- open (the default): sign up and you're in, still never as an admin ----
+{
+  const K = "secret-pass-long", sv = makeServer(K), up = (name, username, dept) => sv.api({ action: "signUp", name, username, password: "longenough", dept, load: true });
+  sv.props.SIGNUP_MODE = "approve"; assert.equal(up("Waiting One", "waiting", "sales").pending, true); delete sv.props.SIGNUP_MODE;
+  assert.equal(sv.api({ action: "login", user: "waiting", password: "wrong-one" }).ok, false);
+  assert.equal(sv.api({ action: "login", user: "waiting", password: "longenough" }).me.dept, "sales", "someone who was waiting gets in at the next login");
+  let j = up("Asha Rao", "asha", "tech"); assert.deepEqual([j.me.dept, j.load.me.dept, j.load.logins], ["tech", "tech", null]);
+  assert.equal(sv.api({ action: "login", user: "asha", password: "longenough" }).ok, true, "saved for the next time");
+  assert.match(up("Asha Rao", "asha", "tech").error, /taken/);
+  assert.match(up("X Admin", "x.admin", "admin").error, /department/); assert.match(up("Suraj More", "suraj.m", "sales").error, /is an admin/);
+  assert.equal(sv.api({ key: j.token, action: "signupSettings", mode: "open" }).ok, false);
+  // set to No access: out, and the same login doesn't come back
+  const St = JSON.parse(sv.rows("settings")[0].json); St.access[j.me.id] = "none"; sv.call("upsertMany", "settings", [{ id: "main", json: JSON.stringify(St) }]);
+  assert.equal(sv.api({ key: j.token, action: "load" }).ok, false); assert.equal(sv.api({ action: "login", user: "asha", password: "longenough" }).ok, false);
+  // a flood stops before it can break anyone's login
+  let n = 0; for (let i = 0; i < 200; i++) { if (i % 25 === 0) delete sv.cache.signup_n; if (up("Flood Person" + i, "flood-with-a-long-user-name" + i, "sales").ok) n++; }
+  assert.ok(n <= 45 && Buffer.byteLength(sv.props.USER_LOGINS) < 9000, n + " " + Buffer.byteLength(sv.props.USER_LOGINS)); assert.ok(Buffer.byteLength(sv.props.SESSIONS) < 9000);
+  assert.equal(sv.api({ action: "login", user: "waiting", password: "longenough" }).ok, true);
+  console.log("open sign-up tests passed");
 }
