@@ -219,43 +219,48 @@ function obTest(formId, sheetId, size) {
 }
 
 // ===================================================================================
-// Small questions in the current onboarding form
+// Professional questions with small sub-questions, in the current onboarding form
 // ===================================================================================
 // Run "splitBigQuestions" once from the toolbar; run it again if it says so. It changes the current form itself: same link,
-// nothing deleted. A big question becomes its first small question (so earlier answers stay with it) and the others are added after it.
-var SMALL_QUESTIONS = [
-  /*__SMALL_QUESTIONS__*/
+// nothing deleted. Questions are renamed (their earlier answers stay with them), a big question becomes its first sub-question,
+// and topic headings and the other sub-questions are added in between.
+var FORM_PLAN = [
+  /*__FORM_PLAN__*/
 ];
 function splitBigQuestions() {
-  var started = Date.now(), form = FormApp.openById(props().getProperty("FORM_ID") || DEFAULT_FORM_ID), items = form.getItems();
+  var started = Date.now(), form = FormApp.openById(props().getProperty("FORM_ID") || DEFAULT_FORM_ID), items = form.getItems(), T = FormApp.ItemType;
   var st = JSON.parse(props().getProperty("SPLIT_STATE") || "{}"), title = function (it) { return String(it.getTitle()).trim(); };
-  // A run that was cut off can leave one new question without a name at the end.
-  if (st.started) while (items.length && !title(items[items.length - 1]) && items[items.length - 1].getType() !== FormApp.ItemType.PAGE_BREAK) form.deleteItem(items.pop());
-  var names = items.map(title), find = function (list) { for (var i = 0; i < list.length; i++) { var n = names.indexOf(list[i].trim()); if (n >= 0) return n; } return -1; };
-  var missing = SMALL_QUESTIONS.filter(function (q) { return find([q[1][0][0]].concat(q[0])) < 0; });
-  if (missing.length) throw new Error("Nothing was changed: the form has no question \"" + missing[0][0][0] + "\". Send this message to Claude.");
+  // A run that was cut off can leave one new item without a name at the end.
+  if (st.started) while (items.length && !title(items[items.length - 1]) && [T.TEXT, T.PARAGRAPH_TEXT, T.SECTION_HEADER].indexOf(items[items.length - 1].getType()) >= 0) form.deleteItem(items.pop());
+  var now = items.map(function (it) { return { item: it, name: title(it) }; }), used = {};
+  // Which item of the form each line of the plan is (-1: still to be added).
+  var at = FORM_PLAN.map(function (p) {
+    var names = p[0] === "topic" ? [p[1]] : p[1];
+    for (var i = 0; i < names.length; i++) for (var n = 0; n < now.length; n++) if (!used[n] && now[n].name === names[i].trim()) { used[n] = 1; return now[n]; }
+    return null;
+  });
+  var missing = FORM_PLAN.filter(function (p, i) { return !at[i] && (p[0] === "page" || (p[0] === "q" && !p[5])); }), unknown = now.filter(function (x, n) { return !used[n]; });
+  if (missing.length || unknown.length) throw new Error("Nothing was changed. " + (missing.length ? "The form has no question \"" + missing[0][1][0] + "\"." : "The form has a question that this code doesn't know: \"" + unknown[0].name + "\".") + " Send this message to Claude.");
   if (!st.started) { splitBackup(form); st.started = new Date().toISOString(); props().setProperty("SPLIT_STATE", JSON.stringify(st)); Logger.log("The answers so far are copied to the Sheet tab \"form_backup\"."); }
 
-  for (var n = 0; n < SMALL_QUESTIONS.length; n++) {
-    if (Date.now() - started > 240e3) { Logger.log(n + " of " + SMALL_QUESTIONS.length + " big questions are done. NOT FINISHED YET. Please click Run once more; it carries on where it stopped."); return; }
-    var q = SMALL_QUESTIONS[n], parts = q[1], at = find([parts[0][0]].concat(q[0]));
-    for (var k = 1; k < parts.length; k++) {
-      var p = parts[k], have = names.indexOf(p[0]);
-      if (have < 0) {
-        var it = p[3] ? form.addTextItem() : form.addParagraphTextItem();
-        it.setTitle(p[0]).setRequired(p[2]); if (p[1]) it.setHelpText(p[1]);
-        have = names.length; names.push(p[0]);
-      }
-      if (have !== at + k) { form.moveItem(have, at + k); names.splice(at + k, 0, names.splice(have, 1)[0]); }
+  for (var i = 0; i < FORM_PLAN.length; i++) {
+    if (Date.now() - started > 270e3) { Logger.log(i + " of " + FORM_PLAN.length + " lines are done. NOT FINISHED YET. Please click Run once more; it carries on where it stopped."); return; }
+    var p = FORM_PLAN[i], x = at[i], want = p[0] === "topic" ? p[1] : p[1][0];
+    if (!x) {
+      var it = p[0] === "topic" ? form.addSectionHeaderItem() : p[4] ? form.addTextItem() : form.addParagraphTextItem();
+      it.setTitle(want); if (p[0] === "q") { it.setRequired(p[3]); if (p[2]) it.setHelpText(p[2]); }
+      x = { item: null, name: want }; now.push(x);
     }
-    if (names[at] !== parts[0][0]) { form.getItems()[at].asParagraphTextItem().setTitle(parts[0][0]).setHelpText(parts[0][1]); names[at] = parts[0][0]; }
+    var from = now.indexOf(x);
+    if (from !== i) { form.moveItem(from, i); now.splice(i, 0, now.splice(from, 1)[0]); }
+    // The title comes last, so that a run that is cut off here does this question again.
+    if (x.name !== want) { if (p[2] !== null) x.item.setHelpText(p[2]); x.item.setTitle(want); x.name = want; }
   }
   form.setDescription(splitIntro(form.getDescription()));
-  var now = form.getItems().map(title);
-  if (now.join("\n") !== names.join("\n")) throw new Error("The questions are not in the expected order. Send this message to Claude.");
+  if (form.getItems().map(title).join("\n") !== now.map(function (y) { return y.name; }).join("\n")) throw new Error("The questions are not in the expected order. Send this message to Claude.");
   Logger.log(splitCheckBackup(form));
   splitDropExtraForm();
-  Logger.log("DONE. The form now has the small questions. The link for clients is the same: " + form.getPublishedUrl());
+  Logger.log("DONE. The form now has the new questions. The link for clients is the same: " + form.getPublishedUrl());
 }
 function splitIntro(text) {
   var d = String(text || "").replace(/\s*There is no length limit on any answer: write as much as you like\.?/gi, "").trim();

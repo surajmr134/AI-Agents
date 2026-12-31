@@ -103,7 +103,7 @@ console.log(`form split tests passed (${runs} run${runs > 1 ? "s" : ""})`);
 {
   for (const k of Object.keys(store)) delete store[k];
   store.FORM_ID = src.id; logs.length = 0; triggers.length = 0;
-  Item.prototype.getId = function () { return this.id; }; Item.prototype.asParagraphTextItem = function () { assert.equal(this.type, "PARAGRAPH_TEXT"); return this; };
+  Item.prototype.getId = function () { return this.id; }; 
   Form.prototype.getResponses = function () { return this.responses.map((r) => ({ getId: () => r.id, getTimestamp: () => new Date(1798600000000), getItemResponses: () => Object.entries(r.byItem || {}).filter(([id]) => this.items.some((i) => i.id === +id))
     .map(([id, v]) => ({ getResponse: () => v, getItem: () => this.items.find((i) => i.id === +id) })) })); };
   const tabs = {}, trashed = [], range = { setFontWeight: () => range, setBackground: () => range, setFontColor: () => range, setNumberFormat: () => range };
@@ -120,7 +120,8 @@ console.log(`form split tests passed (${runs} run${runs > 1 ? "s" : ""})`);
 
   // A question that was renamed by hand: stop before changing anything.
   const some = src.items.find((i) => /^What exactly do you sell/.test(i.title)), was = some.title, snap = () => JSON.stringify(src.items.map((i) => [i.title, i.help, i.required]));
-  some.title = "Renamed"; let s0 = snap(); assert.throws(() => full.splitBigQuestions(), /Nothing was changed/); assert.equal(snap(), s0); some.title = was;
+  some.title = "Renamed"; let s0 = snap(); assert.throws(() => full.splitBigQuestions(), /Nothing was changed.*no question/); assert.equal(snap(), s0); some.title = was;
+  const own = src.addTextItem().setTitle("Added by hand"); assert.throws(() => full.splitBigQuestions(), /Nothing was changed.*Added by hand/); src.items.splice(src.items.indexOf(own), 1);
 
   // Cut off three ways: by the time limit, and by Google in the middle of adding a question. Each next run carries on.
   const add = Form.prototype.add; let n = 0;
@@ -131,22 +132,29 @@ console.log(`form split tests passed (${runs} run${runs > 1 ? "s" : ""})`);
   assert.ok(logs.some((l) => /all 2 earlier responses still have every answer/.test(l)), logs.join("\n")); assert.match(logs.at(-1), /^DONE/);
 
   const questionnaire = JSON.parse(read("../foundation-builder/intake/questionnaire.json")), small = JSON.parse(read("../foundation-builder/intake/small-questions.json"));
-  const expected = questionnaire.sections.flatMap((s) => [s.title, ...s.questions.flatMap((q) => (small[q.id] ? small[q.id].map((x) => x[0]) : [q.title]))]);
+  const expected = questionnaire.sections.flatMap((x, si) => [x.title, ...x.questions.flatMap((q, qi) => { const w = small[q.id], no = `${si + 1}.${qi + 1}`; return w.parts ? [`${no} ${w.topic}`, ...w.parts.map((y, i) => `${no}${"abcdefghi"[i]}. ${y[0]}`)] : [`${no} ${w.title}`]; })]);
   assert.deepEqual(src.items.map((i) => i.title), expected, "every question, in the right order");
+  // The tracker still finds the name, email, phone and business in a response.
+  const resp = { answers: src.items.filter((i) => TYPES[i.type] < 6).map((i) => ({ question: i.title, answer: i.title })) };
+  assert.deepEqual([/full name|your name|^name$/i, /e-?mail/i, /whatsapp|phone|mobile/i, /brand|business name/i].map((x) => full.formAnswer(resp, x)), ["1.1 Your full name", "1.2 Email address", "1.3 WhatsApp number (with country code)", "1.4 Your brand or business name (if any)"]);
   assert.ok(oldIds.every((id) => src.items.some((i) => i.id === id)), "no question was deleted");
   assert.deepEqual(trashed, [extra.id]); assert.ok(!store.SMALL_FORM_ID);
   assert.doesNotMatch(src.desc, /no length limit/); assert.match(src.desc, /24,000 characters/);
   s0 = snap(); full.splitBigQuestions(); assert.equal(snap(), s0, "running it again changes nothing");
+  // The form after the first version of this function (small questions without numbers and topics) ends up the same.
+  const done = src.items.slice(); src.items = src.items.filter((i) => i.type !== "SECTION_HEADER" || i.title === "1. The basics");
+  src.items.forEach((i) => { const q = Object.values(small).flatMap((w) => w.parts || [[w.title, "", "", w.earlier]]).find((y) => i.title.replace(/^\d+\.\d+[a-z]?\.? /, "") === y[0]); if (q && q[3]) i.title = q[3]; });
+  full.splitBigQuestions(); assert.equal(snap(), s0); assert.equal(src.items.length, done.length);
   assert.equal(tabs.form_backup.rows.filter((r) => r[1] === 0).length, 2);
 
   // The Foundation Builder reads old and new responses under the original questions.
   const app = read("../foundation-builder/single-file/app.js"), fb = vm.createContext({ QUESTIONNAIRE: JSON.parse(read("../foundation-builder/index.html").match(/id="data-questionnaire">(.*?)<\/script>/s)[1]) });
   const cut = (a, b) => app.slice(app.indexOf(a), app.indexOf(b, app.indexOf(a)));
-  vm.runInContext(app.match(/^const norm = .*$/m)[0] + "\n" + cut("const BIG_OF", "const withSections") + "\nvar join = joinSmall;", fb);
+  vm.runInContext(app.match(/^const norm = .*$/m)[0] + "\n" + cut("const noNumber", "const withSections") + "\nvar join = joinSmall;", fb);
   const ask = (byItem) => fb.join(src.items.filter((i) => byItem(i)).map((i) => ({ question: i.title, answer: byItem(i) })));
   const originals = questionnaire.sections.flatMap((s) => s.questions.map((q) => q.title));
   const o = ask((i) => src.responses[0].byItem[i.id]), nw = ask((i) => TYPES[i.type] < 6 && "new");
   assert.deepEqual([...o].map((a) => a.question), originals); assert.ok([...o].every((a) => !/\n/.test(a.answer)), "an old answer stays as it was");
   assert.deepEqual([...nw].map((a) => a.question), originals); assert.equal([...nw].find((a) => a.question === was).answer.split("\n\n").length, 4);
-  console.log(`small question tests passed (${expected.length - 12} questions)`);
+  console.log(`small question tests passed (${src.items.filter((i) => TYPES[i.type] < 6).length} questions)`);
 }

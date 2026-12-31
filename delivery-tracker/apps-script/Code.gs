@@ -3660,91 +3660,256 @@ function obTest(formId, sheetId, size) {
 }
 
 // ===================================================================================
-// Small questions in the current onboarding form
+// Professional questions with small sub-questions, in the current onboarding form
 // ===================================================================================
 // Run "splitBigQuestions" once from the toolbar; run it again if it says so. It changes the current form itself: same link,
-// nothing deleted. A big question becomes its first small question (so earlier answers stay with it) and the others are added after it.
-var SMALL_QUESTIONS = [
-  [["Links to your website, Instagram, YouTube, LinkedIn and any other profiles"],[["Your website link","",false,true],["Your Instagram link","",false,true],["Your YouTube link","",false,true],["Your LinkedIn link","",false,true],["Any other profile links","",false,false]]],
-  [["Tell us your background. What did you do before this, and how did you end up doing what you do today?"],[["What did you do before this work?","",true,false],["How did you end up doing what you do today?","",true,false]]],
-  [["Was there a turning point or personal transformation that led you here? Describe the moment, what was going on, and what changed."],[["Was there a moment that changed your path? What happened?","If there wasn't one, write \"No\".",true,false],["What was going on in your life at that time?","",false,false],["What changed after that?","",false,false]]],
-  [["Why do you do this work? What would you do it for even if the money were the same elsewhere?"],[["Why do you do this work?","",true,false],["What part of it would you still do, even if the money were the same somewhere else?","",true,false]]],
-  [["Credentials, certifications, qualifications, awards or media features (list them all, even small ones)"],[["Your certifications and qualifications","List them all, even small ones.",false,false],["Your awards","",false,false],["Media features (articles, podcasts, TV, talks)","",false,false]]],
-  [["What unusual mix of skills, experiences or access do you have that most people in your field don't? (e.g. ex-doctor turned fitness coach, ex-banker turned sales coach, grew up in a business family)"],[["What skills or experience do you have that most people in your field don't?","e.g. ex-doctor turned fitness coach, ex-banker turned sales coach.",false,false],["What access or upbringing gives you an edge?","e.g. grew up in a business family.",false,false]]],
-  [["What exactly do you sell today? Describe each programme or service, what's included, how long it lasts, and the price."],[["What do you sell today?","Name each programme or service.",true,false],["What is included in each one?","",true,false],["How long does each one last?","",true,false],["What is the price of each one?","",true,false]]],
-  [["What monthly revenue do you want to reach in the next 12 months, and why that number?"],[["What monthly revenue do you want to reach in the next 12 months?","",true,true],["Why that number?","",true,false]]],
-  [["How many clients can you serve at the same time without quality dropping? Do you have a team?"],[["How many clients can you serve at the same time without quality dropping?","",true,true],["Do you have a team? Who is in it?","",true,false]]],
-  [["A prospect is comparing you with 5 other coaches. In their words, what makes you different from the other 5?"],[["A prospect is comparing you with 5 other coaches. What would they say makes you different?","Write it in their words.",true,false]]],
-  [["Do you have a named method, framework or process? If yes, what is it called and what are its steps? If no, describe how you actually get clients their result."],[["Does your method, framework or process have a name? What is it?","If it has no name, write \"No\".",true,true],["What are the steps you take a client through to get their result?","",true,false]]],
-  [["How is your offer different from what others in your field sell (format, guarantee, pricing model, duration, delivery)? If it isn't, say so."],[["How is the format or delivery of your offer different from others in your field?","If it isn't different, say so.",true,false],["How is your price, guarantee or duration different from others?","If it isn't different, say so.",true,false]]],
-  [["List every specific problem you have helped people solve (be specific: 'lost 12 kg after pregnancy' not 'weight loss'). The more the better."],[["Which specific problems have you helped people solve?","One per line, the more the better. Write \"lost 12 kg after pregnancy\", not \"weight loss\".",true,false]]],
-  [["List the different types of people or businesses you have worked with. Which did you enjoy most, and which least? Why?"],[["What types of people or businesses have you worked with?","",true,false],["Which did you enjoy most, and why?","",true,false],["Which did you enjoy least, and why?","",true,false]]],
-  [["Write up to 5 specific problems you would LOVE to solve for the next 5 years. For each, rate your passion (1-10) and your mastery (1-10). Format: Problem – Passion – Mastery"],[["Problem 1 you would love to solve for the next 5 years","Add your passion (1-10) and your mastery (1-10). Example: Women 35+ with PCOS who can't lose weight – Passion 9 – Mastery 7",true,false],["Problem 2","Problem – Passion – Mastery",false,false],["Problem 3","Problem – Passion – Mastery",false,false],["Problem 4","Problem – Passion – Mastery",false,false],["Problem 5","Problem – Passion – Mastery",false,false]]],
-  [["Your 3 best client results. For each: who they were, where they started, what you did, what result they got (with numbers), and how long it took."],[["Best client result 1: who were they, and where did they start?","",true,false],["Result 1: what did you do with them?","",true,false],["Result 1: what result did they get, and how long did it take?","Please use numbers.",true,false],["Best client result 2: who were they, and where did they start?","",false,false],["Result 2: what did you do with them?","",false,false],["Result 2: what result did they get, and how long did it take?","",false,false],["Best client result 3: who were they, and where did they start?","",false,false],["Result 3: what did you do with them?","",false,false],["Result 3: what result did they get, and how long did it take?","",false,false]]],
-  [["What do your ideal clients typically earn, and how much have they already spent trying to fix this problem (courses, coaches, treatments, agencies, apps)?"],[["What do your ideal clients typically earn?","A rough range is fine, e.g. ₹1-3 lakh a month.",true,true],["What have they already paid for to fix this problem, and how much did they spend?","Courses, coaches, treatments, agencies, apps. e.g. ₹50,000+ on 2 programmes.",true,false]]],
-  [["Which problems or types of clients do you never want to work with again?"],[["Which problems do you never want to work on again?","",false,false],["Which types of clients do you never want to work with again?","",false,false]]],
-  [["Which clients get results fastest and easiest with you? What do they have in common?"],[["Which clients get results fastest and easiest with you?","",false,false],["What do those clients have in common?","",false,false]]],
-  [["Describe your best client ever: age, gender, job, income, family situation, city, what their day looks like, and why they were great to work with."],[["Think of your best client ever. What are their age, gender and city?","",true,true],["What is their job and income?","",true,true],["What is their family situation?","",true,true],["What does their day look like?","",true,false],["Why were they great to work with?","",true,false]]],
-  [["What do you think your ideal client worries about at 11 pm or 2 am about this problem? Write it in their voice."],[["What does your ideal client worry about late at night?","The 11 pm or 2 am thoughts about this problem. Write it in their voice.",true,false]]],
-  [["What questions do prospects ask you most often (before and during the sales call)?"],[["What do prospects ask you most before the sales call?","",true,false],["What do they ask you most during the sales call?","",true,false]]],
-  [["What have they usually tried before coming to you (apps, diets, courses, agencies, other coaches, medicines, YouTube...)? Why didn't it work?"],[["What have they usually tried before coming to you?","Apps, diets, courses, agencies, other coaches, medicines, YouTube...",true,false],["Why didn't it work?","",true,false]]],
-  [["After those attempts failed, what do they now believe about themselves or the problem?"],[["After that failed, what do they believe about themselves?","In their words, e.g. \"I'm just not disciplined enough\".",true,false],["What do they believe about the problem?","In their words, e.g. \"ads don't work in my industry\".",true,false]]],
-  [["In your opinion, what is the REAL thing stopping them, that they usually don't realise?"],[["What is the REAL thing stopping them, that they usually don't realise?","Your honest opinion.",true,false]]],
-  [["What result do they really want? Describe it the way THEY would, including how they want to feel and what they want others to say about them."],[["What result do they really want?","Describe it the way they would.",true,false],["How do they want to feel?","",true,false],["What do they want other people to say about them?","",true,false]]],
-  [["What objections do you hear on sales calls? (price, time, spouse, 'I'll think about it', 'will it work for me'...)"],[["What objections do you hear on sales calls?","One per line. e.g. price, time, spouse, \"I'll think about it\", \"will it work for me\".",true,false]]],
-  [["Real messages from prospects or clients: DMs, WhatsApp chats, comments, reviews, call notes, emails (remove names if you want). Share a Google Drive or Google Doc link.","Paste real messages: DMs, WhatsApp chats, comments, reviews, call notes, emails from prospects or clients (remove names if you want). Paste as much as you can."],[["Link to real DMs or WhatsApp chats with prospects or clients","Put it in one Google Doc or Drive folder, set access to 'Anyone with the link can view', and paste the link here. Remove names if you want.",false,false],["Link to real comments, reviews or emails from them","A Google Doc or Drive link.",false,false],["Link to your call notes","A Google Doc or Drive link.",false,false]]],
-  [["Where does your ideal client hang out online? Name specific Facebook groups, subreddits, YouTube channels, Instagram pages, influencers, podcasts, books."],[["Which Facebook groups, subreddits or other communities are they in?","",false,false],["Which YouTube channels, Instagram pages or influencers do they follow?","",false,false],["Which podcasts or books do they like?","",false,false]]],
-  [["Your testimonials and case studies: share a Google Drive or Google Doc link. Include names, before/after numbers and timeframes where you have them.","Paste or link your testimonials and case studies (Google Drive links are fine). Include names, before/after numbers and timeframes where you have them."],[["Link to your testimonials","Put it in one Google Doc or Drive folder, set access to 'Anyone with the link can view', and paste the link here. Include names where you have them. If you have none yet, write \"None\".",true,false],["Link to your case studies","A Google Doc or Drive link, with before and after numbers and how long it took.",false,false]]],
-  [["Any numbers we can use in a proof bar? (clients served, years, ratings, kg lost in total, revenue generated for clients, followers, media features)"],[["How many clients have you served, and over how many years?","",false,true],["Your ratings, followers and media features","",false,false],["Total results for all your clients together","e.g. kg lost in total, revenue generated for clients.",false,false]]],
-  [["What result can you confidently promise a committed client, and in how much time? What is the boldest promise you could honestly stand behind?"],[["What result can you confidently promise a committed client?","",true,false],["In how much time?","",true,true],["What is the boldest promise you could honestly stand behind?","",true,false]]],
-  [["How long does a typical committed client take to see (a) their first visible result and (b) the full result?"],[["How long until a committed client sees their first visible result?","",true,true],["How long until they get the full result?","",true,true]]],
-  [["What does the client have to do or give up to get the result? What do they hate doing most in the process?"],[["What does the client have to do or give up to get the result?","",true,false],["What do they hate doing most in the process?","",true,false]]],
-  [["What assets do you already have that could become part of the offer or bonuses? (templates, recipes, workout plans, scripts, recorded trainings, tools, checklists, community, books)"],[["Which templates, scripts, plans, tools or checklists do you already have?","These could become part of the offer or bonuses.",false,false],["Which recorded trainings or books do you have?","",false,false],["Do you have a community clients can join?","",false,false]]],
-  [["What price would you ideally like to charge, and what is the most you have ever been paid for one client?"],[["What price would you ideally like to charge?","",true,true],["What is the most you have ever been paid for one client?","",true,true]]],
-  [["Name 3-5 competitors or popular names in your space (with links). What do they promise and charge, if you know?"],[["Name 3-5 competitors or popular names in your space","Please add links.",true,false],["What do they promise?","If you don't know, say so.",true,false],["What do they charge?","If you don't know, say so.",true,false]]],
-  [["What do you dislike about how others in your industry sell or deliver? What do they get wrong?"],[["What do you dislike about how others in your industry sell?","",true,false],["What do they get wrong in how they deliver?","",true,false]]],
-  [["What do most coaches in your field make clients do, that you refuse to make them do? (e.g. no strict diets, no 2-hour gym sessions, no posting daily, no cold calling)"],[["What do most coaches in your field make clients do, that you refuse to?","e.g. strict diets, 2-hour gym sessions, posting daily, cold calling.",true,false]]],
-  [["What has changed recently in your field, or in the world, that makes the old way of solving this problem stop working?"],[["What has changed recently in your field, or in the world?","e.g. new research, AI, changed lifestyles, platform changes, rising costs.",false,false],["Why does that make the old way of solving this problem stop working?","",false,false]]],
-  [["Which stage of the journey do you serve best? (e.g. complete beginners, people stuck after initial progress, people who already succeeded and want the next level)"],[["Which stage of the journey do you serve best?","e.g. complete beginners, people stuck after initial progress, people who want the next level.",true,false]]],
-  [["Have you run paid ads before? What happened?"],[["Have you run paid ads before? Where?","",false,true],["What happened?","",false,false]]],
-  [["The call prospects book: is it free or paid? How long? On Zoom, Google Meet or phone? Who takes it (you or a sales person)?"],[["Is the call that prospects book free or paid?","",true,true],["How long is the call?","",true,true],["Is it on Zoom, Google Meet or phone?","",true,true],["Who takes the call: you or a sales person?","",true,true]]],
-  [["Do you already have a VSL, landing page, webinar or lead magnet? Share links."],[["Link to your landing page","",false,true],["Link to your VSL or webinar","",false,true],["Link to your lead magnet","",false,true]]],
-  [["Is there anything we must NOT say or promise? (regulatory limits, things you're uncomfortable with, words you hate)"],[["Are there legal or regulatory limits on what we can say?","",false,false],["Any words or promises you are not comfortable with?","",false,false]]],
-  [["Tell us more about those hesitations. What almost stopped you, and what helped you get past it?"],[["What almost stopped you from joining?","",false,false],["What helped you get past it?","",false,false]]],
-  [["There are hundreds of other agencies like ours. Why did you choose us?"],[["There are hundreds of other agencies like ours. Why did you choose us?","",true,false]]],
-  [["In your opinion, what are the most valuable parts of the programme that you didn't realise were included until our call?"],[["Which valuable parts of the programme did you only find out about on our call?","",true,false]]],
-  [["Anything else we should know that would help us build your foundation? Fears, ideas, things you've always wanted to try."],[["Any fears we should know about?","",false,false],["Any ideas, or things you've always wanted to try?","",false,false],["Anything else we should know?","",false,false]]]
+// nothing deleted. Questions are renamed (their earlier answers stay with them), a big question becomes its first sub-question,
+// and topic headings and the other sub-questions are added in between.
+var FORM_PLAN = [
+  ["page",["1. The basics"]],
+  ["q",["1.1 Your full name","Your full name"],null,true,true,false],
+  ["q",["1.2 Email address","Email address"],null,true,true,false],
+  ["q",["1.3 WhatsApp number (with country code)","WhatsApp number (with country code)"],null,true,true,false],
+  ["q",["1.4 Your brand or business name (if any)","Your brand or business name (if any)"],null,false,true,false],
+  ["topic","1.5 Online presence"],
+  ["q",["1.5a. Website","Your website link","Links to your website, Instagram, YouTube, LinkedIn and any other profiles"],"",false,true,false],
+  ["q",["1.5b. Instagram","Your Instagram link"],"",false,true,true],
+  ["q",["1.5c. YouTube","Your YouTube link"],"",false,true,true],
+  ["q",["1.5d. LinkedIn","Your LinkedIn link"],"",false,true,true],
+  ["q",["1.5e. Other profiles","Any other profile links"],"",false,false,true],
+  ["q",["1.6 City and country you are based in","Which city and country are you based in?"],null,true,true,false],
+  ["q",["1.7 Your primary field of work","Which broad field do you work in?"],null,true,true,false],
+  ["page",["2. Your story"]],
+  ["topic","2.1 Professional background"],
+  ["q",["2.1a. What was your profession before this work?","What did you do before this work?","Tell us your background. What did you do before this, and how did you end up doing what you do today?"],"",true,false,false],
+  ["q",["2.1b. What led you to the work you do today?","How did you end up doing what you do today?"],"",true,false,true],
+  ["topic","2.2 Turning point"],
+  ["q",["2.2a. Which moment changed your direction, and what happened?","Was there a moment that changed your path? What happened?","Was there a turning point or personal transformation that led you here? Describe the moment, what was going on, and what changed."],"If there wasn't one, please write \"No\".",true,false,false],
+  ["q",["2.2b. What was your situation at that time?","What was going on in your life at that time?"],"",false,false,true],
+  ["q",["2.2c. What changed for you afterwards?","What changed after that?"],"",false,false,true],
+  ["topic","2.3 Motivation"],
+  ["q",["2.3a. What is your main reason for doing this work?","Why do you do this work?","Why do you do this work? What would you do it for even if the money were the same elsewhere?"],"",true,false,false],
+  ["q",["2.3b. Which part of it would you still do if you earned the same elsewhere?","What part of it would you still do, even if the money were the same somewhere else?"],"",true,false,true],
+  ["topic","2.4 Credentials"],
+  ["q",["2.4a. Certifications and qualifications","Your certifications and qualifications","Credentials, certifications, qualifications, awards or media features (list them all, even small ones)"],"Please list all of them, even small ones.",false,false,false],
+  ["q",["2.4b. Awards and recognition","Your awards"],"",false,false,true],
+  ["q",["2.4c. Media features","Media features (articles, podcasts, TV, talks)"],"Articles, podcasts, TV, talks.",false,false,true],
+  ["q",["2.5 Years of experience in this work (paid or unpaid)","How many years have you been doing this work (paid or unpaid)?"],null,true,true,false],
+  ["q",["2.6 Approximate number of people or businesses you have helped","Roughly how many people or businesses have you helped so far?"],null,true,true,false],
+  ["topic","2.7 What sets you apart"],
+  ["q",["2.7a. Which skills or experience do you have that are rare in your field?","What skills or experience do you have that most people in your field don't?","What unusual mix of skills, experiences or access do you have that most people in your field don't? (e.g. ex-doctor turned fitness coach, ex-banker turned sales coach, grew up in a business family)"],"For example: a doctor turned fitness coach, or a banker turned sales coach.",false,false,false],
+  ["q",["2.7b. Which part of your upbringing or network gives you an advantage?","What access or upbringing gives you an edge?"],"For example: you grew up in a business family.",false,false,true],
+  ["page",["3. Your business today"]],
+  ["topic","3.1 Current programmes and services"],
+  ["q",["3.1a. Which programmes or services do you offer?","What do you sell today?","What exactly do you sell today? Describe each programme or service, what's included, how long it lasts, and the price."],"Please name each one.",true,false,false],
+  ["q",["3.1b. What does each one include?","What is included in each one?"],"",true,false,true],
+  ["q",["3.1c. What is the duration of each one?","How long does each one last?"],"",true,false,true],
+  ["q",["3.1d. What is the price of each one?","What is the price of each one?"],"",true,false,true],
+  ["q",["3.2 Delivery format of your services (tick all that apply)","How do you deliver it today? (tick all that apply)"],null,true,true,false],
+  ["q",["3.3 Average monthly revenue over the last 3 months","Average monthly revenue over the last 3 months"],null,true,true,false],
+  ["q",["3.4 Average number of new clients per month","How many new clients do you sign in a typical month?"],null,true,true,false],
+  ["q",["3.5 Current sources of new clients (tick all that apply)","Where do your clients come from today? (tick all that apply)"],null,true,true,false],
+  ["topic","3.6 Revenue goal"],
+  ["q",["3.6a. What is your monthly revenue target for the next 12 months?","What monthly revenue do you want to reach in the next 12 months?","What monthly revenue do you want to reach in the next 12 months, and why that number?"],"",true,true,false],
+  ["q",["3.6b. Why did you choose this figure?","Why that number?"],"",true,false,true],
+  ["topic","3.7 Capacity and team"],
+  ["q",["3.7a. How many clients can you serve at once at your current quality?","How many clients can you serve at the same time without quality dropping?","How many clients can you serve at the same time without quality dropping? Do you have a team?"],"",true,true,false],
+  ["q",["3.7b. Do you have a team? If so, who does what?","Do you have a team? Who is in it?"],"",true,false,true],
+  ["page",["4. Your niche, positioning and offer today"]],
+  ["q",["4.1 In one sentence, whom do you help and what result do you help them achieve?","In one sentence: who do you help, and what result do you get them?"],null,true,false,false],
+  ["q",["4.2 Which statement best describes your current focus?","Which statement describes you best?"],null,true,true,false],
+  ["q",["4.3 How confident are you that your current niche is the right one?","How confident are you that your current niche is the right one?"],null,true,true,false],
+  ["q",["4.4 If someone outside your niche asked to work with you tomorrow, would you accept?","If someone outside your niche wanted to pay you tomorrow, would you take them?"],null,true,true,false],
+  ["q",["4.5 How many of your last 10 clients match the description in your one-sentence answer above?","Of your last 10 clients, how many fit the description in your one-sentence answer above?"],null,true,true,false],
+  ["q",["4.6 Compared with 5 other coaches, what would a prospect say sets you apart?","A prospect is comparing you with 5 other coaches. What would they say makes you different?","A prospect is comparing you with 5 other coaches. In their words, what makes you different from the other 5?"],"Please answer in the prospect's own words.",true,false,false],
+  ["topic","4.7 Method and process"],
+  ["q",["4.7a. What is the name of your method or framework?","Does your method, framework or process have a name? What is it?","Do you have a named method, framework or process? If yes, what is it called and what are its steps? If no, describe how you actually get clients their result."],"If it has no name, please write \"No\".",true,true,false],
+  ["q",["4.7b. What are the main steps you take a client through?","What are the steps you take a client through to get their result?"],"",true,false,true],
+  ["topic","4.8 How your offer differs"],
+  ["q",["4.8a. How does your format or delivery differ from others in your field?","How is the format or delivery of your offer different from others in your field?","How is your offer different from what others in your field sell (format, guarantee, pricing model, duration, delivery)? If it isn't, say so."],"If it doesn't differ, please say so.",true,false,false],
+  ["q",["4.8b. How do your price, guarantee or duration differ from others?","How is your price, guarantee or duration different from others?"],"If they don't differ, please say so.",true,false,true],
+  ["q",["4.9 How many competitors make almost the same promise as you?","How many competitors can you name who say almost exactly what you say?"],null,true,true,false],
+  ["page",["5. Finding your micro-niche"]],
+  ["q",["5.1 Which specific problems have you helped clients solve?","Which specific problems have you helped people solve?","List every specific problem you have helped people solve (be specific: 'lost 12 kg after pregnancy' not 'weight loss'). The more the better."],"One per line; the more, the better. Please be specific: \"lost 12 kg after pregnancy\", not \"weight loss\".",true,false,false],
+  ["topic","5.2 Client types"],
+  ["q",["5.2a. Which types of people or businesses have you worked with?","What types of people or businesses have you worked with?","List the different types of people or businesses you have worked with. Which did you enjoy most, and which least? Why?"],"",true,false,false],
+  ["q",["5.2b. Which did you enjoy working with most, and why?","Which did you enjoy most, and why?"],"",true,false,true],
+  ["q",["5.2c. Which did you enjoy working with least, and why?","Which did you enjoy least, and why?"],"",true,false,true],
+  ["topic","5.3 Problems you would most like to solve in the next 5 years"],
+  ["q",["5.3a. First problem, with your passion and mastery scores (1-10 each)","Problem 1 you would love to solve for the next 5 years","Write up to 5 specific problems you would LOVE to solve for the next 5 years. For each, rate your passion (1-10) and your mastery (1-10). Format: Problem – Passion – Mastery"],"Example: Women 35+ with PCOS who can't lose weight – Passion 9 – Mastery 7",true,false,false],
+  ["q",["5.3b. Second problem, with scores","Problem 2"],"",false,false,true],
+  ["q",["5.3c. Third problem, with scores","Problem 3"],"",false,false,true],
+  ["q",["5.3d. Fourth problem, with scores","Problem 4"],"",false,false,true],
+  ["q",["5.3e. Fifth problem, with scores","Problem 5"],"",false,false,true],
+  ["topic","5.4 Best client results"],
+  ["q",["5.4a. Client 1: who were they, and what was their starting point?","Best client result 1: who were they, and where did they start?","Your 3 best client results. For each: who they were, where they started, what you did, what result they got (with numbers), and how long it took."],"",true,false,false],
+  ["q",["5.4b. Client 1: what work did you do together?","Result 1: what did you do with them?"],"",true,false,true],
+  ["q",["5.4c. Client 1: what result did they achieve, and in how much time?","Result 1: what result did they get, and how long did it take?"],"Please include numbers.",true,false,true],
+  ["q",["5.4d. Client 2: who were they, and what was their starting point?","Best client result 2: who were they, and where did they start?"],"",false,false,true],
+  ["q",["5.4e. Client 2: what work did you do together?","Result 2: what did you do with them?"],"",false,false,true],
+  ["q",["5.4f. Client 2: what result did they achieve, and in how much time?","Result 2: what result did they get, and how long did it take?"],"",false,false,true],
+  ["q",["5.4g. Client 3: who were they, and what was their starting point?","Best client result 3: who were they, and where did they start?"],"",false,false,true],
+  ["q",["5.4h. Client 3: what work did you do together?","Result 3: what did you do with them?"],"",false,false,true],
+  ["q",["5.4i. Client 3: what result did they achieve, and in how much time?","Result 3: what result did they get, and how long did it take?"],"",false,false,true],
+  ["topic","5.5 Client income and spending"],
+  ["q",["5.5a. What is the typical income of your ideal client?","What do your ideal clients typically earn?","What do your ideal clients typically earn, and how much have they already spent trying to fix this problem (courses, coaches, treatments, agencies, apps)?"],"A range is fine, e.g. ₹1-3 lakh a month.",true,true,false],
+  ["q",["5.5b. What have they already paid for to solve this problem, and how much did they spend?","What have they already paid for to fix this problem, and how much did they spend?"],"Courses, coaches, treatments, agencies or apps. For example: ₹50,000+ on 2 programmes.",true,false,true],
+  ["q",["5.6 How well do prospects understand their problem when they first contact you?","When prospects first come to you, how well do they understand their problem?"],null,true,true,false],
+  ["topic","5.7 Work you prefer to decline"],
+  ["q",["5.7a. Which problems do you no longer wish to work on?","Which problems do you never want to work on again?","Which problems or types of clients do you never want to work with again?"],"",false,false,false],
+  ["q",["5.7b. Which types of clients do you no longer wish to work with?","Which types of clients do you never want to work with again?"],"",false,false,true],
+  ["topic","5.8 Clients who succeed fastest"],
+  ["q",["5.8a. Which clients achieve results most quickly with you?","Which clients get results fastest and easiest with you?","Which clients get results fastest and easiest with you? What do they have in common?"],"",false,false,false],
+  ["q",["5.8b. What do these clients have in common?","What do those clients have in common?"],"",false,false,true],
+  ["page",["6. Your ideal client and their words"]],
+  ["topic","6.1 Profile of your best client"],
+  ["q",["6.1a. Age, gender and city","Think of your best client ever. What are their age, gender and city?","Describe your best client ever: age, gender, job, income, family situation, city, what their day looks like, and why they were great to work with."],"",true,true,false],
+  ["q",["6.1b. Occupation and income","What is their job and income?"],"",true,true,true],
+  ["q",["6.1c. Family situation","What is their family situation?"],"",true,true,true],
+  ["q",["6.1d. What does a typical day look like for them?","What does their day look like?"],"",true,false,true],
+  ["q",["6.1e. What made them a pleasure to work with?","Why were they great to work with?"],"",true,false,true],
+  ["q",["6.2 What do prospects say when they first speak to you?","When a prospect first speaks to you, what do they say? Write their exact words as best you remember (e.g. 'I've tried everything, nothing sticks')."],"Please write their exact words as best you remember, e.g. \"I've tried everything, nothing sticks\".",true,false,false],
+  ["q",["6.3 Which worries about this problem keep your ideal client awake at night?","What does your ideal client worry about late at night?","What do you think your ideal client worries about at 11 pm or 2 am about this problem? Write it in their voice."],"Please write them in your client's own voice.",true,false,false],
+  ["topic","6.4 Questions prospects ask"],
+  ["q",["6.4a. Which questions do they ask most often before the sales call?","What do prospects ask you most before the sales call?","What questions do prospects ask you most often (before and during the sales call)?"],"",true,false,false],
+  ["q",["6.4b. Which questions do they ask most often during the sales call?","What do they ask you most during the sales call?"],"",true,false,true],
+  ["topic","6.5 Previous attempts"],
+  ["q",["6.5a. What have clients usually tried before coming to you?","What have they usually tried before coming to you?","What have they usually tried before coming to you (apps, diets, courses, agencies, other coaches, medicines, YouTube...)? Why didn't it work?"],"Apps, diets, courses, agencies, other coaches, medicines or YouTube.",true,false,false],
+  ["q",["6.5b. Why did those attempts not work?","Why didn't it work?"],"",true,false,true],
+  ["topic","6.6 Beliefs after those attempts"],
+  ["q",["6.6a. What do they now believe about themselves?","After that failed, what do they believe about themselves?","After those attempts failed, what do they now believe about themselves or the problem?"],"In their own words, e.g. \"I'm just not disciplined enough\".",true,false,false],
+  ["q",["6.6b. What do they now believe about the problem?","What do they believe about the problem?"],"In their own words, e.g. \"ads don't work in my industry\".",true,false,true],
+  ["q",["6.7 Which event usually prompts them to look for help now?","What usually happens in their life that makes them finally look for help NOW?"],null,false,false,false],
+  ["q",["6.8 In your view, what is the real obstacle that clients usually don't recognise?","What is the REAL thing stopping them, that they usually don't realise?","In your opinion, what is the REAL thing stopping them, that they usually don't realise?"],"Your honest opinion.",true,false,false],
+  ["topic","6.9 Desired outcome"],
+  ["q",["6.9a. What result do they want most?","What result do they really want?","What result do they really want? Describe it the way THEY would, including how they want to feel and what they want others to say about them."],"Please describe it the way they would.",true,false,false],
+  ["q",["6.9b. How do they want to feel once they achieve it?","How do they want to feel?"],"",true,false,true],
+  ["q",["6.9c. What do they want others to say about them?","What do they want other people to say about them?"],"",true,false,true],
+  ["q",["6.10 Which objections do you hear most often on sales calls?","What objections do you hear on sales calls?","What objections do you hear on sales calls? (price, time, spouse, 'I'll think about it', 'will it work for me'...)"],"One per line. For example: price, time, spouse, \"I'll think about it\", \"will it work for me\".",true,false,false],
+  ["topic","6.11 Client conversations"],
+  ["q",["6.11a. Link to real DMs or WhatsApp chats","Link to real DMs or WhatsApp chats with prospects or clients","Real messages from prospects or clients: DMs, WhatsApp chats, comments, reviews, call notes, emails (remove names if you want). Share a Google Drive or Google Doc link.","Paste real messages: DMs, WhatsApp chats, comments, reviews, call notes, emails from prospects or clients (remove names if you want). Paste as much as you can."],"Please put it in one Google Doc or Drive folder, set access to 'Anyone with the link can view', and paste the link here. You may remove names.",false,false,false],
+  ["q",["6.11b. Link to comments, reviews or emails from clients","Link to real comments, reviews or emails from them"],"A Google Doc or Drive link.",false,false,true],
+  ["q",["6.11c. Link to your call notes","Link to your call notes"],"A Google Doc or Drive link.",false,false,true],
+  ["topic","6.12 Where your ideal client spends time online"],
+  ["q",["6.12a. Groups and communities","Which Facebook groups, subreddits or other communities are they in?","Where does your ideal client hang out online? Name specific Facebook groups, subreddits, YouTube channels, Instagram pages, influencers, podcasts, books."],"Facebook groups, subreddits and similar.",false,false,false],
+  ["q",["6.12b. YouTube channels, Instagram pages and influencers","Which YouTube channels, Instagram pages or influencers do they follow?"],"",false,false,true],
+  ["q",["6.12c. Podcasts and books","Which podcasts or books do they like?"],"",false,false,true],
+  ["q",["6.13 Which language does your audience prefer for content and ads?","What language does your audience prefer for content and ads?"],null,true,true,false],
+  ["page",["7. Proof and results"]],
+  ["topic","7.1 Testimonials and case studies"],
+  ["q",["7.1a. Link to your testimonials","Link to your testimonials","Your testimonials and case studies: share a Google Drive or Google Doc link. Include names, before/after numbers and timeframes where you have them.","Paste or link your testimonials and case studies (Google Drive links are fine). Include names, before/after numbers and timeframes where you have them."],"Please put it in one Google Doc or Drive folder, set access to 'Anyone with the link can view', and paste the link here. Please include names where you have them. If you have none yet, write \"None\".",true,false,false],
+  ["q",["7.1b. Link to your case studies","Link to your case studies"],"A Google Doc or Drive link, with before and after numbers and the time it took.",false,false,true],
+  ["q",["7.2 Do you have video testimonials in which a client states a clear result?","Do you have video testimonials where a client states a clear result (a number, a timeframe)?"],"A clear result means a number or a timeframe.",true,true,false],
+  ["topic","7.3 Key figures"],
+  ["q",["7.3a. Clients served, and over how many years","How many clients have you served, and over how many years?","Any numbers we can use in a proof bar? (clients served, years, ratings, kg lost in total, revenue generated for clients, followers, media features)"],"",false,true,false],
+  ["q",["7.3b. Ratings, followers and media features","Your ratings, followers and media features"],"",false,false,true],
+  ["q",["7.3c. Combined results across all your clients","Total results for all your clients together"],"For example: total kg lost, or total revenue generated.",false,false,true],
+  ["q",["7.4 May we use client names, photos and results in ads and pages?","Do we have permission to use client names, photos and results in ads and pages?"],null,true,true,false],
+  ["page",["8. Your offer"]],
+  ["topic","8.1 Your client promise"],
+  ["q",["8.1a. Which result can you confidently promise a committed client?","What result can you confidently promise a committed client?","What result can you confidently promise a committed client, and in how much time? What is the boldest promise you could honestly stand behind?"],"",true,false,false],
+  ["q",["8.1b. Within what timeframe?","In how much time?"],"",true,true,true],
+  ["q",["8.1c. What is the boldest promise you could honestly stand behind?","What is the boldest promise you could honestly stand behind?"],"",true,false,true],
+  ["topic","8.2 Time to results"],
+  ["q",["8.2a. How soon does a committed client see a first visible result?","How long until a committed client sees their first visible result?","How long does a typical committed client take to see (a) their first visible result and (b) the full result?"],"",true,true,false],
+  ["q",["8.2b. How soon do they achieve the full result?","How long until they get the full result?"],"",true,true,true],
+  ["q",["8.3 Which early result could a new client achieve in their first 7 days?","What quick win could a new client get in their first 7 days with you?"],null,true,false,false],
+  ["topic","8.4 What the client must commit to"],
+  ["q",["8.4a. What must the client do or give up to get the result?","What does the client have to do or give up to get the result?","What does the client have to do or give up to get the result? What do they hate doing most in the process?"],"",true,false,false],
+  ["q",["8.4b. Which part of the process do they find hardest?","What do they hate doing most in the process?"],"",true,false,true],
+  ["q",["8.5 Which guarantees would you be willing to offer?","Which guarantees would you be willing to offer?"],null,true,true,false],
+  ["topic","8.6 Existing resources"],
+  ["q",["8.6a. Templates, scripts, plans, tools and checklists","Which templates, scripts, plans, tools or checklists do you already have?","What assets do you already have that could become part of the offer or bonuses? (templates, recipes, workout plans, scripts, recorded trainings, tools, checklists, community, books)"],"These could become part of your offer or its bonuses.",false,false,false],
+  ["q",["8.6b. Recorded trainings and books","Which recorded trainings or books do you have?"],"",false,false,true],
+  ["q",["8.6c. Client community","Do you have a community clients can join?"],"",false,false,true],
+  ["topic","8.7 Pricing"],
+  ["q",["8.7a. What price would you ideally like to charge?","What price would you ideally like to charge?","What price would you ideally like to charge, and what is the most you have ever been paid for one client?"],"",true,true,false],
+  ["q",["8.7b. What is the highest amount one client has paid you?","What is the most you have ever been paid for one client?"],"",true,true,true],
+  ["q",["8.8 Are you open to payment plans or EMIs?","Are you open to payment plans / EMIs?"],null,true,true,false],
+  ["q",["8.9 What is the main reason prospects decide not to buy?","What is the main reason people who speak to you DON'T buy?"],null,true,false,false],
+  ["q",["8.10 Is there a genuine limit we can mention to encourage a timely decision?","Is there a REAL limit we can honestly use to create urgency?"],null,false,false,false],
+  ["page",["9. Competition and your beliefs"]],
+  ["topic","9.1 Competitors"],
+  ["q",["9.1a. Who are 3-5 leading names in your field?","Name 3-5 competitors or popular names in your space","Name 3-5 competitors or popular names in your space (with links). What do they promise and charge, if you know?"],"Please include links.",true,false,false],
+  ["q",["9.1b. What do they promise?","What do they promise?"],"If you are not sure, please say so.",true,false,true],
+  ["q",["9.1c. What do they charge?","What do they charge?"],"If you are not sure, please say so.",true,false,true],
+  ["topic","9.2 Industry practices you disagree with"],
+  ["q",["9.2a. What do you dislike about how others in your field sell?","What do you dislike about how others in your industry sell?","What do you dislike about how others in your industry sell or deliver? What do they get wrong?"],"",true,false,false],
+  ["q",["9.2b. What do they get wrong in how they deliver?","What do they get wrong in how they deliver?"],"",true,false,true],
+  ["q",["9.3 Which common practices in your field do you refuse to ask of your clients?","What do most coaches in your field make clients do, that you refuse to?","What do most coaches in your field make clients do, that you refuse to make them do? (e.g. no strict diets, no 2-hour gym sessions, no posting daily, no cold calling)"],"For example: strict diets, 2-hour gym sessions, posting daily or cold calling.",true,false,false],
+  ["q",["9.4 Which of your professional beliefs would most people in your field disagree with?","What do you believe about your field that most people would disagree with?"],null,true,false,false],
+  ["topic","9.5 Recent changes in your field"],
+  ["q",["9.5a. What has changed recently in your field or in the world?","What has changed recently in your field, or in the world?","What has changed recently in your field, or in the world, that makes the old way of solving this problem stop working?"],"For example: new research, AI, changed lifestyles, platform changes or rising costs.",false,false,false],
+  ["q",["9.5b. Why does this make the old way of solving the problem less effective?","Why does that make the old way of solving this problem stop working?"],"",false,false,true],
+  ["q",["9.6 At which stage of the journey do you serve clients best?","Which stage of the journey do you serve best?","Which stage of the journey do you serve best? (e.g. complete beginners, people stuck after initial progress, people who already succeeded and want the next level)"],"For example: complete beginners, people stuck after initial progress, or people who want the next level.",true,false,false],
+  ["page",["10. Marketing, ads and calls"]],
+  ["topic","10.1 Paid advertising experience"],
+  ["q",["10.1a. Have you run paid ads before? If so, on which platforms?","Have you run paid ads before? Where?","Have you run paid ads before? What happened?"],"",false,true,false],
+  ["q",["10.1b. What were the results?","What happened?"],"",false,false,true],
+  ["q",["10.2 Which daily ad budget would you be comfortable starting with?","What daily ad budget are you comfortable starting with?"],null,true,true,false],
+  ["q",["10.3 How comfortable are you on camera?","How comfortable are you on camera?"],null,true,true,false],
+  ["q",["10.4 Which ad formats would you be willing to record? (tick all that apply)","Which ad formats are you willing to shoot? (tick all)"],null,true,true,false],
+  ["topic","10.5 Your sales call"],
+  ["q",["10.5a. Is the call free or paid?","Is the call that prospects book free or paid?","The call prospects book: is it free or paid? How long? On Zoom, Google Meet or phone? Who takes it (you or a sales person)?"],"",true,true,false],
+  ["q",["10.5b. How long does it last?","How long is the call?"],"",true,true,true],
+  ["q",["10.5c. Is it held on Zoom, Google Meet or by phone?","Is it on Zoom, Google Meet or phone?"],"",true,true,true],
+  ["q",["10.5d. Who takes the call: you or a sales person?","Who takes the call: you or a sales person?"],"",true,true,true],
+  ["topic","10.6 Existing marketing pages"],
+  ["q",["10.6a. Landing page link","Link to your landing page","Do you already have a VSL, landing page, webinar or lead magnet? Share links."],"",false,true,false],
+  ["q",["10.6b. VSL or webinar link","Link to your VSL or webinar"],"",false,true,true],
+  ["q",["10.6c. Lead magnet link","Link to your lead magnet"],"",false,true,true],
+  ["topic","10.7 Communication limits"],
+  ["q",["10.7a. Which legal or regulatory limits apply to what we say?","Are there legal or regulatory limits on what we can say?","Is there anything we must NOT say or promise? (regulatory limits, things you're uncomfortable with, words you hate)"],"",false,false,false],
+  ["q",["10.7b. Which words or promises would you prefer us to avoid?","Any words or promises you are not comfortable with?"],"",false,false,true],
+  ["page",["11. Working with us"]],
+  ["q",["11.1 What made you interested in working with us?","What made you want to work with us?"],null,true,false,false],
+  ["q",["11.2 What finally convinced you to book a call?","What finally pushed you to book a call?"],null,true,false,false],
+  ["q",["11.3 What were your main hesitations before joining? (tick all that apply)","What were your biggest hesitations before joining? (tick all that apply)"],null,true,true,false],
+  ["topic","11.4 More about your hesitations"],
+  ["q",["11.4a. What almost stopped you from joining?","What almost stopped you from joining?","Tell us more about those hesitations. What almost stopped you, and what helped you get past it?"],"",false,false,false],
+  ["q",["11.4b. What helped you decide to go ahead?","What helped you get past it?"],"",false,false,true],
+  ["q",["11.5 Why did you choose us over other agencies?","There are hundreds of other agencies like ours. Why did you choose us?","There are hundreds of other agencies like ours. Why did you choose us?"],null,true,false,false],
+  ["q",["11.6 Which valuable parts of the programme did you only learn about on our call?","Which valuable parts of the programme did you only find out about on our call?","In your opinion, what are the most valuable parts of the programme that you didn't realise were included until our call?"],null,true,false,false],
+  ["page",["12. Anything else"]],
+  ["topic","12.1 Final notes"],
+  ["q",["12.1a. Are there any concerns you would like us to know about?","Any fears we should know about?","Anything else we should know that would help us build your foundation? Fears, ideas, things you've always wanted to try."],"",false,false,false],
+  ["q",["12.1b. Are there any ideas you have always wanted to try?","Any ideas, or things you've always wanted to try?"],"",false,false,true],
+  ["q",["12.1c. Is there anything else we should know?","Anything else we should know?"],"",false,false,true]
 ];
 function splitBigQuestions() {
-  var started = Date.now(), form = FormApp.openById(props().getProperty("FORM_ID") || DEFAULT_FORM_ID), items = form.getItems();
+  var started = Date.now(), form = FormApp.openById(props().getProperty("FORM_ID") || DEFAULT_FORM_ID), items = form.getItems(), T = FormApp.ItemType;
   var st = JSON.parse(props().getProperty("SPLIT_STATE") || "{}"), title = function (it) { return String(it.getTitle()).trim(); };
-  // A run that was cut off can leave one new question without a name at the end.
-  if (st.started) while (items.length && !title(items[items.length - 1]) && items[items.length - 1].getType() !== FormApp.ItemType.PAGE_BREAK) form.deleteItem(items.pop());
-  var names = items.map(title), find = function (list) { for (var i = 0; i < list.length; i++) { var n = names.indexOf(list[i].trim()); if (n >= 0) return n; } return -1; };
-  var missing = SMALL_QUESTIONS.filter(function (q) { return find([q[1][0][0]].concat(q[0])) < 0; });
-  if (missing.length) throw new Error("Nothing was changed: the form has no question \"" + missing[0][0][0] + "\". Send this message to Claude.");
+  // A run that was cut off can leave one new item without a name at the end.
+  if (st.started) while (items.length && !title(items[items.length - 1]) && [T.TEXT, T.PARAGRAPH_TEXT, T.SECTION_HEADER].indexOf(items[items.length - 1].getType()) >= 0) form.deleteItem(items.pop());
+  var now = items.map(function (it) { return { item: it, name: title(it) }; }), used = {};
+  // Which item of the form each line of the plan is (-1: still to be added).
+  var at = FORM_PLAN.map(function (p) {
+    var names = p[0] === "topic" ? [p[1]] : p[1];
+    for (var i = 0; i < names.length; i++) for (var n = 0; n < now.length; n++) if (!used[n] && now[n].name === names[i].trim()) { used[n] = 1; return now[n]; }
+    return null;
+  });
+  var missing = FORM_PLAN.filter(function (p, i) { return !at[i] && (p[0] === "page" || (p[0] === "q" && !p[5])); }), unknown = now.filter(function (x, n) { return !used[n]; });
+  if (missing.length || unknown.length) throw new Error("Nothing was changed. " + (missing.length ? "The form has no question \"" + missing[0][1][0] + "\"." : "The form has a question that this code doesn't know: \"" + unknown[0].name + "\".") + " Send this message to Claude.");
   if (!st.started) { splitBackup(form); st.started = new Date().toISOString(); props().setProperty("SPLIT_STATE", JSON.stringify(st)); Logger.log("The answers so far are copied to the Sheet tab \"form_backup\"."); }
 
-  for (var n = 0; n < SMALL_QUESTIONS.length; n++) {
-    if (Date.now() - started > 240e3) { Logger.log(n + " of " + SMALL_QUESTIONS.length + " big questions are done. NOT FINISHED YET. Please click Run once more; it carries on where it stopped."); return; }
-    var q = SMALL_QUESTIONS[n], parts = q[1], at = find([parts[0][0]].concat(q[0]));
-    for (var k = 1; k < parts.length; k++) {
-      var p = parts[k], have = names.indexOf(p[0]);
-      if (have < 0) {
-        var it = p[3] ? form.addTextItem() : form.addParagraphTextItem();
-        it.setTitle(p[0]).setRequired(p[2]); if (p[1]) it.setHelpText(p[1]);
-        have = names.length; names.push(p[0]);
-      }
-      if (have !== at + k) { form.moveItem(have, at + k); names.splice(at + k, 0, names.splice(have, 1)[0]); }
+  for (var i = 0; i < FORM_PLAN.length; i++) {
+    if (Date.now() - started > 270e3) { Logger.log(i + " of " + FORM_PLAN.length + " lines are done. NOT FINISHED YET. Please click Run once more; it carries on where it stopped."); return; }
+    var p = FORM_PLAN[i], x = at[i], want = p[0] === "topic" ? p[1] : p[1][0];
+    if (!x) {
+      var it = p[0] === "topic" ? form.addSectionHeaderItem() : p[4] ? form.addTextItem() : form.addParagraphTextItem();
+      it.setTitle(want); if (p[0] === "q") { it.setRequired(p[3]); if (p[2]) it.setHelpText(p[2]); }
+      x = { item: null, name: want }; now.push(x);
     }
-    if (names[at] !== parts[0][0]) { form.getItems()[at].asParagraphTextItem().setTitle(parts[0][0]).setHelpText(parts[0][1]); names[at] = parts[0][0]; }
+    var from = now.indexOf(x);
+    if (from !== i) { form.moveItem(from, i); now.splice(i, 0, now.splice(from, 1)[0]); }
+    // The title comes last, so that a run that is cut off here does this question again.
+    if (x.name !== want) { if (p[2] !== null) x.item.setHelpText(p[2]); x.item.setTitle(want); x.name = want; }
   }
   form.setDescription(splitIntro(form.getDescription()));
-  var now = form.getItems().map(title);
-  if (now.join("\n") !== names.join("\n")) throw new Error("The questions are not in the expected order. Send this message to Claude.");
+  if (form.getItems().map(title).join("\n") !== now.map(function (y) { return y.name; }).join("\n")) throw new Error("The questions are not in the expected order. Send this message to Claude.");
   Logger.log(splitCheckBackup(form));
   splitDropExtraForm();
-  Logger.log("DONE. The form now has the small questions. The link for clients is the same: " + form.getPublishedUrl());
+  Logger.log("DONE. The form now has the new questions. The link for clients is the same: " + form.getPublishedUrl());
 }
 function splitIntro(text) {
   var d = String(text || "").replace(/\s*There is no length limit on any answer: write as much as you like\.?/gi, "").trim();

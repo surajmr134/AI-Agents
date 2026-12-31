@@ -18,18 +18,25 @@ const html = src("template.html")
 writeFileSync(join(root, "index.html"), html.replace("__FOUNDATION_URL__", "../foundation-builder/index.html"));
 writeFileSync(join(root, "..", "index.html"), html.replace("__FOUNDATION_URL__", "foundation-builder/index.html"));
 
-// Big onboarding questions are asked as several small ones: foundation-builder/intake/small-questions.json
-// ([question, help, "o" optional / "s" one line]). For each: the original wordings, then [question, help, required, one line].
+// The wording of the Google Form: foundation-builder/intake/small-questions.json. A big question is a topic with small
+// sub-questions ([question, help, "o" optional / "s" one line, earlier wording]); the others only get a new title.
+// The plan lists every item of the form in order: ["page", names], ["topic", title] or ["q", names, help, required, one line, may be added].
 const intake = (f) => JSON.parse(readFileSync(join(root, "..", "foundation-builder", "intake", f), "utf8"));
-const questions = intake("questionnaire.json").sections.flatMap((s) => s.questions), small = intake("small-questions.json"), titles = new Set();
-const splitList = Object.entries(small).map(([id, list]) => {
-  const q = questions.find((x) => x.id === id); if (!q || q.type !== "paragraph") throw new Error("small-questions.json: no long question " + id);
-  const parts = list.map(([title, help = "", flags = ""]) => [title, help, q.required && !flags.includes("o"), flags.includes("s")]);
-  if (q.required !== parts[0][2]) throw new Error(id + ": the first small question must be " + (q.required ? "required" : "optional"));
-  return [[q.title, ...(q.oldTitles || [])], parts];
-});
-for (const t of [...questions.filter((q) => !small[q.id]).map((q) => q.title), ...splitList.flatMap((x) => x[1].map((p) => p[0]))]) { if (titles.has(t)) throw new Error("Two questions are called " + t); titles.add(t); }
+const wording = intake("small-questions.json"), titles = new Set(), originals = new Map();
+const formPlan = intake("questionnaire.json").sections.flatMap((s, si) => [["page", [s.title]], ...s.questions.flatMap((q, qi) => {
+  const w = wording[q.id], no = `${si + 1}.${qi + 1}`, was = [q.title, ...(q.oldTitles || [])];
+  if (!w) throw new Error("small-questions.json: no wording for " + q.id);
+  for (const t of was) originals.set(t, q.id);
+  for (const t of w.parts ? w.parts.map((x) => x[0]) : [w.title]) { if (titles.has(t)) throw new Error("Two questions are called " + t); titles.add(t); }
+  if (!w.parts) return [["q", [`${no} ${w.title}`, ...(w.earlier ? [w.earlier] : []), ...was], w.help ?? null, q.required, q.type !== "paragraph", false]];
+  if (q.type !== "paragraph") throw new Error(q.id + ": only a long question can have sub-questions");
+  return [["topic", `${no} ${w.topic}`], ...w.parts.map(([t, help, flags, earlier], i) => {
+    const required = q.required && !flags.includes("o");
+    if (!i && required !== q.required) throw new Error(q.id + ": the first sub-question must be " + (q.required ? "required" : "optional"));
+    return ["q", [`${no}${String.fromCharCode(97 + i)}. ${t}`, earlier, ...(i ? [] : was)], help, required, flags.includes("s"), i > 0];
+  })];
+})]);
 
-const gs = (src("server.gs.js") + "\n" + src("forms.gs.js").replace("/*__SMALL_QUESTIONS__*/", () => splitList.map((x) => JSON.stringify(x)).join(",\n  "))).replace("/*__LOGIC__*/", () => logic.replace(/\nif \(typeof module[^\n]*\n?/, "\n"));
+const gs = (src("server.gs.js") + "\n" + src("forms.gs.js").replace("/*__FORM_PLAN__*/", () => formPlan.map((x) => JSON.stringify(x)).join(",\n  "))).replace("/*__LOGIC__*/", () => logic.replace(/\nif \(typeof module[^\n]*\n?/, "\n"));
 writeFileSync(join(root, "apps-script", "Code.gs"), gs);
 console.log(`Wrote index.html (${Math.round(html.length / 1024)} KB) and apps-script/Code.gs (${Math.round(gs.length / 1024)} KB)`);
