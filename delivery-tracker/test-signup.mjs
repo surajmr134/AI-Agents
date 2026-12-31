@@ -111,3 +111,56 @@ assert.equal(api({ key: r.token, action: "getSavedKeys" }).error, "Not allowed f
 assert.equal(api({ action: "getSavedKeys" }).ok, false);
 assert.ok(!/ghl-1|meta-2/.test(JSON.stringify([get(KEY), get(r.token)])));
 console.log("saved key tests passed");
+
+// ---- team code: in at once, never as an admin, and never into someone else's login ----
+{
+  const K = "secret-pass-long", sv = makeServer(K), adm = (b) => sv.api({ key: K, ...b });
+  const up = (name, username, dept, code, more) => sv.api({ action: "signUp", name, username, password: "longenough", dept, code, ...more });
+  const cfg = () => JSON.parse(sv.call("doGet", { parameter: { action: "loginConfig" } }).t);
+  assert.equal(cfg().teamCode, false);
+  assert.equal(up("Early Bird", "early", "sales").pending, true, "no code made yet: an admin approves");
+  assert.equal(sv.api({ action: "teamCode" }).ok, false);
+  const code = adm({ action: "teamCode" }).code;
+  assert.match(code, /^[A-Z2-9]{4}-[A-Z2-9]{4}$/); assert.equal(adm({ action: "teamCode" }).code, code, "the same code until a new one is asked for");
+  assert.equal(cfg().teamCode, true); assert.ok(!JSON.stringify([cfg(), adm({ action: "load" })]).includes(code));
+
+  assert.match(up("Asha Rao", "asha", "tech").error, /Type the team code/);
+  assert.match(up("Asha Rao", "asha", "tech", "AAAA-AAAA").error, /isn't right/);
+  assert.match(up("Asha Rao", "asha", "admin", code).error, /department/, "admin can't be asked for");
+  assert.match(up("Asha Rao", "asha", "other", code).error, /department/);
+  assert.ok(!sv.rows("users").some((u) => u.name === "Asha Rao"));
+  let j = up("Asha Rao", "asha", "tech", " " + code.toLowerCase().replace("-", " "), { load: true });
+  assert.deepEqual([j.ok, j.me.dept, j.load.me.dept, j.load.logins], [true, "tech", "tech", null]);
+  assert.equal(sv.api({ key: j.token, action: "teamCode" }).ok, false, "only admins see the code");
+  assert.equal(sv.api({ action: "login", user: "asha", password: "longenough" }).me.dept, "tech");
+  assert.ok(sv.rows("users").some((u) => u.name === "Suraj More"));
+  assert.equal(up("Early Bird", "early", "sales", code).ok, true, "someone who was waiting gets in with the code");
+  assert.deepEqual(adm({ action: "load" }).signups, []);
+
+  // names already on the team list
+  assert.match(up("Suraj More", "suraj.m", "tech", code).error, /is an admin/);
+  assert.match(up("Riddhi Shah", "riddhi.s", "tech", code).error, /is an admin/);
+  j = up("Ritesh Kumar", "ritesh.k", "sales", code);
+  assert.deepEqual([j.me.name, j.me.dept], ["Ritesh", "marketing"], "keeps the place on the team list");
+  j = up("Ritesh Verma", "ritesh.v", "sales", code);
+  assert.deepEqual([j.me.name, j.me.dept], ["Ritesh Verma", "sales"], "same first name, but that login is taken: a new person");
+  assert.match(up("Asha Rao", "asha.two", "sales", code).error, /already on the team list/);
+
+  // Google
+  const St = JSON.parse(sv.rows("settings")[0].json); St.googleClientId = "1-a.apps.googleusercontent.com";
+  adm({ action: "upsert", table: "settings", record: { id: "main", json: JSON.stringify(St) } });
+  sv.setReply(() => ({ aud: St.googleClientId, email: "neha@gmail.com", email_verified: "true", exp: Date.now() / 1000 + 600, name: "Neha Jain" }));
+  const goo = (dept, c) => sv.api({ action: "googleLogin", credential: "t", dept, code: c });
+  assert.equal(goo().needDept, true);
+  assert.match(goo("accounts", "nope").error, /isn't right/);
+  assert.equal(goo("accounts", code).me.dept, "accounts");
+  assert.equal(goo().me.name, "Neha Jain", "next time straight in, without the code");
+
+  // a new code ends the old one; too many wrong codes close sign-up, also for the right code
+  const next = adm({ action: "teamCode", fresh: true }).code; assert.notEqual(next, code);
+  assert.match(up("Late One", "late", "sales", code).error, /isn't right/);
+  for (let i = 0; i < 40; i++) up("Guess", "guess" + i, "sales", "BBBB-BBB" + (i % 9));
+  assert.match(up("Late One", "late", "sales", next).error, /Too many/);
+  assert.equal(sv.api({ action: "login", user: "asha", password: "longenough" }).ok, true, "logging in still works");
+  console.log("team code tests passed");
+}
