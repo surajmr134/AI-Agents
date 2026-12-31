@@ -281,6 +281,7 @@ function lifecycle(c, today, S) {
   if (c.plan === "Internal") return "Our business"; // HT Syndicate's own entry (our ad account), never a live client
   if (leftProgram(c)) {
     var left = String(c.status || "").trim().toLowerCase();
+    if (left === "inactive") return "Archived"; // archived: not working with us now (kept for the record, never deleted)
     return left === "cancelled" || left === "canceled" ? "Cancelled" : "Churned";
   }
   if (String(c.status || "").trim().toLowerCase() === "paused") return "Paused";
@@ -330,7 +331,7 @@ function dedupeMeta(rows) {
   rows.forEach(function (r) { if (String(r.id).indexOf("mcpw_") !== 0) daily[r.clientId + "|" + weekStart(normDate(r.date))] = true; });
   return rows.filter(function (r) { return String(r.id).indexOf("mcpw_") !== 0 || !daily[r.clientId + "|" + normDate(r.date)]; });
 }
-function isLive(c, today, S) { var l = lifecycle(c, today, S); return l !== "Churned" && l !== "Cancelled" && l !== "Term ended" && l !== "Our business"; }
+function isLive(c, today, S) { var l = lifecycle(c, today, S); return l !== "Churned" && l !== "Cancelled" && l !== "Archived" && l !== "Term ended" && l !== "Our business"; }
 
 // ---------- milestones ----------
 function clientMilestones(db, cid) {
@@ -707,18 +708,30 @@ function paymentState(p, today) {
 
 // ---------- performance (client results) ----------
 // Weekly rows; ad spend falls back to Meta spend for that week when left blank.
+// Deal rows (one closed deal each, id "deal_…", dated the day of the deal) live in the same table: sales 1 for a counted
+// close, revenue = deal value, cash = amount received, notes = "Type · note". They never carry ad spend or leads. Where a
+// client has deal rows in a week, those deals are the sales for that week: the weekly row's sales, revenue and cash are
+// left out (its ad spend and leads still count), so a deal is never counted twice.
+var DEAL_TYPES = ["New close", "Part payment", "Renewal", "Upsell", "Deal value", "Summary", "Unclear"];
+function isDealRow(r) { return !!r && String(r.id || "").indexOf("deal_") === 0; }
+function dealType(r) { var t = String(r && r.notes || "").split(" · ")[0]; return DEAL_TYPES.indexOf(t) >= 0 ? t : "New close"; }
+function dealNote(r) { var n = String(r && r.notes || ""), t = n.split(" · ")[0]; return DEAL_TYPES.indexOf(t) >= 0 ? n.slice(t.length + 3) : n; }
 function effectivePerformance(db, cid) {
   var rows = cid ? byClient(db, "performance", cid) : (db.performance || []);
-  var metaWeek = {};
+  var metaWeek = {}, dealWeek = {};
   (db.meta || []).forEach(function (r) {
     if (cid && r.clientId !== cid) return;
     var k = r.clientId + "|" + weekStart(normDate(r.date));
     metaWeek[k] = (metaWeek[k] || 0) + num(r.spend);
   });
+  rows.forEach(function (r) { if (isDealRow(r)) dealWeek[r.clientId + "|" + weekStart(normDate(r.weekStart))] = 1; });
   return rows.map(function (r) {
     var o = {}; for (var k in r) o[k] = r[k];
     o.date = normDate(r.weekStart);
+    // A post that isn't counted as a close (part payment, unclear, a repeat of an earlier deal) adds its cash, not its deal value.
+    if (isDealRow(r)) { o.adSpend = 0; o.leads = 0; o.deal = true; if (!(num(r.sales) > 0)) o.revenue = 0; return o; }
     if (blank(r.adSpend)) o.adSpend = metaWeek[r.clientId + "|" + o.date] || 0;
+    if (dealWeek[r.clientId + "|" + weekStart(o.date)]) { o.sales = 0; o.revenue = 0; o.cash = 0; o.salesFromDeals = true; }
     return o;
   });
 }

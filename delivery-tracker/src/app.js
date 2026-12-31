@@ -690,7 +690,7 @@ function trendBlock(rows, metrics, metricKey, setter, opts) {
 }
 
 // ====================== shared bits ======================
-const LC_BADGE = { "Our business": "navy", New: "gold", Active: "green", "Renewal due": "amber", "Term ended": "red", Churned: "", Cancelled: "red", Paused: "", "Starting soon": "gold" };
+const LC_BADGE = { "Our business": "navy", New: "gold", Active: "green", "Renewal due": "amber", "Term ended": "red", Churned: "", Cancelled: "red", Archived: "", Paused: "", "Starting soon": "gold" };
 function lcBadge(c) { const l = lifecycle(c, TODAY, S); return `<span class="badge ${LC_BADGE[l] || ""}">${h(l)}</span>`; }
 const CALL_STATUS = { held: ["Held", "green"], missed_us: ["Missed: our side", "red"], noshow_client: ["Client no-show", "amber"], rescheduled: ["Rescheduled", ""], scheduled: ["Scheduled", "gold"] };
 function callBadge(s) { const x = CALL_STATUS[s] || [s, ""]; return `<span class="badge ${x[1]}">${h(x[0])}</span>`; }
@@ -804,6 +804,15 @@ function attentionItems() {
   DB.actions.forEach((a) => { if (!truthy(a.done) && a.dueDate && normDate(a.dueDate) < TODAY) { const c = clientById(a.clientId); if (c) items.push({ sev: 1, c, text: `Action item overdue: ${h(a.text)} (${h(a.owner || "")})` }); } });
   return items.sort((a, b) => b.sev - a.sev);
 }
+// Dashboard card: the newest deals clients closed, with this week's and this month's count.
+function latestWins() {
+  const deals = dealRows("");
+  if (!deals.length) return "";
+  const wk = weekStart(TODAY), mo = TODAY.slice(0, 7), closes = (f) => deals.filter((r) => num(r.sales) > 0 && f(r)).length;
+  return `<div class="card" style="margin-top:14px"><h3>Latest client wins <span class="muted small">${closes((r) => r.date >= wk)} closes this week · ${closes((r) => r.date.slice(0, 7) === mo)} this month</span></h3>
+  <ul class="alerts">${deals.slice(0, 6).map((r) => `<li><span class="badge ${DEAL_BADGE[dealType(r)] || ""}">${h(dealType(r))}</span><span>${fmtDate(r.date)} · <a href="#/client/${h(r.clientId)}" onclick="UI.clientTab='results'"><b>${h(clientName(r.clientId))}</b></a>${dealValue(r) ? " · " + fmtMoney(dealValue(r)) : ""}${dealNote(r) ? ` <span class="muted small">${h(dealNote(r))}</span>` : ""}</span></li>`).join("")}</ul>
+  <p class="small muted" style="margin-bottom:0"><a href="#/results">All deals →</a></p></div>`;
+}
 function pageDashboard() {
   const live = liveClients();
   const lc = (n) => DB.clients.filter((c) => lifecycle(c, TODAY, S) === n).length;
@@ -881,6 +890,7 @@ function pageDashboard() {
   </div>
   <h3 style="margin:20px 0 8px">Client results, all clients</h3>
   ${metricTiles(perf, PERF_METRICS, ["adSpend", "leads", "cpl", "sales", "revenue", "cash", "roas"], "Client results")}
+  ${latestWins()}
   <h3 style="margin:20px 0 8px">Meta ads, all clients</h3>
   ${metricTiles(DB.meta.filter((r) => !isInternal(clientById(r.clientId))), META_METRICS, ["spend", "leads", "cpl", "ctr", "cpm", "purchases", "roas"], "Meta ads")}
   <div class="dash-h">Delivery and calls</div>
@@ -1047,12 +1057,16 @@ function pageOwners() {
 // ====================== Clients list ======================
 function pageClients() {
   const f = UI.filters;
+  const view = f.view || "active";
   let list = DB.clients.slice();
+  if (!f.lc && view === "active") list = list.filter((c) => !leftProgram(c));
+  if (!f.lc && view === "archived") list = list.filter((c) => leftProgram(c));
   if (f.q) list = list.filter((c) => (c.name + " " + c.business + " " + c.email + " " + c.phone + " " + (c.aliases || "")).toLowerCase().includes(f.q.toLowerCase()));
   if (f.plan) list = list.filter((c) => c.plan === f.plan);
   if (f.lc) list = list.filter((c) => lifecycle(c, TODAY, S) === f.lc);
   if (f.lead) list = list.filter((c) => accountLead(c).people.some((p) => namesMatch(p, f.lead)));
-  const lcs = ["New", "Active", "Renewal due", "Term ended", "Starting soon", "Paused", "Cancelled", "Churned"];
+  const lcs = ["New", "Active", "Renewal due", "Term ended", "Starting soon", "Paused", "Archived", "Cancelled", "Churned"];
+  const nArchived = DB.clients.filter((c) => leftProgram(c)).length;
   const info = new Map(list.map((c) => {
     const ms = clientMilestones(DB, c.id), done = ms.filter((m) => m.doneDate).length;
     const b = budgetInfo(DB, c.id, TODAY);
@@ -1070,12 +1084,14 @@ function pageClients() {
   const { rows, pager } = pageSlice("clients", list);
   const leads = [...new Set([].concat((S.activation || {}).pre || [], [(S.activation || {}).post || "Pawan"]))];
   const th = (k, l, cls, fd) => sortTh("clients", st, k, l, cls, fd);
-  return `${needsSetupNotice()}<div class="head"><div><h1>Clients</h1><p class="sub">${DB.clients.length} clients · ${liveClients().length} live. Click a heading to sort, a row to open the client.</p></div><button class="primary" onclick="editClient()">${ic("plus")}Add client</button></div>
-  <div class="filters"><input type="search" placeholder="Search name, business, email or phone" value="${h(f.q || "")}" oninput="UI.filters.q=this.value;UI.pages&&(UI.pages.clients=0);clearTimeout(window._qt);window._qt=setTimeout(()=>{rerender();const i=document.querySelector('.filters input');i.focus();i.setSelectionRange(i.value.length,i.value.length)},250)">
+  return `${needsSetupNotice()}<div class="head"><div><h1>Clients</h1><p class="sub">${DB.clients.length} clients · ${liveClients().length} live · ${nArchived} archived. Click a heading to sort, a row to open the client.</p></div><button class="primary" onclick="editClient()">${ic("plus")}Add client</button></div>
+  <div class="filters"><div class="seg">${[["active", "Working with us", DB.clients.length - nArchived], ["archived", "Archived", nArchived], ["all", "All clients", DB.clients.length]].map(([v, l, n]) => `<button class="${!f.lc && view === v ? "on" : ""}" onclick="UI.filters.view='${v}';UI.filters.lc='';UI.pages&&(UI.pages.clients=0);rerender()">${l} <span class="muted small">${n}</span></button>`).join("")}</div>
+    <input type="search" placeholder="Search name, business, email or phone" value="${h(f.q || "")}" oninput="UI.filters.q=this.value;UI.pages&&(UI.pages.clients=0);clearTimeout(window._qt);window._qt=setTimeout(()=>{rerender();const i=document.querySelector('.filters input');i.focus();i.setSelectionRange(i.value.length,i.value.length)},250)">
     <select onchange="UI.filters.plan=this.value;rerender()"><option value="">All plans</option>${planOptions().map(([v]) => `<option ${f.plan === v ? "selected" : ""}>${h(v)}</option>`).join("")}</select>
     <select onchange="UI.filters.lc=this.value;rerender()"><option value="">Any status</option>${lcs.map((v) => `<option ${f.lc === v ? "selected" : ""}>${v}</option>`).join("")}</select>
     <select onchange="UI.filters.lead=this.value;rerender()"><option value="">Anyone leading</option>${leads.map((n) => `<option ${f.lead === n ? "selected" : ""}>${h(n)}</option>`).join("")}</select>
-    ${f.q || f.plan || f.lc || f.lead ? `<button class="sm" onclick="UI.filters={};rerender()">${ic("x")}Clear</button>` : ""}</div>
+    ${!f.lc && view === "archived" ? `<span class="muted small">Clients not working with us now: archived, churned or cancelled. Nothing here is deleted.</span>` : ""}
+    ${f.q || f.plan || f.lc || f.lead ? `<button class="sm" onclick="UI.filters={view:UI.filters.view};rerender()">${ic("x")}Clear</button>` : ""}</div>
   <div class="tbl-wrap"><table class="t clients-t"><thead><tr>${th("name", "Client")}${th("status", "Plan · status")}${th("stage", "Stage", "", -1)}${th("lead", "Lead now")}${th("ends", "Plan ends")}${th("budget", "Meta budget", "n")}${th("call", "Last review", "", -1)}${th("paid", "Paid", "n", -1)}</tr></thead><tbody>
   ${rows.length ? rows.map((c) => {
     const x = info.get(c.id), b = x.b, left = x.left, lastCall = x.lastCall, cv = num(c.contractValue);
@@ -1085,7 +1101,7 @@ function pageClients() {
       <td class="n">${b ? `${fmtMoney(b.remaining, true)}<div class="small ${b.daysLeft !== null && b.daysLeft <= S.budgetDaysWarn ? "down" : "muted"}">${b.daysLeft === null ? "no recent spend" : "~" + Math.floor(b.daysLeft) + " days"}</div>` : '<span class="muted">–</span>'}</td>
       <td>${lastCall ? fmtDate(lastCall.date) + `<div>${callBadge(lastCall.status)}</div>` : '<span class="muted small">none yet</span>'}</td>
       <td class="n">${cv ? `<b>${Math.round((x.paid / cv) * 100)}%</b><div class="small muted">${fmtMoney(x.paid, true)} / ${fmtMoney(cv, true)}</div>` : `<span class="muted small">${x.paid ? fmtMoney(x.paid, true) : "–"}</span>`}</td></tr>`;
-  }).join("") : `<tr><td colspan="8" class="empty">No clients match. ${DB.clients.length ? "" : '<a href="javascript:editClient()">Add your first client</a> or <a href="javascript:loadDemo()">load sample data</a>.'}</td></tr>`}
+  }).join("") : `<tr><td colspan="8" class="empty">${!f.lc && view === "archived" && !f.q && !f.plan && !f.lead ? "No archived clients yet." : "No clients match."} ${DB.clients.length ? "" : '<a href="javascript:editClient()">Add your first client</a> or <a href="javascript:loadDemo()">load sample data</a>.'}</td></tr>`}
   </tbody></table></div>${pager}`;
 }
 
@@ -1112,7 +1128,7 @@ function editClient(id, prefill, after) {
     { k: "whatsappSince", label: "WhatsApp automation since", type: "date", help: `Setup ${fmtMoney(num(S.whatsappSetupFee))} is charged that day, then ${fmtMoney(num(S.whatsappMonthlyFee))} every month` },
     { k: "whatsappUntil", label: "WhatsApp automation stopped on", type: "date", help: "Monthly charges stop after this date" },
     { k: "aliases", label: "Other names / emails they join calls with", help: "Comma separated. Used to match call attendance." },
-    { k: "status", label: "Account status", type: "select", options: [["active", "Active"], ["paused", "Paused"], ["churned", "Churned (left)"], ["cancelled", "Cancelled"]], def: "active", help: "Paused, cancelled or churned automatically revokes Call Analyser access." },
+    { k: "status", label: "Account status", type: "select", options: [["active", "Active"], ["paused", "Paused"], ["churned", "Churned (left)"], ["cancelled", "Cancelled"], ["inactive", "Archived (not working with us now)"]], def: "active", help: "Paused, cancelled, churned or archived automatically revokes Call Analyser access." },
   ];
   if (isNew && canSave("payments")) fields.push({ k: "invoice", label: "Add the contract value as a payment due on the start date", type: "checkbox", def: true, full: 1 });
   fields.push({ k: "notes", label: "Notes", type: "textarea", rows: 3 });
@@ -1156,9 +1172,17 @@ function pageClient(id) {
     <input type="search" id="jumpClient" list="jumpClientList" placeholder="Search another client…" autocomplete="off" style="width:280px;max-width:100%" oninput="jumpToClient(this.value)" onkeydown="if(event.key==='Enter')jumpToClient(this.value,true)">
     <datalist id="jumpClientList">${others.map((x) => `<option value="${h(x.name)}">${h([x.business, x.plan].filter(Boolean).join(" · "))}</option>`).join("")}</datalist></div>
   <div class="head"><div><h1>${h(c.name)}</h1><p class="sub">${h(c.business || "")} <span class="badge navy">${h(c.plan || "")}</span> ${lcBadge(c)} · Lead now ${leadChips(c)} · ${fmtDate(c.startDate)} → ${fmtDate(c.endDate)}</p></div>
-    <div class="row">${c.phone ? waBtn(c.phone, `Hi ${String(c.name).split(" ")[0]}, `, "WhatsApp") : ""}<button onclick="logFollowUp('${h(c.id)}')">${ic("log")}Log follow-up</button><a class="btn" href="#/mirror/${h(c.id)}">${ic("mirror")}Mirror report</a><button onclick="renewClient('${h(c.id)}')">${ic("refresh")}Renew / upgrade</button><button onclick="editClient('${h(c.id)}')">${ic("edit")}Edit</button></div></div>
+    <div class="row">${c.phone ? waBtn(c.phone, `Hi ${String(c.name).split(" ")[0]}, `, "WhatsApp") : ""}<button onclick="logFollowUp('${h(c.id)}')">${ic("log")}Log follow-up</button><a class="btn" href="#/mirror/${h(c.id)}">${ic("mirror")}Mirror report</a><button onclick="renewClient('${h(c.id)}')">${ic("refresh")}Renew / upgrade</button><button onclick="editClient('${h(c.id)}')">${ic("edit")}Edit</button>${leftProgram(c) ? `<button onclick="archiveClient('${h(c.id)}',false)">Restore to active</button>` : `<button onclick="archiveClient('${h(c.id)}',true)">Archive</button>`}</div></div>
   <div class="tabs">${CLIENT_TABS.map(([k, l]) => `<button class="${tab === k ? "active" : ""}" onclick="UI.clientTab='${k}';rerender()">${l}</button>`).join("")}</div>
   ${body(c)}`;
+}
+// Archive: the client stays with all their data (status "inactive", shown as Archived); Restore makes them active again.
+async function archiveClient(id, on) {
+  const c = clientById(id); if (!c) return;
+  if (!confirm(on ? `Archive ${c.name}? They move to Clients → Archived. Nothing is deleted, and you can restore them any time.` : `Restore ${c.name} to active?`)) return;
+  const note = TODAY + " · " + (on ? "Archived" : "Restored to active");
+  await save("clients", Object.assign({}, c, { status: on ? "inactive" : "active", notes: [c.notes, note].filter(Boolean).join("\n") }));
+  toast(on ? "Archived" : "Restored"); rerender();
 }
 // Search box on a client's page: picking a name (or Enter on a partial match) opens that client on the same tab.
 function jumpToClient(q, loose) {
@@ -1412,12 +1436,14 @@ function editCall(cid, id) {
 }
 
 function clientResults(c) {
-  const rows = effectivePerformance(DB, c.id);
+  const rows = effectivePerformance(DB, c.id), weeks = rows.filter((r) => !r.deal), deals = dealRows(c.id);
   return `${periodControls()}${metricTiles(rows, PERF_METRICS)}
-  <div class="section"><h2>Weekly numbers</h2><button class="primary sm" onclick="editPerf('${h(c.id)}')">+ Add week</button></div>
-  <p class="muted small" style="margin-top:-6px">Revenue, sales and cash collected are the client's own business results. They're also filled in from review calls. Ad spend comes from Meta when left blank.</p>
+  <div class="section"><h2>Deals closed</h2><button class="primary sm" onclick="editDeal('${h(c.id)}')">+ Add deal</button></div>
+  ${deals.length ? dealSummary(deals) : ""}${dealTable(deals, false)}
+  <div class="section"><h2>Weekly numbers</h2><button class="sm" onclick="editPerf('${h(c.id)}')">+ Add week</button></div>
+  <p class="muted small" style="margin-top:-6px">Revenue, sales and cash collected are the client's own business results. They're also filled in from review calls. Ad spend comes from Meta when left blank. In a week with deals logged above, the deals are that week's sales.</p>
   ${trendBlock(rows, PERF_METRICS, UI.perfMetric, "UI.perfMetric")}
-  <div class="section"><h2>All weeks</h2></div><div class="tbl-wrap"><table class="t"><thead><tr><th>Week of</th><th class="n">Ad spend</th><th class="n">Leads</th><th class="n">Sales</th><th class="n">Revenue</th><th class="n">Cash</th><th>Source</th><th></th></tr></thead><tbody>${rows.sort((a, b) => (a.date < b.date ? 1 : -1)).map((r) => `<tr><td>${fmtDate(r.date)}</td><td class="n">${fmtMoney(num(r.adSpend))}</td><td class="n">${fmtVal(num(r.leads))}</td><td class="n">${fmtVal(num(r.sales))}</td><td class="n">${fmtMoney(num(r.revenue))}</td><td class="n">${fmtMoney(num(r.cash))}</td><td class="small muted">${h(r.source || "")}</td><td><button class="sm" onclick="editPerf('${h(c.id)}','${h(r.id)}')">Edit</button></td></tr>`).join("") || '<tr><td colspan="8" class="empty">No weekly numbers yet.</td></tr>'}</tbody></table></div>`;
+  <div class="section"><h2>All weeks</h2></div><div class="tbl-wrap"><table class="t"><thead><tr><th>Week of</th><th class="n">Ad spend</th><th class="n">Leads</th><th class="n">Sales</th><th class="n">Revenue</th><th class="n">Cash</th><th>Source</th><th></th></tr></thead><tbody>${weeks.sort((a, b) => (a.date < b.date ? 1 : -1)).map((r) => { const raw = DB.performance.find((p) => p.id === r.id) || r; return `<tr><td>${fmtDate(r.date)}</td><td class="n">${fmtMoney(num(r.adSpend))}</td><td class="n">${fmtVal(num(r.leads))}</td>${r.salesFromDeals ? `<td class="n muted" colspan="3" title="Counted from the deals above">from deals${num(raw.sales) || num(raw.revenue) ? ` <span class="small">(call said ${fmtVal(num(raw.sales))} · ${fmtMoney(num(raw.revenue), true)})</span>` : ""}</td>` : `<td class="n">${fmtVal(num(r.sales))}</td><td class="n">${fmtMoney(num(r.revenue))}</td><td class="n">${fmtMoney(num(r.cash))}</td>`}<td class="small muted">${h(r.source || "")}</td><td><button class="sm" onclick="editPerf('${h(c.id)}','${h(r.id)}')">Edit</button></td></tr>`; }).join("") || '<tr><td colspan="8" class="empty">No weekly numbers yet.</td></tr>'}</tbody></table></div>`;
 }
 function editPerf(cid, id) {
   const x = id ? DB.performance.find((r) => r.id === id) : null;
@@ -2194,9 +2220,78 @@ async function syncAllNow() {
 function pageResults() {
   const scope = UI.filters.perfScope || "";
   const rows = effectivePerformance(DB, scope || null);
-  return `<div class="head"><div><h1>Client results</h1><p class="sub">Ad spend, leads, sales, revenue and cash collected by the clients, from weekly numbers and review calls. Ad spend falls back to Meta data.</p></div><div class="row">${scopeSelect("perfScope")}${scope ? `<button class="sm" onclick="editPerf('${h(scope)}')">+ Add week</button>` : ""}</div></div>
+  const g = UI.gran, sel = selectedPeriod();
+  const deals = dealRows(scope), inSel = deals.filter((r) => inPeriod(r.date, sel, g));
+  const showAll = !!UI.dealsAll, list = showAll ? deals : inSel;
+  return `<div class="head"><div><h1>Client results</h1><p class="sub">Every deal our clients closed, plus ad spend, leads, sales, revenue and cash collected from weekly numbers and review calls. Ad spend falls back to Meta data.</p></div><div class="row">${scopeSelect("perfScope")}<button class="primary sm" onclick="editDeal('${h(scope)}')">+ Add deal</button>${scope ? `<button class="sm" onclick="editPerf('${h(scope)}')">+ Add week</button>` : ""}</div></div>
   ${periodControls()}${metricTiles(rows, PERF_METRICS)}
+  <div class="section"><h2>Day by day · last 30 days</h2><span class="muted small">deals closed per day${scope ? "" : ", all clients"}</span></div>
+  ${dailyWins(deals)}
+  <div class="section"><h2>Deals closed · ${showAll ? "all time" : h(periodLabel(sel, g))}</h2><div class="seg"><button class="${showAll ? "" : "on"}" onclick="UI.dealsAll=false;rerender()">This period</button><button class="${showAll ? "on" : ""}" onclick="UI.dealsAll=true;rerender()">All time</button></div></div>
+  ${dealSummary(list)}${dealTable(list, !scope)}
+  ${scope ? "" : dealLeaderboard(deals)}
   ${trendBlock(rows, PERF_METRICS, UI.perfMetric, "UI.perfMetric", { perClient: !scope })}`;
+}
+
+// ====================== Deals (client wins) ======================
+// One row per closed deal in the performance table (id "deal_…"): weekStart = the deal date, sales 1 if it counts as a
+// close, revenue = deal value, cash = amount received, notes = "Type · note". See effectivePerformance in logic.js.
+function dealRows(scope) {
+  return (DB.performance || []).filter((r) => isDealRow(r) && (!scope || r.clientId === scope)).map((r) => Object.assign({}, r, { date: normDate(r.weekStart) }))
+    .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : String(a.id).localeCompare(String(b.id))));
+}
+// Deal value counts only posts counted as a close, so a part payment or a repeat post doesn't add the same deal twice.
+const dealValue = (r) => (num(r.sales) > 0 ? num(r.revenue) : 0);
+const DEAL_BADGE = { "New close": "green", Renewal: "gold", Upsell: "gold", "Part payment": "navy", Unclear: "amber" };
+function dealTypeBadge(r) { const t = dealType(r); return `<span class="badge ${DEAL_BADGE[t] || ""}">${h(t)}</span>`; }
+function dealSummary(list) {
+  const closes = list.filter((r) => num(r.sales) > 0), clients = new Set(closes.map((r) => r.clientId));
+  return `<div class="tiles">${tile("Deals closed", closes.length, `${list.length - closes.length} other posts (part payments, unclear)`)}${tile("Clients with a close", clients.size)}${tile("Deal value posted", fmtMoney(sum(list, dealValue), true), `${closes.filter((r) => num(r.revenue)).length} of ${closes.length} closes gave an amount`)}${tile("Amount received posted", fmtMoney(sum(list, (r) => num(r.cash)), true), `${list.filter((r) => num(r.cash)).length} posts gave an amount`)}</div>`;
+}
+function dealTable(list, showClient) {
+  const st = sortState("deals", "date", -1);
+  const rows = sortRows(list, st, { date: (r) => r.date, client: (r) => String(clientName(r.clientId)).toLowerCase(), type: (r) => dealType(r), value: (r) => num(r.revenue) || null, cash: (r) => num(r.cash) || null });
+  const { rows: page, pager } = pageSlice("deals", rows);
+  const th = (k, l, cls, fd) => sortTh("deals", st, k, l, cls, fd);
+  return `<div class="tbl-wrap"><table class="t deals-t"><thead><tr>${th("date", "Date", "", -1)}${showClient ? th("client", "Client") : ""}${th("type", "Type")}<th>Counted</th>${th("value", "Deal value", "n", -1)}${th("cash", "Received", "n", -1)}<th>Note</th><th></th></tr></thead><tbody>${page.length ? page.map((r) => `<tr><td style="white-space:nowrap">${fmtDate(r.date)}</td>${showClient ? `<td><a href="#/client/${h(r.clientId)}" onclick="UI.clientTab='results'"><b>${h(clientName(r.clientId))}</b></a>${leftProgram(clientById(r.clientId) || {}) ? ' <span class="badge">Archived</span>' : ""}</td>` : ""}<td>${dealTypeBadge(r)}</td><td>${num(r.sales) > 0 ? '<span class="up">Close</span>' : '<span class="muted">–</span>'}</td><td class="n">${num(r.revenue) ? `<span class="${num(r.sales) > 0 ? "" : "muted"}" ${num(r.sales) > 0 ? "" : 'title="Not counted in the totals: not a counted close"'}>${fmtMoney(num(r.revenue))}</span>` : '<span class="muted">–</span>'}</td><td class="n">${num(r.cash) ? fmtMoney(num(r.cash)) : '<span class="muted">–</span>'}</td><td class="small" style="min-width:200px">${h(dealNote(r))}</td><td><button class="sm" onclick="editDeal('${h(r.clientId)}','${h(r.id)}')">Edit</button></td></tr>`).join("") : `<tr><td colspan="${showClient ? 8 : 7}" class="empty">No deals in this period.</td></tr>`}</tbody></table></div>${pager}`;
+}
+// Closes and deal value per day for the last 30 days (today included).
+function dailyWins(deals) {
+  const days = []; for (let i = 29; i >= 0; i--) days.push(addDays(TODAY, -i));
+  const by = {}; deals.forEach((r) => { (by[r.date] = by[r.date] || []).push(r); });
+  const pts = (f, val) => days.map((d) => { const rs = by[d] || []; const p = d.split("-"); return { label: fmtDate(d), short: +p[2] + "/" + +p[1], value: val(rs), cur: d === TODAY, tip: rs.length ? rs.map((r) => clientName(r.clientId) + (num(r.revenue) ? " " + fmtMoney(num(r.revenue), true) : "")).join(", ") : "" }; });
+  const n30 = days.reduce((a, d) => a + (by[d] || []).filter((r) => num(r.sales) > 0).length, 0);
+  if (!deals.some((r) => r.date >= days[0])) return `<p class="muted small">No deals in the last 30 days.</p>`;
+  return `<div class="cols2">${barChart("Deals closed per day", pts("int", (rs) => rs.filter((r) => num(r.sales) > 0).length), "int", { labels: true, sub: `${n30} closes in 30 days` })}${barChart("Deal value posted per day", pts("money", (rs) => sum(rs, dealValue)), "money", { labels: true })}</div>`;
+}
+function dealLeaderboard(deals) {
+  const by = {}; deals.forEach((r) => (by[r.clientId] = by[r.clientId] || []).push(r));
+  const list = Object.keys(by).map((id) => { const rs = by[id]; return { id, closes: rs.filter((r) => num(r.sales) > 0).length, value: sum(rs, dealValue), cash: sum(rs, (r) => num(r.cash)), first: rs[rs.length - 1].date, last: rs[0].date }; }).sort((a, b) => b.closes - a.closes || b.value - a.value);
+  if (!list.length) return "";
+  return `<details class="fold"><summary>Every client, all time <span class="muted">${list.length} clients · closes, amounts posted, first and last deal · click to open</span></summary>
+  <div class="tbl-wrap"><table class="t"><thead><tr><th>Client</th><th class="n">Closes</th><th class="n">Deal value posted</th><th class="n">Received posted</th><th>First deal</th><th>Last deal</th></tr></thead><tbody>${list.map((x) => `<tr class="click" onclick="UI.clientTab='results';location.hash='#/client/${h(x.id)}'"><td><b>${h(clientName(x.id))}</b>${leftProgram(clientById(x.id) || {}) ? ' <span class="badge">Archived</span>' : ""}</td><td class="n"><b>${x.closes}</b></td><td class="n">${x.value ? fmtMoney(x.value) : "–"}</td><td class="n">${x.cash ? fmtMoney(x.cash) : "–"}</td><td>${fmtDate(x.first)}</td><td>${fmtDate(x.last)}</td></tr>`).join("")}</tbody>
+  <tfoot><tr><td>All clients</td><td class="n">${sum(list, "closes")}</td><td class="n">${fmtMoney(sum(list, "value"))}</td><td class="n">${fmtMoney(sum(list, "cash"))}</td><td></td><td></td></tr></tfoot></table></div></details>`;
+}
+function editDeal(cid, id) {
+  const x = id ? DB.performance.find((r) => r.id === id) : null;
+  const fields = [
+    { k: "date", label: "Date the deal was closed or posted", type: "date", req: 1 },
+    { k: "type", label: "Type", type: "select", options: DEAL_TYPES },
+    { k: "counted", label: "Count it as a closed deal", type: "checkbox", help: "Untick for part payments of a deal already counted, summaries or unclear posts" },
+    { k: "revenue", label: "Deal value (" + cur() + ")", type: "number", help: "Blank if the client didn't say" },
+    { k: "cash", label: "Amount received (" + cur() + ")", type: "number", help: "Blank if the client didn't say" },
+    { k: "note", label: "Note", type: "textarea", rows: 2 },
+  ];
+  if (!cid) fields.unshift({ k: "clientId", label: "Client", type: "select", options: clientOptions(), req: 1 });
+  const vals = x ? { date: normDate(x.weekStart), type: dealType(x), counted: num(x.sales) > 0, revenue: x.revenue, cash: x.cash, note: dealNote(x) } : { date: TODAY, type: "New close", counted: true };
+  openForm(x ? "Edit deal" : "Add a closed deal", fields, vals, async (v) => {
+    const client = cid || v.clientId;
+    if (!client) throw new Error("Pick a client");
+    await save("performance", Object.assign({}, x || {}, {
+      id: x ? x.id : uid("deal_" + client), clientId: client, weekStart: normDate(v.date), adSpend: 0, leads: "", sales: v.counted ? 1 : 0,
+      revenue: v.revenue, cash: v.cash, source: (x && x.source) || "manual deal", notes: v.type + (v.note ? " · " + v.note : ""),
+    }));
+  }, x ? { danger: "Delete deal", onDelete: () => remove("performance", x.id) } : {});
 }
 
 // ====================== Review calls (macro) ======================
