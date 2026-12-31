@@ -9,7 +9,7 @@ const forms = new Map(), books = new Map(), store = {}, triggers = [], logs = []
 let seq = 1, clock = 0;
 class Item {
   constructor(form, type, o = {}) { Object.assign(this, { form, type, id: seq++, title: "", help: "", required: false, options: [] }, o); }
-  getType() { return this.type; } getTitle() { return this.title; } getIndex() { return this.form.items.indexOf(this); }
+  getType() { return this.type; } getTitle() { return this.title; } getHelpText() { return this.help; } getIndex() { return this.form.items.indexOf(this); }
   setTitle(t) { this.title = t; return this; } setHelpText(t) { this.help = t; return this; } setRequired(r) { this.required = r; return this; }
   setValidation() { this.validated = true; return this; } setChoiceValues(v) { this.options = v; return this; } showOtherOption(v) { this.other = v; return this; }
   setBounds(a, b) { this.options = Array.from({ length: b - a + 1 }, (_, i) => String(a + i)); return this; } setLabels() { return this; }
@@ -131,7 +131,7 @@ console.log(`form split tests passed (${runs} run${runs > 1 ? "s" : ""})`);
   full.splitBigQuestions(); Form.prototype.add = add;
   assert.ok(logs.some((l) => /all 2 earlier responses still have every answer/.test(l)), logs.join("\n")); assert.match(logs.at(-1), /^DONE/);
 
-  const questionnaire = JSON.parse(read("../foundation-builder/intake/questionnaire.json")), small = JSON.parse(read("../foundation-builder/intake/small-questions.json"));
+  const questionnaire = JSON.parse(read("../foundation-builder/intake/questionnaire.json")), wording = JSON.parse(read("../foundation-builder/intake/small-questions.json")), small = wording.questions;
   const expected = questionnaire.sections.flatMap((x, si) => [x.title, ...x.questions.flatMap((q, qi) => { const w = small[q.id], no = `${si + 1}.${qi + 1}`; return w.parts ? [`${no} ${w.topic}`, ...w.parts.map((y, i) => `${no}${"abcdefghi"[i]}. ${y[0]}`)] : [`${no} ${w.title}`]; })]);
   assert.deepEqual(src.items.map((i) => i.title), expected, "every question, in the right order");
   // The tracker still finds the name, email, phone and business in a response.
@@ -141,10 +141,14 @@ console.log(`form split tests passed (${runs} run${runs > 1 ? "s" : ""})`);
   assert.deepEqual(trashed, [extra.id]); assert.ok(!store.SMALL_FORM_ID);
   assert.doesNotMatch(src.desc, /no length limit/); assert.match(src.desc, /24,000 characters/);
   s0 = snap(); full.splitBigQuestions(); assert.equal(snap(), s0, "running it again changes nothing");
-  // The form after the first version of this function (small questions without numbers and topics) ends up the same.
-  const done = src.items.slice(); src.items = src.items.filter((i) => i.type !== "SECTION_HEADER" || i.title === "1. The basics");
-  src.items.forEach((i) => { const q = Object.values(small).flatMap((w) => w.parts || [[w.title, "", "", w.earlier]]).find((y) => i.title.replace(/^\d+\.\d+[a-z]?\.? /, "") === y[0]); if (q && q[3]) i.title = q[3]; });
-  full.splitBigQuestions(); assert.equal(snap(), s0); assert.equal(src.items.length, done.length);
+  // A form left by an earlier version (other wording, with or without numbers and topics) ends up the same.
+  const count = src.items.length, bare = (t) => t.replace(/^\d+\.\d+[a-z]?\.? /, ""), all = Object.values(small).flatMap((w) => w.parts || [[w.title, "", "", w.earlier]]);
+  const back = (i, first) => { const q = all.find((y) => bare(i.title) === y[0]), e = q && [].concat(q[3] || []); if (e?.length) i.title = first ? e[0] : i.title.replace(q[0], () => e.at(-1)); };
+  src.items = src.items.filter((i) => i.type !== "SECTION_HEADER" || i.title === "1. The basics"); src.items.forEach((i) => back(i, true));
+  full.splitBigQuestions(); assert.equal(snap(), s0); assert.equal(src.items.length, count);
+  src.items.forEach((i) => { back(i, false); const w = Object.values(small).find((y) => y.earlierTopic && bare(i.title) === y.topic); if (w) i.title = i.title.replace(w.topic, w.earlierTopic[0]); });
+  assert.notEqual(snap(), s0); full.splitBigQuestions(); assert.equal(snap(), s0); assert.equal(src.items.length, count);
+  assert.ok(src.items.filter((i) => /^\d+\. /.test(i.title)).every((i, n) => i.help === Object.values(wording.sections)[n]));
   assert.equal(tabs.form_backup.rows.filter((r) => r[1] === 0).length, 2);
 
   // The Foundation Builder reads old and new responses under the original questions.

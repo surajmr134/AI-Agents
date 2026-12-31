@@ -235,7 +235,7 @@ function splitBigQuestions() {
   var now = items.map(function (it) { return { item: it, name: title(it) }; }), used = {};
   // Which item of the form each line of the plan is (-1: still to be added).
   var at = FORM_PLAN.map(function (p) {
-    var names = p[0] === "topic" ? [p[1]] : p[1];
+    var names = p[1];
     for (var i = 0; i < names.length; i++) for (var n = 0; n < now.length; n++) if (!used[n] && now[n].name === names[i].trim()) { used[n] = 1; return now[n]; }
     return null;
   });
@@ -245,7 +245,7 @@ function splitBigQuestions() {
 
   for (var i = 0; i < FORM_PLAN.length; i++) {
     if (Date.now() - started > 270e3) { Logger.log(i + " of " + FORM_PLAN.length + " lines are done. NOT FINISHED YET. Please click Run once more; it carries on where it stopped."); return; }
-    var p = FORM_PLAN[i], x = at[i], want = p[0] === "topic" ? p[1] : p[1][0];
+    var p = FORM_PLAN[i], x = at[i], want = p[1][0];
     if (!x) {
       var it = p[0] === "topic" ? form.addSectionHeaderItem() : p[4] ? form.addTextItem() : form.addParagraphTextItem();
       it.setTitle(want); if (p[0] === "q") { it.setRequired(p[3]); if (p[2]) it.setHelpText(p[2]); }
@@ -253,6 +253,7 @@ function splitBigQuestions() {
     }
     var from = now.indexOf(x);
     if (from !== i) { form.moveItem(from, i); now.splice(i, 0, now.splice(from, 1)[0]); }
+    if (p[0] === "page" && x.item.getHelpText() !== p[2]) x.item.setHelpText(p[2]);
     // The title comes last, so that a run that is cut off here does this question again.
     if (x.name !== want) { if (p[2] !== null) x.item.setHelpText(p[2]); x.item.setTitle(want); x.name = want; }
   }
