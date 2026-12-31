@@ -14,11 +14,11 @@ Until the Sheet is connected, the page keeps data in your browser only. Use **Lo
 | HTSyndicate | Company executive dashboard (top of the menu): daily / weekly / monthly funnel from ad spend to cash in ₹, function views with the owner User ID, Pawan's HTS Sales Tracker, and Call Analyser practice KPIs (hours, reps, C3 scores, feedback applied) at group and client level |
 | Dashboard | Live / new / renewal-due / ended clients, stuck clients, stalled pre-launch (past Day 14), low Meta budgets, overdue payments, our billing and cash, all clients' results and Meta numbers, where clients are in delivery, delays by us vs clients, review-call show rate, a "needs attention" list |
 | Needs action | What is overdue today: stalled pre-launch clients and the bottleneck they are stuck on (Foundation, Ad/VSL Shoot, Tech/Funnel, Ads Live), overdue steps, overdue action items, and payments on the Day -3 / 0 / +2 / +3 / +5 / +7 ladder. Assign a tracked reminder to a User ID, or open WhatsApp, mark items done, log a follow-up |
-| Clients | Every client with plan, status, current stage, plan end, Meta budget left, last review call, paid vs contract. Each client has its own tabs: overview, milestones, review calls, attendance, results, Meta ads, Meta budget, payments, reminders. **Renew / upgrade** extends the term and adds the payment |
+| Clients | **Working with us / Archived / All** switch. Archived lists everyone not working with us now (archived, churned, cancelled); nothing is deleted, and **Archive / Restore to active** sits on each client's page. Every client with plan, status, current stage, plan end, Meta budget left, last review call, paid vs contract. Each client has its own tabs: overview, milestones, review calls, attendance, results, Meta ads, Meta budget, payments, reminders. **Renew / upgrade** extends the term and adds the payment |
 | Milestones | The step every live client is on, who it's waiting on (us or the client), days overdue, launch day, bottleneck, and which steps run late most often |
 | Meta integration | Connect Meta (token), see which clients are linked, live, or missing fresh data, and link each client to their ad account. Also the Meta pack file, the Sheet's daily sync and CSV / by-hand entry |
 | Meta Command Centre | Opens on weekly: spend, impressions, reach, frequency, clicks, CTR, leads and CPL for the chosen week with the change vs the week before, a bar chart for each one over the last 12 weeks (value on every bar), a week-by-week table, a client-by-client comparison and every client's budget runway. Purchases, CPC, CPM and ROAS sit in a fold below. Monthly and yearly views work the same way |
-| Results | Client's ad spend, leads, CPL, sales, cost per sale, revenue, cash collected, ROAS, by week / month / year |
+| Client results | Every deal clients closed (date, type, deal value, amount received, note), day by day for the last 30 days, all clients ranked, plus ad spend, leads, CPL, sales, cost per sale, revenue, cash collected and ROAS by week / month / year. **+ Add deal** logs a new one |
 | Review calls | Every weekly 1:1, a 2-line preview of what was discussed, full notes in a drawer, action items, and whether it was held, missed by us, or a client no-show |
 | Attendance | Live calls (Wed & Fri), daily mock call rooms and 1:1s: attended / missed per client. Each client has a printable **Mirror report** with their attendance, action items done, and steps they delayed |
 | Payments | What clients owe HT Syndicate, billed vs collected by period and plan, outstanding and overdue, with the late-payment ladder badges and filter chips |
@@ -27,6 +27,11 @@ Until the Sheet is connected, the page keeps data in your browser only. Use **Lo
 | Settings | Connection, plans, delivery steps, Users directory (USR-001…), team, attendance sessions, reminder email wording, HTS Sales Tracker Sheet ID, backup/restore |
 
 Plans: HTSyndicate VIP (90 days counted from the first lead on the client's calendar, ₹1,49,999), Platinum (not set yet), Sales Circle (90 days, ₹89,999 + GST). Edit them in Settings.
+
+## Deals and archived clients
+
+- **Deals** are rows in the `performance` table with an id starting `deal_`: `weekStart` holds the deal date, `sales` 1 for a counted close (0 for a part payment, summary or unclear post), `revenue` the deal value, `cash` the amount received and `notes` "Type · note". They carry no ad spend or leads. Deal value counts only counted closes; cash counts every post. In a week where a client has deals, the deals are that week's sales: a weekly row's sales, revenue and cash are left out of the totals (its ad spend and leads still count), so nothing is counted twice. No new Sheet tab or script deploy is needed.
+- **Archived** is client status `inactive` (Sheet and script already treat it as "left the program": no reminders, no Call Analyser access). The page shows it as Archived.
 
 ## Set up the Google Sheet (10 minutes, once)
 
