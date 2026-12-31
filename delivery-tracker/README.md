@@ -72,15 +72,16 @@ Each team member logs in with their **own name and password** and sees only thei
 
 ### Sign-up without an invite email
 
-The login page has a **Sign up** link: a full name, a department, a user name and a password, or a Google account and a department. **Settings → Team & access → Who can sign up** decides who gets in (Script property `SIGNUP_MODE`, script version 17):
+The login page has a **Sign up** link: a full name, a department, a user name and a password, or a Google account and a department. **With the special word** (script version 17) a new person gets in at once, in the department they pick, without approval:
 
-- **Anyone with the link, no check** (default): in at once, in the department they pick. The page is public, so a stranger who finds it can do the same and see that department's data. To remove someone, set their department to **No access**.
-- **Only people with the team code**: in at once with the code shown there (Script property `TEAM_CODE`). 30 wrong codes in an hour close sign-up for that hour.
-- **Only after an admin approves**: see below.
+- **Email and password**: they type the word, get a 6-digit code by email (15 minutes, 5 tries), type it and are in.
+- **Google**: the word only. Google has already checked the address.
 
-Signing up never makes anyone an admin. A name that is already on the team list is linked to that person only if they are not an admin and have no login or other email yet. Sign-up stops at 30 an hour, 45 password logins or 80 people. People whose email is in the Users directory don't need to sign up: **Continue with Google** lets them in.
+An admin sets the word in **Settings → Team & access → Special word for sign-up**. It is kept in Script property `TEAM_WORD` and must never be written in this public repository. Capitals and spaces don't matter. After 15 wrong words sign-up closes until 6 hours pass without another, or until an admin saves the word again. The word is checked before any email is sent, at most 25 codes go out an hour, and the emails count towards Google's daily limit. Change the word when someone leaves.
 
-With approval, a sign-up opens nothing by itself. It waits in **Settings → Team & access → Waiting for approval** (admins also see a notice on the Dashboard) until an admin checks the department (the one the person picked is filled in) and approves it, as a new person or as someone already on the team list. Requests are kept 30 days, 20 at most, in Script property `SIGNUPS`. Needs script version 9; with an older script the link stays hidden.
+Signing up never makes anyone an admin. Someone whose email is already on the team list gets their own place there, with the department an admin gave them. A name on the list is linked only if that person is not an admin and has no login or other email.
+
+**Without a word**, the form asks for a user name instead of an email, and a sign-up opens nothing by itself. It waits in **Settings → Team & access → Waiting for approval** (admins also see a notice on the Dashboard) until an admin checks the department (the one the person picked is filled in) and approves it, as a new person or as someone already on the team list. Requests are kept 30 days, 20 at most, in Script property `SIGNUPS`. Needs script version 9; with an older script the link stays hidden.
 
 ### Saved keys in Settings
 
@@ -92,7 +93,7 @@ Change `LOGIN_EPOCH` in `src/server.gs.js`, rebuild, and deploy the new `Code.gs
 
 ### Sign in with Google
 
-Shows on the login page once a Google client ID is saved in **Settings → Team & access → Sign in with Google**. Create it in Google Cloud Console as an OAuth client ID of type **Web application** with the authorised JavaScript origin `https://surajmr134.github.io`. A Google account whose email is on the team list gets straight in; any other account signs up (see above).
+Shows on the login page once a Google client ID is saved in **Settings → Team & access → Sign in with Google**. Create it in Google Cloud Console as an OAuth client ID of type **Web application** with the authorised JavaScript origin `https://surajmr134.github.io`. A Google account whose email is on the team list gets straight in; any other account signs up first (see above).
 
 ## Meta Command Centre: live from Meta
 
