@@ -30,8 +30,13 @@ assert.ok(names().includes("Asha b Rao") && names().includes("Suraj More"), "the
 r = api({ action: "login", user: "asha", password: "longenough" });
 assert.equal(r.me.dept, "tech");
 const mine = get(r.token);
-assert.deepEqual([mine.me.dept, mine.signups, mine.logins], ["tech", null, null]);
-assert.equal(api({ key: r.token, action: "approveSignup", id: "x", dept: "admin" }).error, "Not allowed");
+assert.deepEqual([mine.me.dept, mine.me.full, mine.signups, Array.isArray(mine.logins)], ["tech", true, [], true], "Tech sees everything");
+// every other department: only its own data, and no admin actions
+signUp("Mona Das", "mona"); admin({ action: "approveSignup", id: get(KEY).signups[0].id, dept: "sales" });
+const mona = api({ action: "login", user: "mona", password: "longenough" }), hers = get(mona.token);
+assert.deepEqual([hers.me.dept, hers.me.full, hers.signups, hers.logins], ["sales", false, null, null]);
+assert.equal(api({ key: mona.token, action: "approveSignup", id: "x", dept: "admin" }).error, "Not allowed");
+assert.equal(api({ key: mona.token, action: "bulk", table: "settings", records: [{ id: "main", json: "{}" }] }).ok, false, "no way to give herself Tech");
 assert.equal(admin({ action: "approveSignup", id: list[0].id, dept: "tech" }).ok, false);
 
 // approved as someone already on the list: no second person, and an existing login is never replaced
@@ -106,7 +111,8 @@ admin({ action: "setSourceKeys", keys: { ghlToken: " ghl-1 ", metaToken: "meta-1
 assert.deepEqual(admin({ action: "getSavedKeys" }).keys, { ghlToken: "ghl-1", metaToken: "meta-1", passcode: KEY });
 admin({ action: "setSourceKeys", keys: { ghlToken: "", metaToken: "meta-2" } });
 assert.deepEqual(admin({ action: "getSavedKeys" }).keys, { ghlToken: "ghl-1", metaToken: "meta-2", passcode: KEY });
-r = api({ action: "login", user: "asha", password: "longenough" });
+assert.equal(api({ key: api({ action: "login", user: "asha", password: "longenough" }).token, action: "getSavedKeys" }).keys.ghlToken, "ghl-1", "Tech manages the keys too");
+r = api({ action: "login", user: "mona", password: "longenough" });
 assert.equal(api({ key: r.token, action: "getSavedKeys" }).error, "Not allowed for your login");
 assert.equal(api({ action: "getSavedKeys" }).ok, false);
 assert.ok(!/ghl-1|meta-2/.test(JSON.stringify([get(KEY), get(r.token)])));
@@ -127,23 +133,35 @@ console.log("saved key tests passed");
   assert.match(sv.api({ action: "login", user: "early", password: "longenough" }).error, /special word/);
 
   // nothing is sent or saved without the right word
-  assert.match(up("Asha Rao", "asha@example.com", "tech", "").error, /special word/); assert.match(up("Asha Rao", "asha@example.com", "tech", "wrong").error, /isn't right/);
+  assert.match(up("Asha Rao", "asha@example.com", "marketing", "").error, /special word/); assert.match(up("Asha Rao", "asha@example.com", "marketing", "wrong").error, /isn't right/);
   assert.match(up("Asha Rao", "not-an-email").error, /email/); assert.match(up("Asha Rao", "asha@example.com", "admin").error, /department/);
   assert.match(sv.api({ action: "signUp", name: "Old Page", username: "old", password: "longenough", dept: "sales" }).error, /Refresh/);
   assert.equal(sv.mails.length, 0);
 
   // right word, then the code from the email
-  let j = up("Asha Rao", "Asha@Example.com", "tech", "  test word1 "); assert.ok(j.ok && j.verify && !j.token);
+  let j = up("Asha Rao", "Asha@Example.com", "marketing", "  test word1 "); assert.ok(j.ok && j.verify && !j.token);
   assert.equal(sv.mails[0].to, "asha@example.com"); assert.ok(!/test.?word/i.test(JSON.stringify(sv.mails)), "the email never has the word"); assert.ok(!JSON.stringify(j).includes(code()));
   assert.ok(!sv.rows("users").some((u) => u.name === "Asha Rao"), "not on the team before the code");
   assert.equal(sv.api({ action: "login", user: "asha@example.com", password: "longenough" }).ok, false);
   assert.match(finish(j, code() === "111111" ? "222222" : "111111").error, /isn't right/);
-  const first = code(), r2 = finish(j, first); assert.deepEqual([r2.me.dept, r2.load.me.dept, r2.load.logins], ["tech", "tech", null]);
+  const first = code(), r2 = finish(j, first); assert.deepEqual([r2.me.dept, r2.load.me.dept, r2.load.logins], ["marketing", "marketing", null]);
   assert.equal(finish(j, first).ok, false, "a code works once");
   assert.equal(sv.api({ action: "login", user: "asha@example.com", password: "longenough" }).me.name, "Asha Rao", "saved for the next time");
   assert.equal(sv.api({ key: r2.token, action: "teamWord" }).ok, false, "only admins see the word");
   assert.match(up("Asha Rao", "asha@example.com").error, /already have a login/);
   j = up("Guess Er", "guess@example.com"); const real = code(); for (let i = 0; i < 5; i++) finish(j, real === "000000" ? "000001" : "000000"); assert.equal(finish(j, real).ok, false, "5 wrong codes end it");
+
+  // Tech sees everything, so the team's word is not enough for it
+  calm(); const TECH = "Other Word-2", mails = sv.mails.length;
+  assert.match(up("Tina Tech", "tina@example.com", "tech").error, /Nobody can sign up as Tech yet/);
+  assert.match(adm({ action: "teamWord", tech: "test-word 1" }).error, /different word/); assert.deepEqual([adm({ action: "teamWord", tech: TECH }).tech, adm({ action: "teamWord" }).word], [TECH, WORD]);
+  assert.ok(!JSON.stringify([cfg(), adm({ action: "load" })]).includes(TECH));
+  assert.match(up("Tina Tech", "tina@example.com", "tech").error, /its own special word/); assert.match(up("Tina Tech", "tina@example.com", "sales", TECH).error, /isn't right/);
+  assert.match(up("Joevita Jo", "jo@example.com", "tech").error, /its own special word/); assert.equal(sv.mails.length, mails);
+  assert.match(finish(up("Joevita Jo", "jo@example.com", "sales")).error, /is in Tech/, "the team's word can't take over a Tech place on the list");
+  j = finish(up("Tina Tech", "tina@example.com", "tech", TECH)); assert.deepEqual([j.me.dept, j.me.full, Array.isArray(j.load.logins)], ["tech", true, true]);
+  j = finish(up("Joevita Jo", "jo@example.com", "tech", TECH)); assert.deepEqual([j.me.name, j.me.full], ["Joevita", true]);
+  assert.equal(sv.api({ key: r2.token, action: "teamWord" }).ok, false);
 
   // names and emails already on the team list
   calm();
@@ -159,7 +177,7 @@ console.log("saved key tests passed");
   const St = JSON.parse(sv.rows("settings")[0].json); St.googleClientId = "1-a.apps.googleusercontent.com"; adm({ action: "upsert", table: "settings", record: { id: "main", json: JSON.stringify(St) } });
   sv.setReply(() => ({ aud: St.googleClientId, email: "neha@gmail.com", email_verified: "true", exp: Date.now() / 1000 + 600, name: "Neha Jain" }));
   const goo = (dept, word) => sv.api({ action: "googleLogin", credential: "t", dept, word }), sent = sv.mails.length;
-  assert.equal(goo().needDept, true); assert.match(goo("accounts", "nope").error, /isn't right/); assert.match(goo("accounts").error, /special word/);
+  assert.equal(goo().needDept, true); assert.match(goo("accounts", "nope").error, /isn't right/); assert.match(goo("tech", WORD).error, /its own special word/); assert.match(goo("accounts").error, /special word/);
   assert.equal(goo("accounts", WORD).me.dept, "accounts"); assert.equal(goo().me.name, "Neha Jain", "next time straight in"); assert.equal(sv.mails.length, sent);
 
   // guessing closes sign-up, also for the right word, until an admin saves the word again; logging in still works

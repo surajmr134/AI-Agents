@@ -2555,9 +2555,10 @@ function openTeamLogin() { CONN = { url: TEAM_URL, key: "" }; localStorage.setIt
 function needsLogin() { return !!(CONN.url && !CONN.key); }
 // Who is logged in: {id, name, dept} from a personal login, or dept "admin" for the team password (the admin key).
 let ME = (() => { try { return JSON.parse(localStorage.getItem("dt_me") || "null"); } catch (e) { return null; } })();
-function setMe(me) { ME = me || null; if (!ME) SAVED_KEYS = TEAM_WORD = null; try { if (ME) localStorage.setItem("dt_me", JSON.stringify(ME)); else localStorage.removeItem("dt_me"); } catch (e) {} }
+function setMe(me) { ME = me || null; if (!ME) { SAVED_KEYS = TEAM_WORD = null; TECH_WORD = ""; } try { if (ME) localStorage.setItem("dt_me", JSON.stringify(ME)); else localStorage.removeItem("dt_me"); } catch (e) {} }
 // Data kept in this browser only (no Sheet) has no logins: everything is open, as before.
-function myDept() { return !isSheet() ? "admin" : (ME && ME.dept) || "admin"; }
+// full: the script gives this login everything (admins, and Tech since script version 18), so the page does too.
+function myDept() { return !isSheet() || (ME && ME.full) ? "admin" : (ME && ME.dept) || "admin"; }
 function isAdmin() { return myDept() === "admin"; }
 // Someone who opened the plain address (not the team link) on a fresh browser: show how to get in instead of an empty demo.
 function needsTeamLink() { return !CONN.url && !hasLocalDb() && !(DB.clients && DB.clients.length) && !localStorage.getItem("dt_local_ok"); }
@@ -5228,7 +5229,7 @@ function deptChoices() { return `<option value="">Pick one…</option>${DEPARTME
 // How signing up works: "word" (the special word, then in at once) or "approve" (an admin approves; also every older script).
 function joinMode() { return (LOGIN_CFG && LOGIN_CFG.signupMode) || "approve"; }
 function byWord() { return joinMode() === "word"; }
-function wordBox() { return `<label class="q" for="su_word">Special word <span class="muted">(ask your team)</span></label><input type="text" id="su_word" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="40">`; }
+function wordBox() { return `<label class="q" for="su_word">Special word <span class="muted">(ask your team; Tech has its own)</span></label><input type="text" id="su_word" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="40">`; }
 function newHere() { return LOGIN_CFG && LOGIN_CFG.signup ? `New to the team? <a href="javascript:void 0" onclick="UI.signup=true;render()"><b>Sign up</b></a>` : "New to the team? Ask an admin to send you an invite email."; }
 // Focus the first empty box and, when an admin has set it up, show the Google button.
 let LOGIN_CFG = null;
@@ -5366,10 +5367,10 @@ async function changeMyPassword() {
 }
 let LOGINS = null, SIGNUPS = []; // SIGNUPS: people who signed up on the login page and wait for an admin
 // The special word for sign-up. Only an admin's page can ask for it; it is kept in memory.
-let TEAM_WORD = null;
+let TEAM_WORD = null, TECH_WORD = "";
 async function loadTeamWord(change) {
   if (!isSheet() || !isAdmin() || SCRIPT_VERSION < 17) return false;
-  if (TEAM_WORD === null || change) { const login = CONN.key; try { const j = await api(Object.assign({ action: "teamWord" }, change)); if (CONN.key !== login) return false; TEAM_WORD = j.word; } catch (e) { toast((change ? "Not saved: " : "Couldn't load the special word: ") + e.message, true); return false; } }
+  if (TEAM_WORD === null || change) { const login = CONN.key; try { const j = await api(Object.assign({ action: "teamWord" }, change)); if (CONN.key !== login) return false; TEAM_WORD = j.word; TECH_WORD = j.tech || ""; } catch (e) { toast((change ? "Not saved: " : "Couldn't load the special word: ") + e.message, true); return false; } }
   const el = document.getElementById("word_box"); if (el && (change || !document.getElementById("team_word"))) el.innerHTML = teamWordBox();
   return true;
 }
@@ -5378,14 +5379,17 @@ function teamMessage() {
 }
 async function copyTeamMessage() { try { await navigator.clipboard.writeText(teamMessage()); toast("Message copied. The special word is not in it."); } catch (e) { prompt("Copy this message:", teamMessage()); } }
 async function saveTeamWord() {
-  const word = document.getElementById("team_word").value.trim();
-  if (word && word.length < 5) return toast("Use at least 5 characters for the special word", true);
-  if (!word && !confirm("Remove the special word? Then you have to approve everyone who signs up.")) return;
-  if (await loadTeamWord({ word })) toast(word ? "Special word saved" : "Special word removed: you approve new people");
+  const word = document.getElementById("team_word").value.trim(), tb = document.getElementById("tech_word"), tech = tb ? tb.value.trim() : "";
+  if ((word && word.length < 5) || (tech && tech.length < 5)) return toast("Use at least 5 characters for the special word", true);
+  if (!word && TEAM_WORD && !confirm("Remove the special word? Then you have to approve everyone who signs up.")) return;
+  if (await loadTeamWord(tb ? { word, tech } : { word })) toast(word ? "Saved" : "Saved. Without a special word you approve new people");
 }
 function teamWordBox() {
   if (TEAM_WORD === null) return `<p class="muted small">Loading…</p>`;
-  return `<div class="row"><input type="text" id="team_word" value="${h(TEAM_WORD)}" placeholder="No word yet" maxlength="40" autocomplete="off" style="flex:1;min-width:200px;max-width:320px"><button class="primary" onclick="saveTeamWord()">Save</button><button onclick="copyTeamMessage()">Copy message for the team</button></div>
+  return `<label class="q" for="team_word"><b>Word for the team</b></label><div class="row"><input type="text" id="team_word" value="${h(TEAM_WORD)}" placeholder="No word yet" maxlength="40" autocomplete="off" style="flex:1;min-width:200px;max-width:320px"></div>
+    ${SCRIPT_VERSION >= 18 ? `<label class="q" for="tech_word" style="margin-top:10px"><b>Word for Tech</b> <span class="muted">(a different one)</span></label><div class="row"><input type="text" id="tech_word" value="${h(TECH_WORD)}" placeholder="No word yet" maxlength="40" autocomplete="off" style="flex:1;min-width:200px;max-width:320px"></div>
+    <p class="muted small">Tech sees and changes everything, including Settings and the saved keys. Only give this word to the tech team.${TECH_WORD ? "" : " Until you save one, nobody new can sign up as Tech."}</p>` : ""}
+    <div class="row" style="margin-top:10px"><button class="primary" onclick="saveTeamWord()">Save</button><button onclick="copyTeamMessage()">Copy message for the team</button></div>
     ${TEAM_WORD ? "" : `<p class="small down">No special word is saved, so you still have to approve everyone who signs up.</p>`}`;
 }
 function teamWordPanel() { return SCRIPT_VERSION < 17 ? "" : `<h3 style="margin-top:22px">Special word for sign-up</h3><p class="muted small">New people type this word once when they sign up, and get in right away without approval. With a password they also type a code we email them. Nobody becomes an admin this way. Change the word when someone leaves the team.</p><div id="word_box">${teamWordBox()}</div>`; }
@@ -5420,7 +5424,7 @@ function teamLoginsPanel() {
   const users = (S.users || []).filter((u) => u.active !== false && u.active !== "false");
   const acc = accessMap(S);
   return `${teamWordPanel()}${signupsPanel(users)}<h3 style="margin-top:22px">Team logins</h3>
-    <p class="muted small">Give each person a department, then press <b>Email invite</b>. They get an email with their user ID and a link to choose their own user name and password (the link works for 7 days). They see only their department's pages; admins see everything. Passwords are stored hashed in the Apps Script, never in the Sheet or this page. ${LOGINS === null ? "<b>The Apps Script needs the new version deployed before logins work.</b>" : ""}</p>
+    <p class="muted small">Give each person a department, then press <b>Email invite</b>. They get an email with their user ID and a link to choose their own user name and password (the link works for 7 days). They see only their department's pages; admins${SCRIPT_VERSION >= 18 ? " and Tech" : ""} see everything. Passwords are stored hashed in the Apps Script, never in the Sheet or this page. ${LOGINS === null ? "<b>The Apps Script needs the new version deployed before logins work.</b>" : ""}</p>
     <div class="tbl-wrap"><table class="t compact"><thead><tr><th>Person</th><th>Department</th><th>Login</th><th></th></tr></thead><tbody>
     ${users.map((u) => { const has = (LOGINS || []).includes(u.id); return `<tr><td><b>${h(u.name)}</b><div class="muted small">${u.email ? h(u.email) : "No email yet: add it in Users directory above"}</div></td>
       <td><select onchange="setDept('${h(u.id)}',this.value)"><option value="">No access</option>${DEPARTMENTS.map((d) => `<option value="${d.key}" ${acc[u.id] === d.key ? "selected" : ""}>${h(d.label)}</option>`).join("")}</select></td>
@@ -5430,7 +5434,7 @@ function teamLoginsPanel() {
     <h3 style="margin-top:22px">Sign in with Google</h3>
     <p class="muted small">Optional. Team members can then click "Continue with Google" and get in with the Google account of the email in the Users directory. Create an OAuth client ID (type: Web application) in Google Cloud Console with authorised JavaScript origin <code>https://surajmr134.github.io</code>, then paste the client ID here.</p>
     <div class="row"><input type="text" id="g_client" value="${h(S.googleClientId || "")}" placeholder="1234567890-abc.apps.googleusercontent.com" style="flex:1;min-width:260px"><button class="sm" onclick="saveGoogleClient()">Save</button></div>
-    <p class="muted small" style="margin-top:14px">Pages per department: ${DEPARTMENTS.filter((d) => d.key !== "admin").map((d) => `<b>${h(d.label)}</b>: ${DEPT_ROUTES[d.key].map((r) => r === "" ? "Dashboard" : r).join(", ")}`).join(" · ")}</p>`;
+    <p class="muted small" style="margin-top:14px">Pages per department: ${DEPARTMENTS.filter((d) => d.key !== "admin").map((d) => `<b>${h(d.label)}</b>: ${d.key === "tech" && SCRIPT_VERSION >= 18 ? "everything, with Settings" : DEPT_ROUTES[d.key].map((r) => r === "" ? "Dashboard" : r).join(", ")}`).join(" · ")}</p>`;
 }
 async function inviteUser(uid) {
   const u = findUser(S.users, uid) || {};
