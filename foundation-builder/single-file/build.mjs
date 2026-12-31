@@ -19,6 +19,9 @@ for (const f of readdirSync(join(root, "frameworks")).filter((f) => f.endsWith("
   frameworks[f] = readFileSync(join(root, "frameworks", f), "utf8");
 }
 const questionnaire = JSON.parse(readFileSync(join(root, "intake", "questionnaire.json"), "utf8"));
+// How the Google Form words each question (a big one as several sub-questions), so answers can be put back under the original question.
+const small = JSON.parse(readFileSync(join(root, "intake", "small-questions.json"), "utf8")).questions;
+for (const q of questionnaire.sections.flatMap((s) => s.questions)) q.small = small[q.id].parts ? small[q.id].parts.map((x) => x[0]) : [small[q.id].title];
 const markedPath = join(root, "node_modules", "marked", "lib", "marked.umd.js");
 if (!existsSync(markedPath)) throw new Error("Run `npm install` in the foundation-builder folder first (needs the 'marked' package).");
 

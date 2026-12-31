@@ -1047,7 +1047,23 @@ const syncState = () => { try { return { seen: {}, ...JSON.parse(localStorage.ge
 const saveSyncState = (st) => { try { localStorage.setItem(SYNC_STATE_KEY, JSON.stringify(st)); } catch { /* private window */ } };
 const oldFormSyncOn = () => { const s = settings(); return !!(s.formSyncUrl && s.formSyncKey); };
 const formSyncOn = () => oldFormSyncOn() || !!Team.conn();
-const withSections = (list) => list.map((a) => { const section = SECTION_OF.get(norm(a.question)); return section ? { question: a.question, answer: a.answer, section } : { question: a.question, answer: a.answer }; });
+// The Google Form words questions differently and asks big ones as several sub-questions ("2.1a. ..."): the answers are put
+// back under the original question.
+const noNumber = (t) => String(t).replace(/^\d+\.\d+[a-z]?\.?\s+/, "");
+const BIG_OF = new Map(QUESTIONNAIRE.sections.flatMap((s) => s.questions).flatMap((q) => (q.small || []).map((t) => [norm(t), q])));
+function joinSmall(list) {
+  const out = [], at = new Map();
+  for (const a of list) {
+    const q = BIG_OF.get(norm(noNumber(a.question)));
+    if (!q) { out.push(a); continue; }
+    if (!at.has(q)) { at.set(q, []); out.push({ question: q.title, parts: at.get(q) }); }
+    const question = noNumber(a.question);
+    at.get(q).push({ question, answer: a.answer, first: norm(question) === norm(q.small[0]) });
+  }
+  // Only the first small question answered: the older form's one big answer, or a complete answer by itself.
+  return out.map((a) => !a.parts ? a : { question: a.question, answer: a.parts.length === 1 && a.parts[0].first ? a.parts[0].answer : a.parts.map((p) => p.question + "\n" + p.answer).join("\n\n") });
+}
+const withSections = (list) => joinSmall(list).map((a) => { const section = SECTION_OF.get(norm(a.question)); return section ? { question: a.question, answer: a.answer, section } : { question: a.question, answer: a.answer }; });
 const emailOf = (answers) => (answers || []).find((a) => /^email/i.test(a.question))?.answer?.trim().toLowerCase() || "";
 
 async function fetchFormResponses(url, key) {
