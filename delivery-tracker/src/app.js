@@ -12,12 +12,13 @@ let CONN = JSON.parse(localStorage.getItem("dt_conn") || "{}"); // {url, key}
 // the previous URL to OLD_URLS, and every browser moves over by itself.
 const TEAM_URL = location.hostname === "surajmr134.github.io" ? "https://script.google.com/macros/s/AKfycbyKbmK_AbjqrjFcf4n4ie2cMNWM8drFOcocoVRBKyRtnH4P4DnmALShDJWQ1CSwpPsp/exec" : "";
 const OLD_URLS = ["https://script.google.com/macros/s/AKfycbx8WW"];
+// Any other saved address is an old one too, unless it was chosen here (a #join= link or Settings → Connection: dt_own_url).
 const currentUrl = (url) => (TEAM_URL && OLD_URLS.some((o) => url.startsWith(o)) ? TEAM_URL : url);
 // Team link: ...#join=<web app URL>. Saves the Sheet's address in this browser; the person then only types the team password.
 (function joinFromLink() {
   const m = location.hash.match(/^#join=(.+)$/); if (!m) return;
   const url = currentUrl(decodeURIComponent(m[1]));
-  if (/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) { CONN = { url, key: CONN.url === url ? CONN.key : "" }; localStorage.setItem("dt_conn", JSON.stringify(CONN)); }
+  if (/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) { CONN = { url, key: CONN.url === url ? CONN.key : "" }; localStorage.setItem("dt_conn", JSON.stringify(CONN)); localStorage.setItem("dt_own_url", url); }
   history.replaceState(null, "", location.pathname + "#/");
 })();
 // Invite or password-reset link from the email: ...#setup=<one-time token>@<web app URL>.
@@ -31,7 +32,7 @@ let SETUP = null;
 (function useTeamUrl() {
   if (!TEAM_URL || SETUP) return;
   // a login for the old script doesn't work on the new one: log in or sign up again
-  if (CONN.url && currentUrl(CONN.url) !== CONN.url) { CONN = { url: TEAM_URL, key: "" }; localStorage.setItem("dt_conn", JSON.stringify(CONN)); localStorage.removeItem("dt_me"); setTimeout(() => delCache(), 0); }
+  if (CONN.url && CONN.url !== TEAM_URL && (currentUrl(CONN.url) !== CONN.url || localStorage.getItem("dt_own_url") !== CONN.url)) { CONN = { url: TEAM_URL, key: "" }; localStorage.setItem("dt_conn", JSON.stringify(CONN)); localStorage.removeItem("dt_me"); setTimeout(() => delCache(), 0); }
   // not for someone who pressed Disconnect or keeps their data in this browser only
   if (!CONN.url && !["dt_disconnected", "dt_local_ok", "dt_db", "dt_db_idb"].some((k) => localStorage.getItem(k))) CONN = { url: TEAM_URL, key: "" };
 })();
@@ -39,7 +40,7 @@ function openTeamLogin() { CONN = { url: TEAM_URL, key: "" }; localStorage.setIt
 function needsLogin() { return !!(CONN.url && !CONN.key); }
 // Who is logged in: {id, name, dept} from a personal login, or dept "admin" for the team password (the admin key).
 let ME = (() => { try { return JSON.parse(localStorage.getItem("dt_me") || "null"); } catch (e) { return null; } })();
-function setMe(me) { ME = me || null; if (!ME) SAVED_KEYS = null; try { if (ME) localStorage.setItem("dt_me", JSON.stringify(ME)); else localStorage.removeItem("dt_me"); } catch (e) {} }
+function setMe(me) { ME = me || null; if (!ME) SAVED_KEYS = TEAM_WORD = null; try { if (ME) localStorage.setItem("dt_me", JSON.stringify(ME)); else localStorage.removeItem("dt_me"); } catch (e) {} }
 // Data kept in this browser only (no Sheet) has no logins: everything is open, as before.
 function myDept() { return !isSheet() ? "admin" : (ME && ME.dept) || "admin"; }
 function isAdmin() { return myDept() === "admin"; }
@@ -404,7 +405,7 @@ function render() {
   const keepFoundation = r.name === "foundation" && !!$app.querySelector("iframe[data-fb]");
   if (!keepFoundation) {
     $app.classList.toggle("still", !!render.keepScroll);
-    try { CLIENT_IDX = new Map(); ID_IDX = null; const html = (ROUTES[r.name] || pageDashboard)(r.arg); CLIENT_IDX = null; $app.innerHTML = html; addEyes($app); if (r.name === "settings" || r.name === "meta-connect") fillSavedKeys(); }
+    try { CLIENT_IDX = new Map(); ID_IDX = null; const html = (ROUTES[r.name] || pageDashboard)(r.arg); CLIENT_IDX = null; $app.innerHTML = html; addEyes($app); if (r.name === "settings" || r.name === "meta-connect") fillSavedKeys(); if (r.name === "settings") loadTeamWord(); }
     catch (e) { console.error(e); $app.innerHTML = `<div class="error">Something went wrong on this page: ${h(e.message)}</div>`; }
     finally { CLIENT_IDX = ID_IDX = null; }
   }
@@ -2582,7 +2583,7 @@ function pageSettings() {
   <div class="stabs"><button data-stab="access" class="${stab === "access" ? "active" : ""}" onclick="setStab('access')">Team & access</button><button data-stab="connect" class="${stab === "connect" ? "active" : ""}" onclick="setStab('connect')">Meta & form</button><button data-stab="general" class="${stab === "general" ? "active" : ""}" onclick="setStab('general')">General</button><button data-stab="plans" class="${stab === "plans" ? "active" : ""}" onclick="setStab('plans')">Plans & steps</button><button data-stab="team" class="${stab === "team" ? "active" : ""}" onclick="setStab('team')">Team</button><button data-stab="attendance" class="${stab === "attendance" ? "active" : ""}" onclick="setStab('attendance')">Zoom</button><button data-stab="emails" class="${stab === "emails" ? "active" : ""}" onclick="setStab('emails')">Emails</button><button data-stab="data" class="${stab === "data" ? "active" : ""}" onclick="setStab('data')">Backup</button></div>
   <section class="stab" data-tab="access" ${stab === "access" ? "" : "hidden"}>
   ${isSheet() ? `<div class="panel"><h2 style="margin-top:0">Team access</h2>
-    <p class="muted small">Your team opens the tracker with the <b>team link</b> and types the <b>team password</b> once. No web app URL, passcode or tokens needed. Everyone sees the same live data from the Google Sheet.</p>
+    <p class="muted small">Your team opens the tracker with the <b>team link</b> and signs up or logs in. The <b>team password</b> opens everything, so keep it to admins. Everyone sees the same live data from the Google Sheet.</p>
     <div class="row"><button class="primary" onclick="copyTeamLink()">Copy team link</button><button onclick="logout()">Log out on this browser</button></div>
     <div class="kv" style="margin-top:14px"><label><b>New team password</b><div class="help">at least 10 characters. Everyone who logged in with the old one has to log in again.</div></label><input type="password" id="tp_new" autocomplete="new-password">
     <label><b>Type it again</b></label><input type="password" id="tp_new2" autocomplete="new-password"></div>
@@ -2678,18 +2679,23 @@ function pageLogin() {
   <p id="login_err" class="auth-err"></p><p class="auth-foot"><a href="javascript:void 0" onclick="UI.forgot=false;render()">Back to log in</a></p></div></div>`;
   if (UI.signupDone) return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>Request sent</h1><p class="muted">${h(UI.signupDone)}</p>
   <button class="primary wide" onclick="UI.signupDone='';render()">Back to log in</button></div></div>`;
-  if (UI.googleNew) return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>One last thing</h1><p class="muted">Which department are you in? An admin checks it before you can get in.</p>
-  <form onsubmit="event.preventDefault();googleDept()"><label class="q" for="su_dept">Your department</label><select id="su_dept">${deptChoices()}</select>
+  if (UI.googleNew) return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>One last thing</h1><p class="muted">Pick your department${byWord() ? " and type the special word. You only do this once" : ". An admin checks it before you can get in"}.</p>
+  <form onsubmit="event.preventDefault();googleDept()"><label class="q" for="su_dept">Your department</label><select id="su_dept">${deptChoices()}</select>${byWord() ? wordBox() : ""}
   <button class="primary wide" type="submit">Sign up with Google</button></form>
   <p id="login_err" class="down auth-err"></p><p class="auth-foot">Signing up as ${h(UI.googleNew.email)} · <a href="javascript:void 0" onclick="UI.googleNew=null;render()">Back to log in</a></p></div></div>`;
-  if (UI.signup) return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>Create your login</h1><p class="muted">No invite email needed. An admin approves you before you can get in.</p>
+  if (UI.verify) return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>Check your email</h1><p class="muted">We sent a 6-digit code to <b>${h(UI.verify.email)}</b>. If you can't see it, look in Spam.</p>
+  <form onsubmit="event.preventDefault();verifySignup()"><label class="q" for="su_code">Code from the email</label><input type="text" id="su_code" inputmode="numeric" autocomplete="one-time-code" maxlength="10">
+  <button class="primary wide" type="submit">Finish and open the tracker</button></form>
+  <p id="login_err" class="down auth-err"></p><p class="auth-foot">Wrong email or no code? <a href="javascript:void 0" onclick="UI.verify=null;UI.signup=true;render()">Sign up again</a></p></div></div>`;
+  if (UI.signup) return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>Create your login</h1><p class="muted">${byWord() ? "We email you a code to check your address, then you're in." : "No invite email needed. An admin approves you before you can get in."}</p>
   <div id="g_btn" class="g-btn"></div><div id="g_or" class="auth-or" hidden><span>or</span></div>
-  <form method="post" action="#" onsubmit="event.preventDefault();signUp()">
+  <form id="signup_form" data-mode="${joinMode()}" method="post" action="#" onsubmit="event.preventDefault();signUp()">
   <label class="q" for="su_full">Your full name</label><input type="text" id="su_full" autocomplete="name" maxlength="50">
   <label class="q" for="su_dept">Your department</label><select id="su_dept">${deptChoices()}</select>
-  <label class="q" for="su_name">Pick a user name</label><input type="text" id="su_name" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="30">
+  ${byWord() ? `<label class="q" for="su_mail">Your email</label><input type="email" id="su_mail" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="120">` : `<label class="q" for="su_name">Pick a user name</label><input type="text" id="su_name" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="30">`}
   <label class="q" for="su_pw">Password <span class="muted">(at least 8 characters)</span></label><input type="password" id="su_pw" name="new-password" autocomplete="new-password">
   <label class="q" for="su_pw2">Type it again</label><input type="password" id="su_pw2" autocomplete="new-password">
+  ${byWord() ? wordBox() : ""}
   <button class="primary wide" type="submit">Sign up</button></form>
   <p id="login_err" class="down auth-err"></p><p class="auth-foot">Already have a login? <a href="javascript:void 0" onclick="UI.signup=false;render()">Log in</a></p></div></div>`;
   return `<div class="auth"><div class="auth-card"><div class="auth-brand">${h(S.agencyName || "HT Syndicate")} <span>Delivery Tracker</span></div><h1>Welcome back</h1><p class="muted">Log in to see your team's work.</p>
@@ -2702,23 +2708,30 @@ function pageLogin() {
   <p id="login_err" class="down auth-err"></p>
   <p class="auth-foot"><span id="new_here">${newHere()}</span> · <a href="javascript:void 0" onclick="UI.adminLogin=true;render()">Admin login</a></p></div></div>`;
 }
-function deptChoices() { return `<option value="">Pick one…</option>${DEPARTMENTS.filter((d) => d.key !== "admin").map((d) => `<option value="${d.key}">${h(d.label)}</option>`).join("")}<option value="other">Something else</option>`; }
+function deptChoices() { return `<option value="">Pick one…</option>${DEPARTMENTS.filter((d) => d.key !== "admin").map((d) => `<option value="${d.key}">${h(d.label)}</option>`).join("")}${joinMode() !== "approve" ? "" : `<option value="other">Something else</option>`}`; }
 // The sign-up link shows once the Apps Script behind the page has it (script version 9).
+// How signing up works: "word" (the special word, then in at once) or "approve" (an admin approves; also every older script).
+function joinMode() { return (LOGIN_CFG && LOGIN_CFG.signupMode) || "approve"; }
+function byWord() { return joinMode() === "word"; }
+function wordBox() { return `<label class="q" for="su_word">Special word <span class="muted">(ask your team)</span></label><input type="text" id="su_word" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="40">`; }
 function newHere() { return LOGIN_CFG && LOGIN_CFG.signup ? `New to the team? <a href="javascript:void 0" onclick="UI.signup=true;render()"><b>Sign up</b></a>` : "New to the team? Ask an admin to send you an invite email."; }
 // Focus the first empty box and, when an admin has set it up, show the Google button.
 let LOGIN_CFG = null;
 async function afterLoginRender() {
-  setTimeout(() => { const u = document.getElementById("login_user") || document.getElementById("su_full"), p = document.getElementById("team_pw"); const f = u && !u.value ? u : p || u; if (f) f.focus(); });
-  if (UI.adminLogin || UI.forgot || UI.signupDone || UI.googleNew || !CONN.url) return;
+  setTimeout(() => { const u = document.getElementById("login_user") || document.getElementById("su_full") || document.getElementById("su_code"), p = document.getElementById("team_pw"); const f = u && !u.value ? u : p || u; if (f) f.focus(); });
+  if (UI.adminLogin || UI.forgot || UI.signupDone || UI.googleNew || UI.verify || !CONN.url) return;
   // What this script answered last time shows at once; a fresh answer replaces it when it arrives.
   if (LOGIN_CFG === null) {
     try { const c = JSON.parse(localStorage.getItem("dt_login_cfg") || "null"); if (c && c.url === CONN.url) { LOGIN_CFG = c.cfg; showLoginCfg(); } } catch (e) {}
     try { const r = await fetch(CONN.url + "?action=loginConfig"); LOGIN_CFG = await r.json(); if (LOGIN_CFG.ok) localStorage.setItem("dt_login_cfg", JSON.stringify({ url: CONN.url, cfg: LOGIN_CFG })); } catch (e) { LOGIN_CFG = LOGIN_CFG || {}; }
+    // an old script (no sign-up, or no answer at all): go to the team's current one
+    if (TEAM_URL && CONN.url !== TEAM_URL && !LOGIN_CFG.signup && needsLogin()) { LOGIN_CFG = null; return openTeamLogin(); }
   }
   showLoginCfg();
 }
 function showLoginCfg() {
   const nh = document.getElementById("new_here"); if (nh) nh.innerHTML = newHere();
+  const sf = document.getElementById("signup_form"); if (sf && sf.dataset.mode !== joinMode()) return render(); // drawn from last time's answer
   if (LOGIN_CFG && LOGIN_CFG.googleClientId) showGoogleButton(LOGIN_CFG.googleClientId);
 }
 function showGoogleButton(clientId) {
@@ -2757,29 +2770,40 @@ async function personalLoginNow(user, password) {
 }
 async function googleDept() {
   const dept = (document.getElementById("su_dept") || {}).value; if (!dept) return loginErr("Pick your department.");
-  await googleLogin(UI.googleNew.credential, dept);
+  const word = ((document.getElementById("su_word") || {}).value || "").trim(); if (byWord() && !word) return loginErr("Type the special word.");
+  await googleLogin(UI.googleNew.credential, dept, word);
 }
-async function googleLogin(credential, dept) {
+async function googleLogin(credential, dept, word) {
   loginErr("Signing you in…", true);
-  let j; try { j = await postPublic({ action: "googleLogin", credential, dept, load: true }); } catch (e) { return loginErr("Couldn't reach the tracker (" + e.message + ")."); }
+  let j; try { j = await postPublic({ action: "googleLogin", credential, dept, word, load: true }); } catch (e) { return loginErr("Couldn't reach the tracker (" + e.message + ")."); }
   if (j.needDept) { UI.googleNew = { credential, email: j.email }; return render(); }
   if (!j.ok) return loginErr(oldScriptMsg(j.error) || "Google sign-in didn't work");
   if (j.pending) return signupSent(j);
-  await finishLogin(j, null);
+  UI.signup = false; UI.googleNew = null; await finishLogin(j, null);
 }
 function signupSent(j) { UI.signup = false; UI.googleNew = null; UI.signupDone = j.message || "An admin has to approve you before you can log in."; render(); }
 async function signUp() {
   const v = (id) => ((document.getElementById(id) || {}).value || "");
-  const name = v("su_full").trim(), username = v("su_name").trim().toLowerCase(), password = v("su_pw"), dept = v("su_dept");
+  const name = v("su_full").trim(), username = v("su_name").trim().toLowerCase(), email = v("su_mail").trim().toLowerCase(), password = v("su_pw"), dept = v("su_dept"), word = v("su_word").trim(), withWord = byWord();
   if (name.length < 2) return loginErr("Enter your full name.");
   if (!dept) return loginErr("Pick your department.");
-  if (!/^[a-z0-9._-]{3,30}$/.test(username)) return loginErr("User name: 3 to 30 letters, numbers, dots, dashes or underscores.");
+  if (withWord && !/^\S+@\S+\.\S+$/.test(email)) return loginErr("Enter your email address.");
+  if (!withWord && !/^[a-z0-9._-]{3,30}$/.test(username)) return loginErr("User name: 3 to 30 letters, numbers, dots, dashes or underscores.");
   if (password.length < 8) return loginErr("Use at least 8 characters for the password.");
   if (password !== v("su_pw2")) return loginErr("The two passwords don't match.");
-  loginErr("Sending…", true);
-  let j; try { j = await postPublic({ action: "signUp", name, username, password, dept }); } catch (e) { return loginErr("Couldn't reach the tracker (" + e.message + "). Check your internet and try again."); }
+  if (withWord && !word) return loginErr("Type the special word.");
+  if (signUp.busy) return; signUp.busy = true; loginErr("Sending…", true);
+  let j; try { j = await postPublic(withWord ? { action: "signUp", name, email, password, dept, word } : { action: "signUp", name, username, password, dept }); } catch (e) { return loginErr("Couldn't reach the tracker (" + e.message + "). Check your internet and try again."); } finally { signUp.busy = false; }
   if (!j.ok) return loginErr(oldScriptMsg(j.error) || "Couldn't sign you up");
-  UI.lastUser = username; signupSent(j);
+  UI.lastUser = email || username; if (!j.verify) return signupSent(j);
+  UI.signup = false; UI.verify = { token: j.verify, email: j.email, password }; render(); // the password stays in memory, for the browser to save
+}
+async function verifySignup() {
+  const code = ((document.getElementById("su_code") || {}).value || "").replace(/\D/g, ""), was = UI.verify; if (code.length !== 6) return loginErr("Type the 6 digits from the email.");
+  if (verifySignup.busy) return; verifySignup.busy = true; loginErr("Checking…", true);
+  let j; try { j = await postPublic({ action: "verifySignup", verify: was.token, code, load: true }); } catch (e) { return loginErr("Couldn't reach the tracker (" + e.message + "). Check your internet and try again."); } finally { verifySignup.busy = false; }
+  if (!j.ok) { if (j.again) { UI.verify = null; UI.signup = true; render(); } return loginErr(j.error || "That didn't work"); }
+  UI.verify = null; await finishLogin(j, { id: was.email, password: was.password });
 }
 async function requestReset() {
   const user = ((document.getElementById("login_user") || {}).value || "").trim(); if (!user) return loginErr("Enter your email or user name.");
@@ -2826,6 +2850,30 @@ async function changeMyPassword() {
   });
 }
 let LOGINS = null, SIGNUPS = []; // SIGNUPS: people who signed up on the login page and wait for an admin
+// The special word for sign-up. Only an admin's page can ask for it; it is kept in memory.
+let TEAM_WORD = null;
+async function loadTeamWord(change) {
+  if (!isSheet() || !isAdmin() || SCRIPT_VERSION < 17) return false;
+  if (TEAM_WORD === null || change) { const login = CONN.key; try { const j = await api(Object.assign({ action: "teamWord" }, change)); if (CONN.key !== login) return false; TEAM_WORD = j.word; } catch (e) { toast((change ? "Not saved: " : "Couldn't load the special word: ") + e.message, true); return false; } }
+  const el = document.getElementById("word_box"); if (el && (change || !document.getElementById("team_word"))) el.innerHTML = teamWordBox();
+  return true;
+}
+function teamMessage() {
+  return `Hi team, please open our Delivery Tracker and sign up once:\n\n${teamLink()}\n\n1. Click Sign up.\n2. Use the Google button, or your email and a password.\n3. Choose your department${TEAM_WORD ? " and type our special word. Ask me if you don't know it" : ""}.\n\n${TEAM_WORD ? "If you use your email, you get a code by email to type in. After that you're in." : "I'll approve you, then you can log in."}`;
+}
+async function copyTeamMessage() { try { await navigator.clipboard.writeText(teamMessage()); toast("Message copied. The special word is not in it."); } catch (e) { prompt("Copy this message:", teamMessage()); } }
+async function saveTeamWord() {
+  const word = document.getElementById("team_word").value.trim();
+  if (word && word.length < 5) return toast("Use at least 5 characters for the special word", true);
+  if (!word && !confirm("Remove the special word? Then you have to approve everyone who signs up.")) return;
+  if (await loadTeamWord({ word })) toast(word ? "Special word saved" : "Special word removed: you approve new people");
+}
+function teamWordBox() {
+  if (TEAM_WORD === null) return `<p class="muted small">Loading…</p>`;
+  return `<div class="row"><input type="text" id="team_word" value="${h(TEAM_WORD)}" placeholder="No word yet" maxlength="40" autocomplete="off" style="flex:1;min-width:200px;max-width:320px"><button class="primary" onclick="saveTeamWord()">Save</button><button onclick="copyTeamMessage()">Copy message for the team</button></div>
+    ${TEAM_WORD ? "" : `<p class="small down">No special word is saved, so you still have to approve everyone who signs up.</p>`}`;
+}
+function teamWordPanel() { return SCRIPT_VERSION < 17 ? "" : `<h3 style="margin-top:22px">Special word for sign-up</h3><p class="muted small">New people type this word once when they sign up, and get in right away without approval. With a password they also type a code we email them. Nobody becomes an admin this way. Change the word when someone leaves the team.</p><div id="word_box">${teamWordBox()}</div>`; }
 function signupsNotice() { return isSheet() && isAdmin() && SIGNUPS.length ? `<div class="notice warn"><b>${SIGNUPS.length} ${SIGNUPS.length === 1 ? "person is" : "people are"} waiting for access:</b> ${SIGNUPS.map((r) => h(r.name)).join(", ")}. <a href="#/settings">Approve or reject in Settings → Team & access</a></div>` : ""; }
 function signupsPanel(users) {
   if (!SIGNUPS.length) return "";
@@ -2856,7 +2904,7 @@ async function rejectSignup(id) {
 function teamLoginsPanel() {
   const users = (S.users || []).filter((u) => u.active !== false && u.active !== "false");
   const acc = accessMap(S);
-  return `${signupsPanel(users)}<h3 style="margin-top:22px">Team logins</h3>
+  return `${teamWordPanel()}${signupsPanel(users)}<h3 style="margin-top:22px">Team logins</h3>
     <p class="muted small">Give each person a department, then press <b>Email invite</b>. They get an email with their user ID and a link to choose their own user name and password (the link works for 7 days). They see only their department's pages; admins see everything. Passwords are stored hashed in the Apps Script, never in the Sheet or this page. ${LOGINS === null ? "<b>The Apps Script needs the new version deployed before logins work.</b>" : ""}</p>
     <div class="tbl-wrap"><table class="t compact"><thead><tr><th>Person</th><th>Department</th><th>Login</th><th></th></tr></thead><tbody>
     ${users.map((u) => { const has = (LOGINS || []).includes(u.id); return `<tr><td><b>${h(u.name)}</b><div class="muted small">${u.email ? h(u.email) : "No email yet: add it in Users directory above"}</div></td>
@@ -2976,7 +3024,7 @@ async function shareKeys(off) {
 }
 function keysLine(k) { return [["Meta token", k.metaToken], ["Onboarding form sync", k.formSyncUrl], ["Claude API key (Build foundation)", k.claudeKey]].map(([n, v]) => `${v ? "✓" : "✗"} ${n}`).join(" · "); }
 function teamLink() { return location.origin + location.pathname + (CONN.url === TEAM_URL ? "" : "#join=" + encodeURIComponent(CONN.url)); }
-async function copyTeamLink() { try { await navigator.clipboard.writeText(teamLink()); toast("Team link copied. Send it to your team with the password."); } catch (e) { prompt("Copy this link:", teamLink()); } }
+async function copyTeamLink() { try { await navigator.clipboard.writeText(teamLink()); toast("Team link copied"); } catch (e) { prompt("Copy this link:", teamLink()); } }
 async function changeTeamPassword() {
   const a = document.getElementById("tp_new").value.trim(), b = document.getElementById("tp_new2").value.trim();
   if (a.length < 10) return toast("Use at least 10 characters", true);
@@ -2999,7 +3047,7 @@ async function connectSheet() {
   if (!/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) return toast("That doesn't look like an Apps Script web app URL", true);
   try { if (typed) key = await teamToken(url, typed); GET_ONLY = false; LAST_LOAD = null; const j = await fetchAll(url, key); if (!j.ok) throw new Error(j.error); }
   catch (e) { return toast("Couldn't connect: " + e.message, true); }
-  FRESH_LOGIN = true; CONN = { url, key }; localStorage.setItem("dt_conn", JSON.stringify(CONN));
+  FRESH_LOGIN = true; CONN = { url, key }; localStorage.setItem("dt_conn", JSON.stringify(CONN)); localStorage.setItem("dt_own_url", url);
   await loadAll(); render(); toast("Connected to the Google Sheet");
 }
 function disconnectSheet() { if (!confirm("Disconnect? The page will go back to data saved in this browser.")) return; forgetSharedKeys(); CONN = {}; localStorage.removeItem("dt_conn"); localStorage.setItem("dt_disconnected", "1"); loadAll().then(render); }

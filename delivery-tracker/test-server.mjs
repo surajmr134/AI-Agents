@@ -30,6 +30,7 @@ class Sheet {
 export function makeServer(passcode = "secret-pass") {
   const sheets = new Map(), props = { PASSCODE: passcode, SHEET_ID: "s" }, cache = {}, lock = { held: false };
   let reply = () => ({});
+  const mails = [];
   const book = { getSheetByName: (n) => sheets.get(n) || null, insertSheet: (n) => { const s = new Sheet(n); sheets.set(n, s); return s; }, getSheets: () => [...sheets.values()] };
   const p = { getProperty: (k) => props[k] ?? null, getProperties: () => ({ ...props }), setProperty: (k, v) => { props[k] = String(v); } };
   const out = (t) => ({ t, setMimeType() { return this; } });
@@ -42,7 +43,7 @@ export function makeServer(passcode = "secret-pass") {
     LockService: { getScriptLock: () => ({ waitLock() { if (lock.held) throw new Error("Lock timeout"); lock.held = true; }, releaseLock() { lock.held = false; } }) },
     Session: { getScriptTimeZone: () => "Asia/Kolkata" },
     ScriptApp: { getProjectTriggers: () => [] },
-    MailApp: { sendEmail() {}, getRemainingDailyQuota: () => 100 },
+    MailApp: { sendEmail(m) { mails.push(m); }, getRemainingDailyQuota: () => 100 },
     UrlFetchApp: { fetch: (url, o) => { const j = reply(url, o); return { getResponseCode: () => (j && j.__code) || 200, getContentText: () => JSON.stringify(j) }; } },
     Utilities: {
       getUuid: () => randomUUID(), base64Encode: (b) => Buffer.from(b).toString("base64"),
@@ -53,7 +54,7 @@ export function makeServer(passcode = "secret-pass") {
   vm.createContext(env);
   vm.runInContext(readFileSync(new URL("./apps-script/Code.gs", import.meta.url), "utf8"), env);
   return {
-    props, lock, cache,
+    props, lock, cache, mails,
     setReply: (f) => { reply = f; },
     call: (f, ...a) => env[f](...a),
     api: (b) => JSON.parse(env.doPost({ postData: { contents: JSON.stringify(b) } }).t),
