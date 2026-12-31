@@ -1905,6 +1905,34 @@ function ccClientIds() {
   });
   return ids;
 }
+// Client results next to the ads: Meta spend and leads with the sales, revenue (deal value) and cash the same clients
+// logged in Client results, so cost per sale and ROAS read off one table. Ad spend and leads come only from Meta here,
+// never from the weekly results rows, so nothing is counted twice.
+const CC_RES_METRICS = [
+  { k: "spend", label: "Ad spend", f: "money" },
+  { k: "leads", label: "Leads", f: "int" },
+  { k: "cpl", label: "CPL", f: "money", low: 1, calc: (a) => (a.leads ? a.spend / a.leads : null) },
+  { k: "sales", label: "Sales", f: "int" },
+  { k: "cps", label: "Cost / sale", f: "money", low: 1, calc: (a) => (a.sales ? a.spend / a.sales : null) },
+  { k: "revenue", label: "Revenue", f: "money" },
+  { k: "cash", label: "Cash collected", f: "money" },
+  { k: "roas", label: "ROAS", f: "x", calc: (a) => (a.spend ? a.revenue / a.spend : null) },
+  { k: "cashRoas", label: "Cash ROAS", f: "x", calc: (a) => (a.spend ? a.cash / a.spend : null) },
+];
+function ccResultRows(metaRows, shown, scope) {
+  const ads = metaRows.map((r) => ({ clientId: r.clientId, date: normDate(r.date), spend: num(r.spend), leads: num(r.leads), sales: 0, revenue: 0, cash: 0 }));
+  const res = effectivePerformance(DB, scope || null).filter((r) => scope || shown.has(r.clientId))
+    .map((r) => ({ clientId: r.clientId, date: r.date, spend: 0, leads: 0, sales: num(r.sales), revenue: num(r.revenue), cash: num(r.cash) }));
+  return ads.concat(res);
+}
+function ccResults(metaRows, shown, scope) {
+  const rows = ccResultRows(metaRows, shown, scope), g = UI.gran;
+  if (!rows.some((r) => r.sales || r.revenue || r.cash)) return `<div class="section"><h2>Client results from the ads</h2></div><p class="muted small">No sales logged yet for ${scope ? "this client" : "these clients"}. Add deals on <a href="#/results">Client results</a>.</p>`;
+  return `<div class="section"><h2>Client results from the ads</h2><span class="muted small">Meta spend and leads with the sales, revenue and cash logged in <a href="#/results">Client results</a> · ROAS = revenue ÷ ad spend</span></div>
+  ${metricTiles(rows, CC_RES_METRICS, null, "Client results from the ads")}
+  ${trendBlock(rows, CC_RES_METRICS, UI.ccResMetric || "roas", "UI.ccResMetric", { perClient: !scope })}
+  <p class="muted small" style="margin-top:8px">Revenue counts deals marked as a close; cash counts every amount received. ${g === "week" ? "A deal counts in the week it was closed." : ""}</p>`;
+}
 function pageMeta() {
   if (!UI.ccInit) { UI.ccInit = true; if (UI.gran !== "week") { UI.gran = "week"; UI.period = null; } } // the Command Centre opens on weekly
   const shown = ccClientIds();
@@ -1924,6 +1952,7 @@ function pageMeta() {
   ${ccCharts(rows)}
   <p class="muted small" style="margin-top:8px">Frequency = impressions ÷ reach. ${g === "week" ? (Object.keys(META_WREACH).length ? "Weekly reach comes straight from Meta for each Monday-to-Sunday week." : "Weekly reach adds up daily reach until Meta is connected in this browser, so frequency may read low.") : "Monthly and yearly reach add up daily reach, so one person reached on several days counts more than once and frequency reads low. Use the weekly view for frequency."}</p>
   ${trendBlock(rows, ccMetrics, "spend", "UI.metaMetric", { perClient: !scope, noChart: true, openTable: true })}
+  ${ccResults(rows, shown, scope)}
   <details class="fold"><summary>Purchases, CPC, CPM and ROAS <span class="muted">every Meta metric, with a chart you can switch · click to open</span></summary>
   <div style="margin-top:16px">${metricTiles(rows, META_METRICS, ["cpc", "cpm", "purchases", "cpp", "purchaseValue", "roas"])}</div>
   ${trendBlock(rows, META_METRICS, UI.metaMetric, "UI.metaMetric")}</details>
