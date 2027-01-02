@@ -691,7 +691,7 @@ function loadApi(key) {
       ok: true, data: data, me: me ? { id: me.id, name: me.name, dept: who.dept, full: role === "full" } : { id: "", name: "", dept: role === "full" ? "admin" : "", full: role === "full" },
       logins: role === "full" ? Object.keys(loginStore()) : null, signups: role === "full" ? signupsForAdmin() : null, metaToken: !!P.META_TOKEN, cashfree: !!P.CASHFREE_CLIENT_ID,
       zoom: !!P.ZOOM_CLIENT_ID, ghl: !!P.GHL_API_TOKEN, teamKeys: teamKeys,
-      scriptVersion: 18, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
+      scriptVersion: 19, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
       ghlLocationId: P.GHL_LOCATION_ID || GHL_DEFAULT_LOCATION_ID,
       ghlPipelineId: P.GHL_PIPELINE_ID || GHL_DEFAULT_PIPELINE_ID,
       htsMetaAccount: "act_" + htsMetaAccountId(P.HTS_META_ACCOUNT || HTS_META_ACCOUNT),
@@ -800,8 +800,8 @@ function doPost(e) {
     if (b.action === "syncForm") return json({ ok: true, result: syncForm() });
     if (b.action === "formResponses") { // the Foundation Builder reads clients' answers from here
       if (role !== "full") throw new Error("Not allowed");
-      var fr = questionnaireResponses(settingsFrom(readAll()).timezone || "Asia/Kolkata");
-      return json({ ok: true, form: "Foundation Questionnaire", count: fr.responses.length, responses: fr.responses, unmatched: fr.unmatched });
+      var fr = onboardingResponses(settingsFrom(readSome(["settings"])).timezone || "Asia/Kolkata");
+      return json({ ok: true, form: "Foundation Questionnaire", mainForm: true, count: fr.responses.length, responses: fr.responses, unmatched: fr.unmatched });
     }
     if (b.action === "syncMeta") return json({ ok: true, result: syncMeta(b.days) });
     if (b.action === "syncSales") return json({ ok: true, result: syncSales() });

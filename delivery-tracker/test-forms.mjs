@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { makeServer } from "./test-server.mjs";
 const read = (f) => readFileSync(new URL(f, import.meta.url), "utf8");
 
 const LIMIT = 30000, TYPES = { TEXT: 0, PARAGRAPH_TEXT: 1, MULTIPLE_CHOICE: 2, CHECKBOX: 4, SCALE: 5, SECTION_HEADER: 6, PAGE_BREAK: 8 };
@@ -161,4 +162,18 @@ console.log(`form split tests passed (${runs} run${runs > 1 ? "s" : ""})`);
   assert.deepEqual([...o].map((a) => a.question), originals); assert.ok([...o].every((a) => !/\n/.test(a.answer)), "an old answer stays as it was");
   assert.deepEqual([...nw].map((a) => a.question), originals); assert.equal([...nw].find((a) => a.question === was).answer.split("\n\n").length, 4);
   console.log(`small question tests passed (${src.items.filter((i) => TYPES[i.type] < 6).length} questions)`);
+}
+
+// ---------- a response to the onboarding form reaches the Foundation Builder and the tracker ----------
+{
+  const s = makeServer(), answers = { "1.1 Your full name": "New Client", "1.2 Email address": "new@client.com" };
+  s.props.FORM_ID = "main";
+  s.forms.main = { getId: () => "main", getItems: () => [], getResponses: () => [{ getId: () => "r1", getTimestamp: () => new Date("2027-01-01T11:19:00Z"), getRespondentEmail: () => "",
+    getItemResponses: () => Object.entries(answers).map(([q, a]) => ({ getResponse: () => a, getItem: () => ({ getTitle: () => q }) })) }] };
+  const r = s.api({ key: "secret-pass", action: "formResponses" });
+  assert.ok(r.ok, r.error); assert.equal(r.mainForm, true);
+  assert.deepEqual(r.responses.map((x) => [x.id, x.answers[0].answer]), [["r1", "New Client"]]);
+  const t = s.api({ key: "secret-pass", action: "syncForm" });
+  assert.equal(t.result.clients, 1, JSON.stringify(t)); assert.equal(s.api({ key: "secret-pass", action: "syncForm" }).result.clients, 0, "added once");
+  console.log("new response tests passed");
 }
