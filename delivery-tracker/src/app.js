@@ -770,13 +770,22 @@ function logFollowUp(clientId, hint) {
     toast("Follow-up logged");
   }, { saveLabel: "Save follow-up" });
 }
+// Nobody was picked for this item: its step, its action and its client's account manager are all blank. Logic then names Suraj,
+// so the reminder still has someone to go to, but the page says that no one is assigned.
+function noOwnerYet(it) {
+  if (it.ladder && it.ladder.crossed3) return false; // the Day +3 call is always Pawan's
+  if ((clientById(it.clientId) || {}).manager) return false;
+  if (it.actionId) return !(DB.actions.find((a) => a.id === it.actionId) || {}).owner;
+  const step = it.milestoneId && DB.milestones.find((m) => m.id === it.milestoneId);
+  return !(step && step.owner !== "client" && step.assignee);
+}
 function commandRow(it) {
   const c = clientById(it.clientId);
   const doneBtn = it.actionId ? `<button class="sm" onclick="toggleAction('${h(it.actionId)}',true)">Mark done</button>` : it.milestoneId ? `<button class="sm" onclick="tickMilestone('${h(it.milestoneId)}',true)">Mark step done</button>` : it.paymentId ? `<button class="sm" onclick="markPaid('${h(it.paymentId)}')">Add payment</button>` : "";
   return `<tr>
     <td><span class="badge ${it.sev === 3 ? "red" : it.sev === 2 ? "amber" : "gold"}">${it.kind === "stalled" ? "stalled" : it.kind === "payment" ? "payment" : it.kind === "action" ? "action" : "overdue"}</span></td>
     <td><a href="#/client/${h(it.clientId)}"><b>${h(c ? c.name : it.title)}</b></a><div class="small">${h(it.title)}</div><div class="muted small">${h(String(it.detail || "").replace(/\d{4}-\d{2}-\d{2}/g, (d) => fmtDate(d)))}</div>${it.ladder ? `<div class="ladder"><span class="${it.ladder.crossed0 ? "on" : ""}">Day 0</span><span class="${it.ladder.crossed3 ? "on" : ""}">+3 Pawan</span><span class="${it.ladder.crossed5 ? "on" : ""}">+5 Pause</span><span class="${it.ladder.crossed7 ? "on" : ""}">+7 VIP</span></div>` : ""}</td>
-    <td>${h(it.owner || "–")}${it.delayBy ? `<div><span class="badge ${it.delayBy === "client" ? "gold" : "amber"}">${it.delayBy === "client" ? "Delayed by client" : "Delayed by team"}</span></div>` : ""}</td>
+    <td>${noOwnerYet(it) ? `<span class="muted">Not assigned yet</span><div class="muted small">${h(it.owner)} by default</div>` : h(it.owner || "–")}${it.delayBy ? `<div><span class="badge ${it.delayBy === "client" ? "gold" : "amber"}">${it.delayBy === "client" ? "Delayed by client" : "Delayed by team"}</span></div>` : ""}</td>
     <td>${it.bottleneck ? `<span class="badge navy">${h((BOTTLENECKS.find((b) => b.key === it.bottleneck) || {}).label || it.bottleneck)}</span>` : it.ladder ? ladderBadge({ dueDate: it.ctx.dueDate, amount: 1, paidAmount: 0 }) : "–"}</td>
     <td>${reminderButtons(it)}</td>
     <td class="actbtns">${doneBtn}<button class="sm" onclick="logFollowUp('${h(it.clientId)}')">Log follow-up</button></td>
@@ -908,20 +917,21 @@ function pageDashboard() {
 function pageToday() {
   const f = UI.filters;
   const kind = f.todayKind || "";
-  // A department login opens on its own rows ("apne items"); "Any owner" still shows everything they can see.
-  if (f.todayOwner === undefined && !isAdmin() && ME && ME.id) f.todayOwner = ME.id;
-  // Saved filters from the old version held a name; only a User ID from the Users directory counts now.
-  const owner = f.todayOwner && (S.users || []).some((u) => u.id === f.todayOwner) ? f.todayOwner : "";
   const bn = f.todayBn || "";
   const pay = f.todayPay || "";
   const delay = f.todayDelay || "";
   const all = commandItems(DB, TODAY, S);
-  // Owner filter: team members only (Users directory), matched by full or first name, so "Ritesh" also finds "Ritesh Maduriya".
-  const ownerUser = (it) => teamUserFor(it.owner, S.users);
-  const owners = (S.users || []).filter((u) => u.active !== false && u.active !== "false" && all.some((it) => (ownerUser(it) || {}).id === u.id));
+  // Owner filter: everyone active in the Users directory, matched by full or first name, so "Ritesh" also finds "Ritesh Maduriya".
+  // Items nobody was picked for have their own choice, "none".
+  const owners = (S.users || []).filter((u) => u.active !== false && u.active !== "false");
+  const ownerKeys = new Map(all.map((it) => [it, noOwnerYet(it) ? "none" : (teamUserFor(it.owner, S.users) || {}).id || ""]));
+  const nOwner = (key) => all.filter((it) => ownerKeys.get(it) === key).length;
+  // A department login opens on its own rows ("apne items") when it has any; "Any owner" still shows everything they can see.
+  if (f.todayOwner === undefined && !isAdmin() && ME && ME.id && nOwner(ME.id)) f.todayOwner = ME.id;
+  const owner = f.todayOwner === "none" || owners.some((u) => u.id === f.todayOwner) ? f.todayOwner : "";
   let items = all;
   if (kind) items = items.filter((it) => it.kind === kind);
-  if (owner) items = items.filter((it) => (ownerUser(it) || {}).id === owner);
+  if (owner) items = items.filter((it) => ownerKeys.get(it) === owner);
   if (delay) items = items.filter((it) => it.delayBy === delay);
   if (bn) items = items.filter((it) => it.bottleneck === bn);
   if (pay === "d0") items = items.filter((it) => it.ladder && it.ladder.crossed0);
@@ -953,7 +963,7 @@ function pageToday() {
     <button class="${!bn ? "on" : ""}" onclick="UI.filters.todayBn='';UI.filters.todayPay='';rerender()">Any bottleneck</button>
     ${BOTTLENECKS.map((b) => `<button class="${bn === b.key ? "on" : ""}" onclick="UI.filters.todayBn='${b.key}';UI.filters.todayPay='';rerender()">${h(b.label)}</button>`).join("")}
   </div>
-  <div class="filters"><select onchange="UI.filters.todayOwner=this.value;rerender()"><option value="">Any owner</option>${owners.map((u) => `<option value="${h(u.id)}" ${owner === u.id ? "selected" : ""}>${h(u.name)}</option>`).join("")}</select>
+  <div class="filters"><select onchange="UI.filters.todayOwner=this.value;rerender()"><option value="">Any owner</option>${owners.map((u) => [u.id, u.name]).concat([["none", "Not assigned yet"]]).map(([id, name]) => `<option value="${h(id)}" ${owner === id ? "selected" : ""}>${h(name)} (${nOwner(id)})</option>`).join("")}</select>
     ${anyFilter ? `<button class="sm" onclick="UI.filters.todayKind='';UI.filters.todayOwner='';UI.filters.todayBn='';UI.filters.todayPay='';UI.filters.todayDelay='';rerender()">Clear filters</button>` : ""}</div>
   <div class="tbl-wrap"><table class="t"><thead><tr><th></th><th>What needs doing</th><th>Owner</th><th>Stage / ladder</th><th>Remind</th><th>Do</th></tr></thead><tbody>
     ${items.length ? items.map(commandRow).join("") : `<tr><td colspan="6" class="empty">Nothing needs action${anyFilter ? " for this filter" : " today"}.</td></tr>`}
