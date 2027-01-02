@@ -63,11 +63,14 @@ function setup() {
   TABLES.forEach(function (t) {
     var sh = book.getSheetByName(t) || book.insertSheet(t);
     var have = sh.getLastColumn() ? sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0] : [];
-    var cols = have.filter(String);
-    SCHEMA[t].forEach(function (c) { if (cols.indexOf(c) < 0) cols.push(c); });
-    sh.getRange(1, 1, 1, cols.length).setValues([cols]).setFontWeight("bold").setBackground("#14172f").setFontColor("#ffffff");
+    have = have.map(String);
+    // The team's own lists share the Payments and Settings tabs: only add the missing columns on the right. Writing row 1
+    // again would move their headings and turn a formula there (such as the copy of the L-2 sheet) into plain text.
+    var missing = SCHEMA[t].filter(function (c) { return have.indexOf(c) < 0; });
+    if (missing.length) sh.getRange(1, have.length + 1, 1, missing.length).setValues([missing]).setFontWeight("bold").setBackground("#14172f").setFontColor("#ffffff");
     sh.setFrozenRows(1);
-    sh.getRange("A:Z").setNumberFormat("@"); // keep everything as plain text: dates stay yyyy-mm-dd
+    var own = have.concat(missing).indexOf("id"); // where the tracker's own columns start
+    sh.getRange(1, own + 1, sh.getMaxRows(), have.length + missing.length - own).setNumberFormat("@"); // keep everything as plain text: dates stay yyyy-mm-dd
   });
   var s1 = book.getSheetByName("Sheet1"); if (s1 && book.getSheets().length > 1 && s1.getLastRow() === 0) book.deleteSheet(s1);
   if (!props().getProperty("PASSCODE")) props().setProperty("PASSCODE", Utilities.getUuid().split("-")[0] + Utilities.getUuid().split("-")[1]);
@@ -691,7 +694,7 @@ function loadApi(key) {
       ok: true, data: data, me: me ? { id: me.id, name: me.name, dept: who.dept, full: role === "full" } : { id: "", name: "", dept: role === "full" ? "admin" : "", full: role === "full" },
       logins: role === "full" ? Object.keys(loginStore()) : null, signups: role === "full" ? signupsForAdmin() : null, metaToken: !!P.META_TOKEN, cashfree: !!P.CASHFREE_CLIENT_ID,
       zoom: !!P.ZOOM_CLIENT_ID, ghl: !!P.GHL_API_TOKEN, teamKeys: teamKeys,
-      scriptVersion: 19, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
+      scriptVersion: 20, loginEpoch: LOGIN_EPOCH, lastSync: lastSyncStatus(), zoomStatus: zoomStatus(), triggers: role === "full" ? triggerNames() : null,
       ghlLocationId: P.GHL_LOCATION_ID || GHL_DEFAULT_LOCATION_ID,
       ghlPipelineId: P.GHL_PIPELINE_ID || GHL_DEFAULT_PIPELINE_ID,
       htsMetaAccount: "act_" + htsMetaAccountId(P.HTS_META_ACCOUNT || HTS_META_ACCOUNT),

@@ -4,9 +4,10 @@ import { randomUUID, createHmac } from "node:crypto";
 import vm from "node:vm";
 
 class Sheet {
-  constructor(name) { this.name = name; this.d = []; this.writes = 0; }
+  constructor(name) { this.name = name; this.d = []; this.writes = 0; this.formats = []; }
   getName() { return this.name; }
   getLastRow() { return this.d.length; }
+  getMaxRows() { return Math.max(1000, this.d.length); }
   getDataRange() { return this.getRange(1, 1, Math.max(1, this.d.length), Math.max(1, this.getLastColumn())); }
   getLastColumn() { return Math.max(0, ...this.d.map((r) => r.length)); }
   setFrozenRows() {}
@@ -22,7 +23,8 @@ class Sheet {
       },
       setValue: (v) => me.setValues([[v]]),
     };
-    for (const k of ["setFontWeight", "setBackground", "setFontColor", "setNumberFormat"]) me[k] = () => me;
+    for (const k of ["setFontWeight", "setBackground", "setFontColor"]) me[k] = () => me;
+    me.setNumberFormat = (f) => { me2.formats.push([c, nc, f]); return me; };
     return me;
   }
 }
@@ -31,18 +33,18 @@ export function makeServer(passcode = "secret-pass") {
   const sheets = new Map(), props = { PASSCODE: passcode, SHEET_ID: "s" }, cache = {}, lock = { held: false }, forms = {};
   let reply = () => ({});
   const mails = [];
-  const book = { getSheetByName: (n) => sheets.get(n) || null, insertSheet: (n) => { const s = new Sheet(n); sheets.set(n, s); return s; }, getSheets: () => [...sheets.values()] };
+  const book = { getId: () => "s", getSheetByName: (n) => sheets.get(n) || null, insertSheet: (n) => { const s = new Sheet(n); sheets.set(n, s); return s; }, getSheets: () => [...sheets.values()] };
   const p = { getProperty: (k) => props[k] ?? null, getProperties: () => ({ ...props }), setProperty: (k, v) => { props[k] = String(v); } };
   const out = (t) => ({ t, setMimeType() { return this; } });
   const env = {
     console, Logger: { log() {} },
     PropertiesService: { getScriptProperties: () => p },
-    SpreadsheetApp: { openById: () => book, getActive: () => book, flush() {} },
+    SpreadsheetApp: { getUi: () => { throw new Error("no ui"); }, openById: () => book, getActive: () => book, flush() {} },
     ContentService: { createTextOutput: out, MimeType: { JSON: "json" } },
     CacheService: { getScriptCache: () => ({ get: (k) => cache[k] ?? null, put: (k, v) => { cache[k] = v; }, remove: (k) => { delete cache[k]; } }) },
     LockService: { getScriptLock: () => ({ waitLock() { if (lock.held) throw new Error("Lock timeout"); lock.held = true; }, releaseLock() { lock.held = false; } }) },
     Session: { getScriptTimeZone: () => "Asia/Kolkata" },
-    ScriptApp: { getProjectTriggers: () => [] },
+    ScriptApp: { getProjectTriggers: () => [], newTrigger: () => { const t = new Proxy({}, { get: () => () => t }); return t; } },
     FormApp: { ItemType: {}, openById: (id) => { if (!forms[id]) throw new Error("no form " + id); return forms[id]; } },
     MailApp: { sendEmail(m) { mails.push(m); }, getRemainingDailyQuota: () => 100 },
     UrlFetchApp: { fetch: (url, o) => { const j = reply(url, o); return { getResponseCode: () => (j && j.__code) || 200, getContentText: () => JSON.stringify(j) }; } },
@@ -58,9 +60,11 @@ export function makeServer(passcode = "secret-pass") {
     props, lock, cache, mails, forms,
     setReply: (f) => { reply = f; },
     call: (f, ...a) => env[f](...a),
+    raw: (f, ...a) => env[f](...a),
     api: (b) => JSON.parse(env.doPost({ postData: { contents: JSON.stringify(b) } }).t),
     get: (key) => JSON.parse(env.doGet({ parameter: { key } }).t),
     sheet: (t, values) => { book.insertSheet(t).d = values.map((r) => r.slice()); },
+    values: (t) => sheets.get(t).d, formats: (t) => sheets.get(t).formats,
     writes: (t) => (sheets.get(t) || { writes: 0 }).writes,
     rows: (t) => { const s = sheets.get(t); if (!s) return []; return s.d.slice(1).map((r) => Object.fromEntries(s.d[0].map((k, i) => [k, r[i] ?? ""]))); },
   };
