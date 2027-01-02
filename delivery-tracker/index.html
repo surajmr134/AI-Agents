@@ -502,6 +502,12 @@ body.authmode main { max-width: none; }
 .pw-eye.on .slash { display: none; }
 .auth-card select { width: 100%; }
 
+/* Build foundation: the tool fills the window, so only it scrolls and not the page around it as well */
+.fb-head { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin: -10px 0 10px; }
+.fb-head h1 { margin: 0; }
+.fb-head a { font-size: 13.5px; }
+.fb-frame { display: block; width: 100%; height: calc(100vh - 88px); min-height: 420px; margin-bottom: -56px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }
+
 </style>
 </head>
 <body>
@@ -5846,8 +5852,8 @@ async function syncFormServer() {
 // ====================== Build foundation (the Foundation Builder, inside the tracker) ======================
 const FOUNDATION_URL = "../foundation-builder/index.html";
 function pageFoundation() {
-  return `<div class="head" style="margin-bottom:10px"><div><h1>Build foundation</h1><p class="sub">The Foundation Builder: niche, offer, avatar, ad scripts, landing page and VSLs for each client. <a href="${FOUNDATION_URL}" target="_blank">Open in its own tab</a></p></div></div>
-  <iframe data-fb src="${FOUNDATION_URL}" title="Foundation Builder" style="width:100%;height:calc(100vh - 130px);min-height:640px;border:1px solid var(--line);border-radius:12px;background:#fff"></iframe>`;
+  return `<div class="fb-head"><h1>Build foundation</h1><a href="${FOUNDATION_URL}" target="_blank">Open in its own tab</a></div>
+  <iframe data-fb class="fb-frame" src="${FOUNDATION_URL}" title="Foundation Builder"></iframe>`;
 }
 
 // ====================== sample data ======================

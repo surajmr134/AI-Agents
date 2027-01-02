@@ -3318,8 +3318,8 @@ async function syncFormServer() {
 // ====================== Build foundation (the Foundation Builder, inside the tracker) ======================
 const FOUNDATION_URL = "__FOUNDATION_URL__";
 function pageFoundation() {
-  return `<div class="head" style="margin-bottom:10px"><div><h1>Build foundation</h1><p class="sub">The Foundation Builder: niche, offer, avatar, ad scripts, landing page and VSLs for each client. <a href="${FOUNDATION_URL}" target="_blank">Open in its own tab</a></p></div></div>
-  <iframe data-fb src="${FOUNDATION_URL}" title="Foundation Builder" style="width:100%;height:calc(100vh - 130px);min-height:640px;border:1px solid var(--line);border-radius:12px;background:#fff"></iframe>`;
+  return `<div class="fb-head"><h1>Build foundation</h1><a href="${FOUNDATION_URL}" target="_blank">Open in its own tab</a></div>
+  <iframe data-fb class="fb-frame" src="${FOUNDATION_URL}" title="Foundation Builder"></iframe>`;
 }
 
 // ====================== sample data ======================

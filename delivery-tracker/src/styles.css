@@ -492,3 +492,9 @@ body.authmode main { max-width: none; }
 .pw-eye, .pw-eye:hover { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: grid; place-items: center; width: 36px; height: 36px; padding: 0; border: 0; background: none; box-shadow: none; color: var(--muted); }
 .pw-eye.on .slash { display: none; }
 .auth-card select { width: 100%; }
+
+/* Build foundation: the tool fills the window, so only it scrolls and not the page around it as well */
+.fb-head { display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; margin: -10px 0 10px; }
+.fb-head h1 { margin: 0; }
+.fb-head a { font-size: 13.5px; }
+.fb-frame { display: block; width: 100%; height: calc(100vh - 88px); min-height: 420px; margin-bottom: -56px; border: 1px solid var(--line); border-radius: 12px; background: #fff; }

@@ -136,11 +136,6 @@ input[type=file]::file-selector-button:hover { border-color: var(--gold); backgr
 .sync-dot.ok { background: var(--ok); } .sync-dot.warn { background: var(--gold); } .sync-dot.err { background: var(--err); }
 .sync-dot.busy { background: var(--gold); animation: pulse 1s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .3; } }
-.crumbs { display: flex; align-items: center; gap: 6px; font-size: 13.5px; color: var(--muted); margin: -6px 0 14px; flex-wrap: wrap; }
-.crumbs a { color: var(--muted); } .crumbs a:hover { color: var(--heading); }
-.crumbs .sep { color: var(--line2); }
-.crumbs .here { color: var(--heading); font-weight: 500; }
-.crumbs .icon-btn { width: 30px; height: 30px; margin-right: 4px; border: 1px solid var(--line); }
 .switch { position: relative; }
 .switch-btn { padding: 4px 8px; font-size: 13.5px; font-weight: 600; color: var(--heading); }
 .popover { position: absolute; top: calc(100% + 6px); left: 0; z-index: 40; min-width: 280px; max-width: 360px; background: #fff; border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow-lg); padding: 6px; opacity: 0; transform: translateY(-4px) scale(.98); pointer-events: none; transition: opacity .14s var(--ease), transform .14s var(--ease); }
@@ -197,18 +192,31 @@ table.clients tbody tr:last-child td { border-bottom: 0; }
 .dots i.on { background: var(--gold); } .dots i.ap { box-shadow: 0 0 0 2px var(--ok-soft), 0 0 0 3px var(--ok); }
 .foot { margin-top: 12px; color: var(--muted); }
 
+/* the header on every page of a client */
+.client-head { margin-bottom: 16px; }
+.client-top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.client-top .team-line { margin: 0; }
+.back-link { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; color: var(--muted); }
+.back-link:hover { color: var(--heading); }
+.client-title { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; margin-top: 4px; }
+.client-title h1 { margin: 0; font-size: 24px; }
+.client-title .switch-btn { font-size: inherit; font-weight: 700; letter-spacing: inherit; padding: 2px 8px; margin-left: -8px; white-space: normal; text-align: left; }
+
 /* foundation page: rail + main */
 .project { display: grid; grid-template-columns: 240px 1fr; gap: 22px; align-items: start; }
 .project > * { min-width: 0; }
 .rail { position: sticky; top: 72px; display: flex; flex-direction: column; gap: 14px; }
 .rail .group h4 { margin: 0 0 4px; padding: 0 10px; font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 600; display: flex; align-items: center; gap: 6px; }
-.rail .group h4 .i { width: 13px; height: 13px; }
+.rail .no { width: 18px; height: 18px; border-radius: 50%; background: var(--navy); color: #fff; font-size: 11px; letter-spacing: 0; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+.rail .cnt { margin-left: auto; letter-spacing: 0; font-weight: 500; }
+.rail .group > a > .i { width: 18px; height: 18px; color: var(--muted); }
 .rail a { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-radius: 9px; color: var(--text); font-size: 14px; transition: background .12s var(--ease); }
 .rail a:hover { background: var(--soft); text-decoration: none; }
 .rail a.active { background: var(--gold-soft); color: var(--heading); font-weight: 600; box-shadow: inset 3px 0 0 var(--gold); }
 .rail-note { margin: 2px 10px 0 38px; font-size: 12px; color: var(--muted); line-height: 1.35; }
 .mark { width: 18px; height: 18px; border-radius: 50%; border: 1.5px solid var(--line2); display: inline-flex; align-items: center; justify-content: center; flex: none; color: var(--muted); }
 .mark .i { width: 11px; height: 11px; }
+.mark.empty { padding: 0; } /* not the big "nothing here yet" box */
 .mark.ok { background: var(--ok); border-color: var(--ok); color: #fff; }
 .mark.ok .i { stroke-width: 3; }
 .mark.busy { border-color: var(--gold); color: var(--gold-dark); }
@@ -271,9 +279,7 @@ details.panel.reason { margin-top: 16px; padding: 14px 20px; }
 .approved-card dd { margin: 0; color: var(--heading); }
 
 /* client document page */
-.doc-layout { display: grid; grid-template-columns: 300px 1fr; gap: 22px; align-items: start; }
-.doc-layout > * { min-width: 0; }
-.doc-side { position: sticky; top: 72px; display: flex; flex-direction: column; gap: 14px; }
+.doc-side { display: grid; grid-template-columns: 1.5fr 1fr; gap: 14px; align-items: start; margin-bottom: 16px; }
 .doc-side .panel { padding: 18px; }
 .doc-side .h3 { margin: 0 0 6px; }
 .parts { list-style: none; padding: 0; margin: 12px 0; display: flex; flex-direction: column; gap: 2px; }
@@ -282,7 +288,7 @@ details.panel.reason { margin-top: 16px; padding: 14px 20px; }
 .parts label { display: flex; align-items: center; gap: 8px; cursor: pointer; }
 .doc-main .tabs { width: 100%; }
 .paper.preview { background: #eef0f5; border-radius: var(--radius); padding: 22px; overflow: auto; border: 1px solid var(--line); }
-.paper.preview .sheet { box-shadow: 0 2px 18px rgba(20, 23, 47, .08); border-radius: 4px; }
+.paper.preview .sheet { zoom: var(--fit, 1); box-shadow: 0 2px 18px rgba(20, 23, 47, .08); border-radius: 4px; }
 .paper .sheet.placeholder { min-height: 0; display: flex; align-items: center; justify-content: center; }
 .edit-bar { position: sticky; bottom: 14px; margin-top: 12px; padding: 10px 14px; background: #fff; border: 1px solid var(--gold-line); border-radius: 14px; box-shadow: var(--shadow-lg); }
 #extEditor textarea { min-height: 70vh; }
@@ -318,7 +324,6 @@ summary:hover { color: var(--heading); }
 .embedded #model { background: var(--gold-soft); color: var(--gold-dark); border-color: var(--gold-line); }
 .embedded main { padding-top: 20px; }
 
-@media (max-width: 1080px) { .doc-layout { grid-template-columns: 1fr; } .doc-side { position: static; } }
 @media (max-width: 860px) {
   main { padding: 18px 14px 80px; }
   .project, .grid2 { grid-template-columns: 1fr; }
@@ -332,7 +337,8 @@ summary:hover { color: var(--heading); }
   .topbar nav { flex-wrap: wrap; flex-basis: 100%; order: 3; }
   .doc pre, .reasoning { max-width: 100%; overflow-x: auto; }
   .hide-sm { display: none; }
-  .paper.preview { padding: 8px; } .paper.preview .sheet { transform-origin: top left; }
+  .paper.preview { padding: 8px; }
+  .doc-side { grid-template-columns: 1fr; }
   .search input { width: 160px; }
   .ghead .hint { display: block; margin: 2px 0 0; }
   table.clients th, table.clients tr.ghead th, table.clients td { padding-left: 12px; padding-right: 12px; }
@@ -1649,9 +1655,7 @@ function addEyes() {
   });
 }
 let viewCleanup = null;
-let navDepth = 0; // in-app pages visited, so "Back" only goes back inside the tool
-window.addEventListener("hashchange", () => { navDepth++; route(); });
-function goBack(fallback) { if (navDepth > 0) { navDepth -= 2; history.back(); } else location.hash = fallback; }
+window.addEventListener("hashchange", () => route());
 let routing = 0;
 async function route() {
   if (viewCleanup) { const c = viewCleanup; viewCleanup = null; await c(); }
@@ -1735,25 +1739,7 @@ function wirePopovers() {
   });
 }
 /** Breadcrumb bar with a Back button and a switcher to jump to another client on the same page. */
-async function crumbs(p, here, sub) {
-  const all = (await Store.all()).sort((a, b) => a.name.localeCompare(b.name));
-  const parent = here ? `#/p/${p.id}` : "#/";
-  return `
-  <nav class="crumbs" aria-label="Breadcrumb">
-    <button type="button" class="ghost icon-btn" id="goBack" data-fallback="${parent}" title="Back">${icon("back")}</button>
-    <a href="#/">Clients</a><span class="sep">/</span>
-    <span class="switch">
-      <button type="button" class="ghost switch-btn" data-pop="clientPop" title="Switch client">${esc(p.name)} ${icon("chevron")}</button>
-      <div class="popover" id="clientPop">
-        <div class="pop-search">${icon("search")}<input type="text" placeholder="Jump to a client…" id="clientFilter"></div>
-        <div class="pop-list">${all.map((c) => `<a href="#/p/${c.id}${sub ? "/" + sub : ""}" data-name="${esc(c.name.toLowerCase())}" class="${c.id === p.id ? "current" : ""}"><span>${esc(c.name)}</span><span class="muted small">${esc(stageOf(c).label)}</span></a>`).join("")}</div>
-      </div>
-    </span>
-    ${here ? `<span class="sep">/</span><span class="here">${esc(here)}</span>` : ""}
-  </nav>`;
-}
 function wireCrumbs() {
-  if ($("goBack")) $("goBack").onclick = () => goBack($("goBack").dataset.fallback);
   if ($("clientFilter")) $("clientFilter").oninput = (e) => {
     const q = e.target.value.trim().toLowerCase();
     document.querySelectorAll("#clientPop .pop-list a").forEach((a) => { a.style.display = !q || a.dataset.name.includes(q) ? "" : "none"; });
@@ -1766,6 +1752,8 @@ function wireCrumbs() {
 const RESEARCH = ["diagnosis", "niche"];
 const BUILD = ["positioning", "avatar", "offer", "ads", "landing", "vsl1", "vsl2"];
 const approved = (p) => !!p.approval?.approvedAt;
+/** Everything is already written, only the client's choice was never recorded (older foundations, or built without approval). */
+const builtUnapproved = (p) => !approved(p) && BUILD.every((id) => hasOutput(p.steps?.[id]));
 function stageOf(p) {
   const done = (id) => hasOutput(p.steps?.[id]);
   const running = (job && job.projectId === p.id) || Object.values(p.steps || {}).some((s) => s?.status === "running" && s.runOn && s.runOn !== DEVICE && Date.now() - Date.parse(s.runAt || 0) < 45 * 60000);
@@ -1773,7 +1761,7 @@ function stageOf(p) {
   if (running) return { key: "running", label: "Generating…", tone: "busy" };
   if (!RESEARCH.some(done)) return { key: "new", label: "Not started", tone: "" };
   if (!RESEARCH.every(done)) return { key: "research", label: "Research in progress", tone: "" };
-  if (!approved(p)) return { key: "approval", label: "Waiting for client approval", tone: "gold" };
+  if (!approved(p)) return { key: "approval", label: builtUnapproved(p) ? "Written · note the client's choice" : "Waiting for client approval", tone: "gold" };
   if (builtN < BUILD.length) return { key: "build", label: `Building · ${builtN} of ${BUILD.length}`, tone: "" };
   return { key: "ready", label: p.doc?.plan?.data ? "Document ready" : "Foundation ready", tone: "ok" };
 }
@@ -2045,15 +2033,18 @@ async function viewIntake(id) {
   const p = await Store.get(id);
   if (!p) return h(`<div class="error">Client not found.</div>`);
   h(`
-    ${await crumbs(p, "Client's answers", "intake")}
-    <div class="page-head"><div><h1>${esc(p.name)}: onboarding answers</h1><p class="sub">Changes here affect the steps you generate or regenerate from now on.</p></div></div>
+    ${await projectHead(p, "intake")}
+    <div class="project">
+      ${railHtml(p, "intake")}
+      <section class="main">
+    <div class="step-head"><div><div class="eyebrow">Start</div><h2>Client's answers</h2><p class="muted small hint">Changes here affect the steps you generate or regenerate from now on.</p></div></div>
     <form id="intakeForm" novalidate>
       <div class="panel" style="margin-bottom:16px"><label class="q">Client name</label><input type="text" name="clientName" value="${esc(p.name)}">
         <label class="q">Extra notes</label><textarea name="extraNotes" style="min-height:160px">${esc(p.extraNotes)}</textarea></div>
       ${questionnaireForm(p.answers)}
       <div class="row"><button class="primary" type="submit">Save intake</button><span class="spacer"></span><button type="button" class="danger" id="deleteClient">Delete this client</button></div>
-    </form>`);
-  wireCrumbs();
+    </form></section></div>`);
+  wireProjectChrome(p);
   const form = $("intakeForm");
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -2089,7 +2080,7 @@ function isStale(p, sid) {
   const st = p.steps?.[sid]; if (!hasOutput(st)) return false;
   const at = String(st.updatedAt || "");
   const idx = STEPS.findIndex((s) => s.id === sid);
-  if (BUILD.includes(sid) && approved(p) && String(p.approval.approvedAt) > at) return true;
+  if (BUILD.includes(sid) && approved(p) && !p.approval.matchesBuilt && String(p.approval.approvedAt) > at) return true;
   return STEPS.slice(0, idx).some((s) => s.id !== "diagnosis" && hasOutput(p.steps[s.id]) && String(p.steps[s.id].updatedAt || "") > at);
 }
 function stepState(p, sid) {
@@ -2113,14 +2104,17 @@ function railHtml(p, current) {
     return `<a href="#/p/${p.id}/${sid}" class="${sid === current ? "active" : ""}">${mark(state)}<span>${esc(SHORT[sid])}</span>${sid === "diagnosis" ? '<span class="tag">internal</span>' : ""}</a>`;
   };
   const ap = p.approval;
+  const head = (n, title, ids) => `<h4><span class="no">${n}</span>${title}${ids ? `<span class="cnt">${ids.filter((x) => hasOutput(p.steps?.[x])).length}/${ids.length}</span>` : ""}</h4>`;
+  const docDone = p.doc?.plan?.data;
   return `
   <aside class="rail" aria-label="Foundation steps">
-    <div class="group"><h4>${icon("flask")} Research</h4>${RESEARCH.map(link).join("")}</div>
-    <div class="group"><h4>${icon("users")} Client approval</h4>
+    <div class="group"><a href="#/p/${p.id}/intake" class="${current === "intake" ? "active" : ""}">${icon("clipboard")}<span>Client's answers</span></a></div>
+    <div class="group">${head(1, "Research", RESEARCH)}${RESEARCH.map(link).join("")}</div>
+    <div class="group">${head(2, "Client approval")}
       <a href="#/p/${p.id}/approval" class="${current === "approval" ? "active" : ""}">${approved(p) ? mark("done") : hasOutput(p.steps.niche) ? '<span class="mark gold dot"></span>' : mark("locked")}<span>Client's choice</span></a>
       ${ap?.approvedAt ? `<div class="rail-note">${esc(ap.label || ap.problem)}</div>` : ""}</div>
-    <div class="group"><h4>${icon("hammer")} Build</h4>${BUILD.map(link).join("")}</div>
-    <div class="group"><h4>${icon("package")} Deliver</h4><a href="#/p/${p.id}/client">${p.doc?.plan?.data ? mark("done") : '<span class="mark"></span>'}<span>Client document</span></a></div>
+    <div class="group">${head(3, "Build", BUILD)}${BUILD.map(link).join("")}</div>
+    <div class="group">${head(4, "Deliver")}<a href="#/p/${p.id}/client" class="${current === "client" ? "active" : ""}">${docDone ? mark("done") : '<span class="mark"></span>'}<span>Client document</span></a></div>
   </aside>`;
 }
 
@@ -2134,12 +2128,13 @@ function nextAction(p) {
   if (job) return { tone: "", icon: "history", title: "Another client is generating", text: `Only one thing generates at a time. <a href="#/p/${job.projectId}/${job.step}">Open it</a>.` };
   const missingR = RESEARCH.filter((sid) => !hasOutput(p.steps[sid]));
   if (missingR.length) return { tone: "gold", icon: "flask", title: "1 · Research the client", text: "Claude diagnoses the client and finds their best micro-niches, with web research. It takes a few minutes.", btn: `<button class="primary" data-run="${missingR.join(",")}">${icon("sparkles")} Run research</button>` };
+  if (builtUnapproved(p)) return { tone: "gold", icon: "users", title: "2 · Note which micro-niche the client chose", text: "Everything else is already written. This is the only thing missing before the client document.", btn: `<a class="btn primary" href="#/p/${p.id}/approval">${icon("clipboard")} Note the client's choice</a>` };
   if (!approved(p)) return { tone: "gold", icon: "users", title: "2 · Get the client's approval on the micro-niche", text: "Share the options with the client. When they choose one, record it here and everything else builds on its own. This is the only approval you need.", btn: `<a class="btn primary" href="#/p/${p.id}/approval">${icon("clipboard")} Record the client's choice</a>` };
   const missingB = BUILD.filter((sid) => !hasOutput(p.steps[sid]));
   if (missingB.length) return { tone: "gold", icon: "hammer", title: "3 · Build the foundation", text: `The client chose <b>${esc(p.approval.label || p.approval.problem)}</b>. Claude now builds ${missingB.length === BUILD.length ? "positioning, avatar, offer, ads, landing page and both VSLs" : missingB.map((x) => SHORT[x]).join(", ")} back to back. Keep this tab open.`, btn: `<button class="primary" data-run="${missingB.join(",")}">${icon("sparkles")} Build everything else (${missingB.length})</button>` };
   const stale = BUILD.filter((sid) => isStale(p, sid));
   if (stale.length) return { tone: "gold", icon: "refresh", title: `${stale.length} step${stale.length > 1 ? "s were" : " was"} built before the latest change`, text: `${stale.map((x) => SHORT[x]).join(", ")} may not match the newest version of the earlier steps.`, btn: `<button class="primary" data-run="${stale.join(",")}">${icon("refresh")} Rebuild ${stale.length === 1 ? "it" : `these ${stale.length}`}</button>` };
-  return { tone: "ok", icon: "check", title: "Foundation ready", text: "Create the client document: the business foundation on 2 pages, then the ad scripts, then VSL 1 and VSL 2.", btn: `<a class="btn primary" href="#/p/${p.id}/client">${icon("file")} Open client document</a>` };
+  return { tone: "ok", icon: "check", title: "4 · Foundation ready", text: "Create the client document: the business foundation on 2 pages, then the ad scripts, then VSL 1 and VSL 2.", btn: `<a class="btn primary" href="#/p/${p.id}/client">${icon("file")} Open client document</a>` };
 }
 const nextBarHtml = (n) => `<div class="next ${n.tone}" id="nextBar"><span class="next-ic">${icon(n.icon, n.spin ? "spin" : "")}</span><div class="next-body"><b>${n.title}</b><span id="nextText">${n.text}</span></div>${n.btn || ""}</div>`;
 
@@ -2161,20 +2156,37 @@ function wireProjectChrome(p) {
   if ($("exportMd")) $("exportMd").onclick = () => exportProject(p.id, "md");
   if ($("backupOne")) $("backupOne").onclick = async () => download(`${safeName(p.name)}-backup-${nowIso().slice(0, 10)}.json`, JSON.stringify({ app: "foundation-builder", version: 1, projects: [await Store.get(p.id)] }, null, 2), "application/json");
 }
-const projectHead = (p) => `
-    <div class="page-head">
-      <div><h1>${esc(p.name)}</h1><p class="sub"><span class="pill ${stageOf(p).tone}">${esc(stageOf(p).label)}</span> <span class="muted">Last edited ${editedBy(p)}</span></p></div>
-      <span class="spacer"></span>
-      <a class="btn" href="#/p/${p.id}/intake">${icon("pencil")} Client's answers</a>
-      <span class="menu"><button type="button" class="btn icon-btn" data-pop="moreMenu" title="More">${icon("more")}</button>
-        <div class="popover right" id="moreMenu"><div class="pop-list">
-          <button type="button" id="exportDocx">${icon("download")} Whole foundation (Word, internal)</button>
-          <button type="button" id="exportMd">${icon("download")} Whole foundation (Markdown)</button>
-          <button type="button" id="backupOne">${icon("download")} Back up this client (file)</button>
-        </div></div></span>
-      <a class="btn ${stageOf(p).key === "ready" ? "primary" : ""}" href="#/p/${p.id}/client">${icon("file")} Client document</a>
-    </div>
-    <p class="team-line" data-team-line>${teamLine()}</p>`;
+/** The same header on every page of a client: way back, client name (click to switch client), where it stands. */
+async function projectHead(p, sub) {
+  const all = (await Store.all()).sort((a, b) => a.name.localeCompare(b.name));
+  const st = stageOf(p);
+  return `
+    <header class="client-head">
+      <div class="client-top">
+        <a class="back-link" href="#/">${icon("back")} All clients</a>
+        <span class="spacer"></span>
+        <span class="team-line" data-team-line>${teamLine()}</span>
+      </div>
+      <div class="client-title">
+        <span class="switch">
+          <h1><button type="button" class="ghost switch-btn" data-pop="clientPop" title="Switch to another client">${esc(p.name)} ${icon("chevron")}</button></h1>
+          <div class="popover" id="clientPop">
+            <div class="pop-search">${icon("search")}<input type="text" placeholder="Jump to a client…" id="clientFilter"></div>
+            <div class="pop-list">${all.map((c) => `<a href="#/p/${c.id}${sub ? "/" + sub : ""}" data-name="${esc(c.name.toLowerCase())}" class="${c.id === p.id ? "current" : ""}"><span>${esc(c.name)}</span><span class="muted small">${esc(stageOf(c).label)}</span></a>`).join("")}</div>
+          </div>
+        </span>
+        <span class="pill ${st.tone}">${esc(st.label)}</span>
+        <span class="muted small">Last edited ${editedBy(p)}</span>
+        <span class="spacer"></span>
+        <span class="menu"><button type="button" class="btn small-btn" data-pop="moreMenu">${icon("download")} Download</button>
+          <div class="popover right" id="moreMenu"><div class="pop-list">
+            <button type="button" id="exportDocx">${icon("download")} Whole foundation (Word, internal)</button>
+            <button type="button" id="exportMd">${icon("download")} Whole foundation (Markdown)</button>
+            <button type="button" id="backupOne">${icon("download")} Back up this client (file)</button>
+          </div></div></span>
+      </div>
+    </header>`;
+}
 
 async function loadProject(id) {
   const p = await Store.get(id);
@@ -2209,8 +2221,7 @@ async function viewProject(id, stepId) {
   h(`
     ${sNow.practice ? `<div class="notice warn"><b>Practice mode is on.</b> Nothing is sent to Claude, so steps get placeholder text. Add your API key in <a href="#/settings">Settings</a> to build for real.</div>` : ""}
     ${!sNow.practice && !sNow.apiKey ? `<div class="notice warn"><b>No API key yet.</b> Add it in <a href="#/settings">Settings</a> to generate this foundation.</div>` : ""}
-    ${await crumbs(p, SHORT[step.id], step.id)}
-    ${projectHead(p)}
+    ${await projectHead(p, step.id)}
     ${nextBarHtml(nextAction(p))}
     <div class="project">
       ${railHtml(p, step.id)}
@@ -2391,18 +2402,18 @@ async function viewApproval(id) {
   const niche = p.steps.niche;
   const opts = nicheOptions(niche);
   const a = p.approval || {};
+  const alreadyBuilt = builtUnapproved(p);
   const builtAfter = BUILD.filter((sid) => hasOutput(p.steps[sid]));
   const preIdx = a.approvedAt ? (opts?.options || []).findIndex((o) => o.problem === a.problem && o.avatar === a.avatar) : (opts ? opts.recommended - 1 : -1);
   h(`
-    ${await crumbs(p, "Client's choice", "approval")}
-    ${projectHead(p)}
-    ${nextBarHtml(nextAction(p))}
+    ${await projectHead(p, "approval")}
+    ${approved(p) || job || !hasOutput(niche) ? nextBarHtml(nextAction(p)) : ""}
     <div class="project">
       ${railHtml(p, "approval")}
       <section class="main">
         <div class="panel step">
-          <div class="step-head"><div><div class="eyebrow">Client approval · the only one</div><h2>The client's micro-niche</h2>
-            <p class="muted small hint">The problem they will solve and the person they will serve. Once the client confirms it, everything else is built without further approvals.</p></div></div>
+          <div class="step-head"><div><div class="eyebrow">Step 2 · Client approval</div><h2>Which micro-niche did the client choose?</h2>
+            <p class="muted small hint">${alreadyBuilt ? "This foundation was written before the client's choice was noted. Write it here, and the client document is next." : "Ask the client, then write their choice here. Everything else is built on it. This is the only approval you need."}</p></div></div>
           ${!hasOutput(niche) ? `<div class="empty slim">${icon("lock", "big")}<h3>Research first</h3><p class="muted">The options come from the micro-niche research.</p><a class="btn" href="#/p/${id}/niche">Go to Micro-niche</a></div>` : `
           <div id="approvedCard" class="approved-card" style="${a.approvedAt ? "" : "display:none"}">
             <div class="ok-badge">${icon("check")} Approved by the client</div>
@@ -2424,8 +2435,8 @@ async function viewApproval(id) {
               </label>`).join("")}
               <label class="option ${preIdx === -1 && a.problem ? "selected" : ""}"><input type="radio" name="opt" value="custom" ${preIdx === -1 && a.problem ? "checked" : ""}>
                 <div class="option-top"><span class="num">${icon("pencil")}</span></div><h4>Something else</h4><p class="muted small">The client wants a variation. Write it below.</p></label>
-            </div>` : `<p class="muted">Write down the micro-niche the client chose (see the options in <a href="#/p/${id}/niche">Micro-niche</a>).</p>`}
-            <h3 class="h3">${opts ? "2. Record what the client chose" : "The client's choice"}</h3>
+            </div>` : `<p class="muted small">The options are in the research at the bottom of this page.</p>`}
+            ${opts ? '<h3 class="h3">2. Write what the client chose</h3>' : ""}
             <div class="grid2">
               <div><label class="q" for="apProblem">The problem they will solve</label><textarea id="apProblem" rows="3">${esc(a.problem || (opts && preIdx >= 0 ? opts.options[preIdx].problem : ""))}</textarea></div>
               <div><label class="q" for="apAvatar">The person they will serve</label><textarea id="apAvatar" rows="3">${esc(a.avatar || (opts && preIdx >= 0 ? opts.options[preIdx].avatar : ""))}</textarea></div>
@@ -2433,14 +2444,17 @@ async function viewApproval(id) {
             <label class="q" for="apNote">Client's comments (optional)</label>
             <textarea id="apNote" rows="2" placeholder="e.g. 'Prefers to work with working mothers only. Wants online, not in person.'">${esc(a.note || "")}</textarea>
             <div class="row" style="margin-top:16px">
-              <button type="submit" class="primary" ${job ? "disabled" : ""}>${icon("check")} Client approved: build everything else</button>
-              <button type="button" id="saveOnly">Save without building</button>
+              ${alreadyBuilt ? `<button type="submit" class="primary">${icon("check")} Save the client's choice</button>
+              <button type="button" id="saveRebuild" ${job ? "disabled" : ""}>${icon("refresh")} Save and write everything again</button>`
+              : `<button type="submit" class="primary" ${job ? "disabled" : ""}>${icon("check")} Client approved: build everything else</button>
+              <button type="button" id="saveOnly">Save without building</button>`}
               ${a.approvedAt ? `<button type="button" id="cancelChange" class="ghost">Cancel</button>` : ""}
             </div>
+            ${alreadyBuilt ? '<p class="muted small">Write everything again only if the client chose something different from what the steps were written for.</p>' : ""}
             ${job ? `<p class="muted small">Something is generating right now; you can save and build when it finishes.</p>` : ""}
           </form>`}
         </div>
-        ${hasOutput(niche) ? `<details class="panel reason"><summary>Read the full micro-niche research</summary><div class="doc">${md(visibleText(niche.output))}</div></details>` : ""}
+        ${hasOutput(niche) ? `<details class="panel reason" ${!opts && !a.approvedAt ? "open" : ""}><summary>Read the full micro-niche research</summary><div class="doc">${md(visibleText(niche.output))}</div></details>` : ""}
       </section>
     </div>`);
   wireProjectChrome(p);
@@ -2457,13 +2471,14 @@ async function viewApproval(id) {
   };
   if ($("changeChoice")) $("changeChoice").onclick = () => { $("approvedCard").style.display = "none"; $("choiceForm").style.display = ""; };
   if ($("cancelChange")) $("cancelChange").onclick = () => route();
-  const save = async (build) => {
+  const save = async (build, rebuildAll = false) => {
     const problem = $("apProblem").value.trim(), avatar = $("apAvatar").value.trim();
     if (!problem || !avatar) { alert("Write both the problem and the person the client chose."); (problem ? $("apAvatar") : $("apProblem")).focus(); return; }
     const sel = document.querySelector("input[name=opt]:checked")?.value;
     const label = opts && sel && sel !== "custom" ? opts.options[Number(sel)].label || "" : "";
     const changed = !a.approvedAt || a.problem !== problem || a.avatar !== avatar || (a.note || "") !== $("apNote").value.trim();
-    const fresh = await updateProject(id, (x) => { x.approval = { problem, avatar, label, note: $("apNote").value.trim(), approvedAt: changed ? nowIso() : a.approvedAt, at: nowIso(), by: Team.me() }; });
+    const fresh = await updateProject(id, (x) => { x.approval = { problem, avatar, label, note: $("apNote").value.trim(), approvedAt: changed ? nowIso() : a.approvedAt, at: nowIso(), by: Team.me(), ...((alreadyBuilt && !build) || (!changed && a.matchesBuilt) ? { matchesBuilt: true } : {}) }; });
+    if (rebuildAll) return runSteps(id, [...BUILD]);
     if (!build) { notice("Saved"); route(); return; }
     let todo = BUILD.filter((sid) => !hasOutput(fresh.steps[sid]));
     if (builtAfter.length && changed) {
@@ -2472,8 +2487,9 @@ async function viewApproval(id) {
     if (!todo.length) { notice("Saved"); location.hash = `#/p/${id}/positioning`; return; }
     runSteps(id, todo);
   };
-  $("choiceForm").onsubmit = (e) => { e.preventDefault(); save(true); };
-  $("saveOnly").onclick = () => save(false);
+  $("choiceForm").onsubmit = (e) => { e.preventDefault(); save(!alreadyBuilt); };
+  if ($("saveOnly")) $("saveOnly").onclick = () => save(false);
+  if ($("saveRebuild")) $("saveRebuild").onclick = () => { if (confirm(`Write all ${BUILD.length} steps again for the client's choice? The current versions are kept under earlier versions.`)) save(true, true); };
 }
 
 // ============================================================ client document: Part 1 business foundation (2 pages) + ad scripts + VSL scripts
@@ -2808,6 +2824,13 @@ function printPages(title, body) {
 (() => { const s = document.createElement("style"); s.textContent = DOC_CSS; document.head.appendChild(s); })();
 
 let docTab = "plan";
+/** Shrinks the A4 preview to the space it has, so the page never needs scrolling sideways. */
+function fitPaper() {
+  const el = $("paper"); if (!el) return;
+  const cs = getComputedStyle(el), room = el.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  el.style.setProperty("--fit", Math.min(1, room / 794).toFixed(3)); // A4 is 794px wide on screen
+}
+window.addEventListener("resize", fitPaper);
 async function viewClientDoc(id) {
   const p = await loadProject(id);
   if (!p) return notFound();
@@ -2821,10 +2844,11 @@ async function viewClientDoc(id) {
   const cur = tabs.find((t) => t.id === docTab);
   const curExt = exts.find((x) => x.id === docTab);
   h(`
-    ${await crumbs(p, "Client document", "client")}
-    ${projectHead(p)}
-    <div class="doc-layout">
-      <aside class="doc-side">
+    ${await projectHead(p, "client")}
+    <div class="project">
+      ${railHtml(p, "client")}
+      <section class="doc-main">
+      <div class="doc-side">
         <div class="panel">
           <div class="eyebrow">For the client</div>
           <h3 class="h3">Foundation + scripts</h3>
@@ -2845,8 +2869,7 @@ async function viewClientDoc(id) {
           <p class="muted small">The diagnosis, research, scores, sources and every change you asked for. Keep it for when a client asks how we reached a decision.</p>
           <div class="btn-pair"><button id="pdfRs">${icon("download")} PDF</button><button id="docxRs">${icon("download")} Word</button></div>
         </div>
-      </aside>
-      <section class="doc-main">
+      </div>
         <div class="tabs">${tabs.map((t) => `<button type="button" data-tab="${t.id}" class="${t.id === docTab ? "active" : ""}">${esc(t.title)}${t.state !== "ok" ? `<i class="tdot ${t.state}"></i>` : ""}</button>`).join("")}
           <span class="spacer"></span>
           ${(docTab === "plan" ? d.plan?.data : curExt?.sec?.text) && !running ? `<button type="button" id="editDoc">${icon("pencil")} Edit</button>${!busy && !missingSteps.length ? `<button type="button" id="redoDoc" title="Write this part again">${icon("refresh")} Rewrite</button>` : ""}` : ""}
@@ -2860,6 +2883,7 @@ async function viewClientDoc(id) {
       </section>
     </div>`);
   wireProjectChrome(p);
+  fitPaper();
   document.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => { docTab = b.dataset.tab; route(); });
   document.querySelectorAll("[data-inc]").forEach((c) => c.onchange = async () => { await updateProject(id, (x) => { x.doc ??= {}; x.doc.include ??= {}; x.doc.include[c.dataset.inc] = c.checked; }); route(); });
   if ($("buildCd")) $("buildCd").onclick = async () => {
