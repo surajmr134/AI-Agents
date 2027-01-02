@@ -3362,7 +3362,7 @@ function pageDashboard() {
   const cash = (k) => receivedIn(k, g);
   const outstanding = sum(clientPays(), (p) => paymentOutstanding(p));
   // plans + stages
-  const plans = (S.plans || []).map((p) => ({ name: p.name, n: live.filter((c) => c.plan === p.name).length, v: sum(live.filter((c) => c.plan === p.name), "contractValue") }));
+  const plans = (S.plans || []).map((p) => ({ name: p.name, n: live.filter((c) => c.plan === p.name).length, v: sum(live.filter((c) => c.plan === p.name), contractOf) }));
   const stageCounts = {}; const stuckBy = {};
   live.forEach((c) => { const m = currentMilestone(clientMilestones(DB, c.id)); const n = m ? m.stage : "All steps done"; stageCounts[n] = (stageCounts[n] || 0) + 1; if (stuckInfo(DB, c, TODAY, S)) stuckBy[n] = (stuckBy[n] || 0) + 1; });
   const stageOrder = (S.stages || []).map((s) => s.name).concat(Object.keys(stageCounts).filter((n) => !(S.stages || []).some((s) => s.name === n)));
@@ -3420,7 +3420,7 @@ function pageDashboard() {
     ${dgroup("rev", "Our revenue") && ""}${dtile("rev", "due", "Fees due", fmtMoney(booked(sel), true), change(booked(sel), booked(prevK)) + " vs prev", "", () => revenueDetail("due"), "location.hash='#/payments'")}
     ${dtile("rev", "received", "Received", fmtMoney(cash(sel), true), change(cash(sel), cash(prevK)) + " vs prev", "", () => revenueDetail("received"), "location.hash='#/payments'")}
     ${dtile("rev", "outstanding", "Outstanding (all time)", fmtMoney(outstanding, true), `${overdue.length} overdue`, "", () => revenueDetail("outstanding"), "location.hash='#/payments'")}
-    ${dtile("rev", "contract", "Live contract value", fmtMoney(sum(live, "contractValue"), true), `${live.length} live clients`, "", () => revenueDetail("contract"))}
+    ${dtile("rev", "contract", "Live contract value", fmtMoney(sum(live, contractOf), true), `${live.length} live clients`, "", () => revenueDetail("contract"))}
   </div>
   <h3 style="margin:20px 0 8px">Client results, all clients</h3>
   ${metricTiles(perf, PERF_METRICS, ["adSpend", "leads", "cpl", "sales", "revenue", "cash", "roas"], "Client results")}
@@ -3612,7 +3612,7 @@ function pageClients() {
   list = sortRows(list, st, {
     name: (c) => String(c.name).toLowerCase(), plan: (c) => c.plan || "", status: (c) => lifecycle(c, TODAY, S), stage: (c) => info.get(c.id).prog,
     lead: (c) => accountLead(c).phase + accountLead(c).people.join(), ends: (c) => info.get(c.id).left, budget: (c) => { const b = info.get(c.id).b; return b && b.daysLeft !== null ? b.daysLeft : null; },
-    call: (c) => { const x = info.get(c.id).lastCall; return x ? normDate(x.date) : null; }, paid: (c) => num(c.contractValue) ? info.get(c.id).paid / num(c.contractValue) : null,
+    call: (c) => { const x = info.get(c.id).lastCall; return x ? normDate(x.date) : null; }, paid: (c) => contractOf(c) ? info.get(c.id).paid / contractOf(c) : null,
   });
   list.sort((a, b) => isInternal(b) - isInternal(a)); // HT Syndicate's own entry stays on top
   const { rows, pager } = pageSlice("clients", list);
@@ -3628,7 +3628,7 @@ function pageClients() {
     ${f.q || f.plan || f.lc || f.lead ? `<button class="sm" onclick="UI.filters={view:UI.filters.view};rerender()">${ic("x")}Clear</button>` : ""}</div>
   <div class="tbl-wrap"><table class="t clients-t"><thead><tr>${th("name", "Client")}${th("status", "Plan · status")}${th("stage", "Stage", "", -1)}${th("lead", "Lead now")}${th("ends", "Plan ends")}${th("budget", "Meta budget", "n")}${th("call", "Last review", "", -1)}${th("paid", "Paid", "n", -1)}</tr></thead><tbody>
   ${rows.length ? rows.map((c) => {
-    const x = info.get(c.id), b = x.b, left = x.left, lastCall = x.lastCall, cv = num(c.contractValue);
+    const x = info.get(c.id), b = x.b, left = x.left, lastCall = x.lastCall, cv = contractOf(c);
     return `<tr class="click" onclick="location.hash='#/client/${h(c.id)}'"><td><b>${h(c.name)}</b>${c.business ? `<div class="muted small">${h(c.business)}</div>` : ""}</td>
       <td><span class="badge navy">${h(c.plan || "–")}</span><div style="margin-top:4px">${lcBadge(c)}</div></td><td style="min-width:190px">${stageCell(c)}</td><td>${leadChips(c)}</td>
       <td>${c.endDate ? fmtDate(c.endDate) + `<div class="small ${left !== null && left <= S.renewalDays ? "down" : "muted"}">${left >= 0 ? left + " days left" : -left + " days ago"}</div>` : `<span class="muted small">${planOf(S, c.plan).startsAt === "first_lead" && !c.firstLeadDate ? "starts at first lead" : "–"}</span>`}</td>
@@ -3740,7 +3740,7 @@ function clientOverview(c) {
   <div class="tiles">
     ${tile("Current stage", m ? h(m.stage) : "All done", m ? `${sinceStage ? daysBetween(normDate(sinceStage), TODAY) + " days at this stage · " : ""}${m.dueDate ? "due " + fmtDate(m.dueDate) : "ongoing"}` : "", st ? "alert" : "", "UI.clientTab='milestones';rerender()")}
     ${tile("Plan ends", c.endDate ? fmtDate(c.endDate) : "–", c.endDate ? (daysBetween(TODAY, c.endDate) >= 0 ? daysBetween(TODAY, c.endDate) + " days left" : "ended") : "")}
-    ${tile("Paid / contract", fmtMoney(sum(pays, "paidAmount"), true) + " / " + fmtMoney(num(c.contractValue), true), sum(pays, (p) => paymentOutstanding(p)) ? fmtMoney(sum(pays, (p) => paymentOutstanding(p))) + " outstanding" : "nothing outstanding", "", "UI.clientTab='payments';rerender()")}
+    ${tile("Paid / contract", fmtMoney(sum(pays, "paidAmount"), true) + " / " + fmtMoney(contractOf(c), true), sum(pays, (p) => paymentOutstanding(p)) ? fmtMoney(sum(pays, (p) => paymentOutstanding(p))) + " outstanding" : "nothing outstanding", "", "UI.clientTab='payments';rerender()")}
     ${tile("Meta budget left", b ? fmtMoney(b.remaining, true) : "–", b ? (b.daysLeft === null ? "no recent spend" : "~" + Math.floor(b.daysLeft) + " days at current spend") : "no top-ups logged", b && b.daysLeft !== null && b.daysLeft <= S.budgetDaysWarn ? "alert" : "", "UI.clientTab='budget';rerender()")}
     ${tile("Last review call", calls[0] ? fmtDate(calls[0].date) : "none", calls[0] ? callBadge(calls[0].status) : "", "", "UI.clientTab='calls';rerender()")}
     ${tile("Open action items", acts.length, "", "", "UI.clientTab='calls';rerender()")}
@@ -4059,6 +4059,8 @@ function editBudget(cid, id) {
 }
 
 const FEE_KINDS = ["new", "renewal", "upgrade", "instalment"];
+// What the client signed up for. When the contract value was left blank, it is the total of their program fees.
+function contractOf(c) { return num(c.contractValue) || sum(byClient(DB, "payments", c.id).filter((p) => FEE_KINDS.includes(p.kind)), "amount"); }
 // Program of a charge: the client's plan for fee rows, otherwise what the charge is for.
 function paymentProgram(p) {
   const c = clientById(p.clientId) || {};
@@ -4078,7 +4080,7 @@ function paymentRows(pays, showClient) {
 }
 function clientPayments(c) {
   const pays = byClient(DB, "payments", c.id).sort((a, b) => (normDate(a.dueDate) < normDate(b.dueDate) ? 1 : -1));
-  return `<div class="tiles">${tile("Contract value", fmtMoney(num(c.contractValue)))}${tile("Total fee", fmtMoney(sum(pays, "amount")))}${tile("Received", fmtMoney(sum(pays, "paidAmount")))}${tile("Still due", fmtMoney(sum(pays, (p) => paymentOutstanding(p))), "", sum(pays, (p) => paymentOutstanding(p)) ? "warnt" : "")}</div>
+  return `<div class="tiles">${tile("Contract value", fmtMoney(contractOf(c)))}${tile("Total fee", fmtMoney(sum(pays, "amount")))}${tile("Received", fmtMoney(sum(pays, "paidAmount")))}${tile("Still due", fmtMoney(sum(pays, (p) => paymentOutstanding(p))), "", sum(pays, (p) => paymentOutstanding(p)) ? "warnt" : "")}</div>
   <div class="section"><h2>Payments to ${h(S.agencyName)}</h2><button class="primary sm" onclick="editPayment('${h(c.id)}')">+ Add payment</button></div>${paymentRows(pays, false)}`;
 }
 const SLOT_ROWS = 4;
@@ -4129,7 +4131,7 @@ function renewClient(id) {
     const end = v.endDate || termEnd(v.from, plan.termDays);
     const amount = v.amount === "" ? num(plan.price) : num(v.amount);
     const kind = v.plan !== c.plan ? "upgrade" : "renewal";
-    await save("clients", Object.assign({}, c, { plan: v.plan, endDate: end, status: "active", contractValue: num(c.contractValue) + amount, notes: (c.notes ? c.notes + "\n" : "") + `${TODAY}: ${kind} to ${v.plan}, ${fmtDate(v.from)} to ${fmtDate(end)}` }));
+    await save("clients", Object.assign({}, c, { plan: v.plan, endDate: end, status: "active", contractValue: contractOf(c) + amount, notes: (c.notes ? c.notes + "\n" : "") + `${TODAY}: ${kind} to ${v.plan}, ${fmtDate(v.from)} to ${fmtDate(end)}` }));
     if (amount > 0 && !canSave("payments")) return toast(`Renewed until ${fmtDate(end)}. Ask Accounts to add the ${fmtMoney(amount)} fee: your login can't add payments.`);
     if (amount > 0) await save("payments", { id: uid("p"), clientId: c.id, kind, description: `${v.plan} ${kind}`, amount, dueDate: v.from, paidAmount: "", paidDate: "", method: "", notes: "" });
     toast("Renewed until " + fmtDate(end));
@@ -6168,8 +6170,8 @@ function revenueDetail(kind, pays) {
       { label: "Client", f: (r) => cl(r.id) }, { label: "Charges", n: 1, f: (r) => r.n }, { label: "Overdue", n: 1, f: (r) => r.late ? `<b class="down">${fmtMoney(r.late)}</b>` : '<span class="muted">–</span>' },
       { label: "Outstanding", n: 1, f: (r) => `<b>${fmtMoney(r.amt)}</b>` }, { label: "", f: (r) => { const c = clientById(r.id); return c ? waBtn(c.phone, `Hi ${c.name.split(" ")[0]}, a gentle reminder that ${fmtMoney(r.amt)} is pending with ${S.agencyName}. Please share the payment today.`) : ""; } }]);
   }
-  const live = liveClients().slice().sort((a, b) => num(b.contractValue) - num(a.contractValue));
-  return `<div class="dd-big">${fmtMoney(sum(live, "contractValue"))}</div><p class="dd-note">${live.length} live clients</p>` + ddClients(live, [{ label: "Contract", n: 1, f: (c) => num(c.contractValue) ? `<b>${fmtMoney(num(c.contractValue))}</b>` : '<span class="muted">not set</span>' }]);
+  const live = liveClients().slice().sort((a, b) => contractOf(b) - contractOf(a));
+  return `<div class="dd-big">${fmtMoney(sum(live, contractOf))}</div><p class="dd-note">${live.length} live clients</p>` + ddClients(live, [{ label: "Contract", n: 1, f: (c) => contractOf(c) ? `<b>${fmtMoney(contractOf(c))}</b>` : '<span class="muted">not set</span>' }]);
 }
 async function liveRefresh() {
   if (!isSheet() || needsLogin() || document.visibilityState !== "visible" || SYNC.q.length || SYNC.busy || document.querySelector(".modal-bg")) return;
