@@ -1078,18 +1078,21 @@ async function fetchFormResponses(url, key) {
   return data;
 }
 
-/** All form responses: the 4-part questionnaire through the Delivery Tracker (parts already merged per client), and the
- * original single form through its own sync script when that is connected. One source failing doesn't stop the other. */
+/** All form responses: through the Delivery Tracker's script (the onboarding form, plus the 4-part version merged per client),
+ * and through the form's own sync script in browsers that still have it. The same response can come from both: it counts once.
+ * One source failing doesn't stop the other. */
 async function allFormResponses() {
   const s = settings(); const out = []; const errors = []; let unmatched = [];
   if (Team.conn()) {
-    try { const d = await Team.api("formResponses"); out.push(...(d.responses || [])); unmatched = d.unmatched || []; }
-    catch (e) { errors.push(/unknown action/i.test(e.message) ? "The Delivery Tracker's Google script needs updating before the 4-part questionnaire can be read." : e.message); }
+    try { const d = await Team.api("formResponses"); out.push(...(d.responses || [])); unmatched = d.unmatched || [];
+      // Script versions before 19 leave the onboarding form out without saying so.
+      if (!d.mainForm && !oldFormSyncOn()) errors.push("New onboarding form answers can't arrive here yet: the Delivery Tracker's Google script needs its latest version (19)."); }
+    catch (e) { errors.push(/unknown action/i.test(e.message) ? "The Delivery Tracker's Google script needs updating before form answers can be read." : e.message); }
   }
   if (oldFormSyncOn()) {
     try { out.push(...((await fetchFormResponses(s.formSyncUrl, s.formSyncKey)).responses || [])); } catch (e) { errors.push(e.message); }
   }
-  return { responses: out, unmatched, errors };
+  return { responses: [...new Map(out.map((r) => [r?.id, r])).values()], unmatched, errors };
 }
 let syncing = null; let lastSync = null;
 /** Pulls form responses: new ones become clients, edited ones update that client's intake. */
