@@ -21,7 +21,7 @@ const STEPS = [
   { id: "diagnosis", title: "0. Client diagnosis", file: "01-diagnosis.md", maxSearches: 0,
     task: "Diagnose this client following the framework. Be blunt: the owner needs the truth, not a compliment." },
   { id: "niche", title: "1. Micro-niche", file: "02-micro-niche.md", maxSearches: 20,
-    task: "Run the full micro-niche process for this client: categories → subcategories (specific issues) → 6-point scoring with inverse competition → top 3 → one recommendation. Research the market before scoring severity, awareness, competition and paying capacity." },
+    task: "Run the full micro-niche process for this client: categories → subcategories (specific issues) → 6-point scoring with inverse competition → top 3 → one recommendation. Research the market before scoring severity, awareness, competition and paying capacity. End the document with the niche-options block exactly as the framework shows, with nothing after it: the tool shows those 3 options as the cards the client picks from." },
   { id: "positioning", title: "2. Positioning", file: "03-positioning.md", maxSearches: 15,
     task: "Build the 7-petal 'me only' positioning for the chosen micro-niche. Research competitors and the outcomes/timeframes they promise before writing petal 4. Aim for all six petals combined." },
   { id: "avatar", title: "3. Customer avatar (PQFRR)", file: "04-avatar.md", maxSearches: 25,
@@ -83,16 +83,26 @@ if (getSettings().apiKey && getSettings().practice) saveSettings({ practice: fal
 
 /** True when a step holds a usable output. Practice placeholders only count while Practice mode is on. */
 // The micro-niche step ends with a machine-readable block of its top 3 options (shown as cards, hidden in the text).
-const NICHE_BLOCK = /```niche-options\s*([\s\S]*?)```\s*$/;
-const visibleText = (t) => String(t || "").trim().replace(NICHE_BLOCK, "").trim();
+// It is found wherever it sits (a closing line after it no longer hides the options), and a ```json block with the same
+// shape counts too.
+const NICHE_BLOCK_ALL = /```(?:niche-options|json)[^\n]*\n([\s\S]*?)```/g;
+const nicheBlocks = (t) => [...String(t || "").matchAll(NICHE_BLOCK_ALL)].filter((m) => /^```niche-options/.test(m[0]) || (/"options"\s*:/.test(m[1]) && /"problem"\s*:/.test(m[1])));
+const visibleText = (t) => { let s = String(t || "").trim(); for (const m of nicheBlocks(s)) s = s.replace(m[0], ""); return s.trim(); };
+/** What the micro-niche step's options block holds: null when there is no readable block, { options: [] } when the research gave none. */
+function readNicheBlock(st) {
+  const blocks = nicheBlocks(st?.output);
+  for (const m of blocks.reverse()) {
+    let j = null;
+    try { j = JSON.parse(m[1]); } catch { try { j = JSON.parse(m[1].replace(/,\s*([\]}])/g, "$1")); } catch { continue; } }
+    if (!j || !Array.isArray(j.options)) continue;
+    const options = j.options.filter((o) => o && (o.problem || o.label)).slice(0, 5);
+    return { recommended: Math.min(Math.max(Number(j.recommended) || 1, 1), Math.max(options.length, 1)), options };
+  }
+  return null;
+}
 function nicheOptions(st) {
-  const m = NICHE_BLOCK.exec(String(st?.output || "").trim());
-  if (!m) return null;
-  try {
-    const j = JSON.parse(m[1]);
-    const options = (j.options || []).filter((o) => o && (o.problem || o.label)).slice(0, 5);
-    return options.length ? { recommended: Number(j.recommended) || 1, options } : null;
-  } catch { return null; }
+  const r = readNicheBlock(st);
+  return r && r.options.length ? r : null;
 }
 function hasOutput(st) {
   return !!st?.output?.trim() && (st.model !== "practice" || settings().practice);
@@ -326,7 +336,14 @@ function notice(text) {
 const norm = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 // Which section a question belongs to, including the wording older forms used (oldTitles).
 const SECTION_OF = new Map(QUESTIONNAIRE.sections.flatMap((s) => s.questions.flatMap((q) => [q.title, ...(q.oldTitles || [])].map((t) => [norm(t), s.title]))));
-function parseCsv(text) {
+/** The separator a pasted or downloaded table uses: tabs (pasted straight from Google Sheets or Excel), semicolons (some Excel setups) or commas. */
+function csvDelimiter(text) {
+  const line = String(text).split(/\r?\n/).find((l) => l.trim()) || "";
+  const count = (ch) => line.split(ch).length - 1;
+  const tabs = count("\t"), semis = count(";"), commas = count(",");
+  return tabs > 0 && tabs >= commas ? "\t" : semis > commas ? ";" : ",";
+}
+function parseCsv(text, sep = csvDelimiter(text)) {
   const rows = []; let row = []; let cell = ""; let q = false;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
@@ -334,7 +351,7 @@ function parseCsv(text) {
       if (c === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; }
       else cell += c;
     } else if (c === '"') q = true;
-    else if (c === ",") { row.push(cell); cell = ""; }
+    else if (c === sep) { row.push(cell); cell = ""; }
     else if (c === "\n" || c === "\r") {
       if (c === "\r" && text[i + 1] === "\n") i++;
       row.push(cell); rows.push(row); row = []; cell = "";
@@ -343,18 +360,73 @@ function parseCsv(text) {
   if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
   return rows.filter((r) => r.some((c) => c.trim() !== ""));
 }
+/** True when a cell holds one of our questions (the questionnaire's wording, an older wording, or the Google Form's small sub-question). */
+const isKnownQuestion = (cell) => { const t = norm(String(cell).replace(/^\s*q?\s*\d+(\.\d+)?[a-z]?[.):]?\s+/i, "")); return t.length > 3 && (SECTION_OF.has(t) || BIG_OF.has(t)); };
+const FEW_ANSWERS = 10; // fewer answers than this means the wrong file or the wrong row
+const QUESTION_HEAD = /^(question|questions|question text|form question|our question)$/i;
+const ANSWER_HEAD = /^(answer|answers|response|responses|client answer|client's answer|clients answer|your answer|reply|value)$/i;
+const SKIP_HEAD = /^(timestamp|submitted at|status|q ?no\.?|q\.? ?no\.?|question no\.?|#|no\.?|sr\.? ?no\.?)$/i;
+/**
+ * Reads a CSV of onboarding answers in either shape:
+ * - one client per row (the Google Form's responses sheet): the header row holds the questions;
+ * - one question per row (a sheet with Question and Answer columns, e.g. Section | Q No. | Topic | Question | Answer | Status):
+ *   the whole file is one client.
+ * Title lines above the table are skipped, and the Google Form's small sub-questions are put back under the original question.
+ */
 function csvToResponses(text) {
   const rows = parseCsv(String(text).replace(/^﻿/, ""));
-  if (rows.length < 2) throw new Error("The CSV needs a header row and at least one response row.");
-  const [header, ...data] = rows;
-  const sectionOf = SECTION_OF;
+  if (!rows.length) throw new Error("This CSV is empty. In Google Sheets use File → Download → Comma-separated values (.csv).");
+  if (rows.length === 1 && rows[0].length === 1) throw new Error("This doesn't look like a CSV table (only one cell was found). Download the sheet as .csv, or paste the rows straight from the sheet.");
+  const cell = (r, c) => String(r?.[c] ?? "").trim();
+  const top = rows.slice(0, 30);
+  // 1. One question per row, with a header row naming the Question and Answer columns.
+  let hi = top.findIndex((r) => r.some((x) => QUESTION_HEAD.test(x.trim())) && r.some((x) => ANSWER_HEAD.test(x.trim())));
+  let qCol = -1, aCol = -1, start = 0;
+  if (hi >= 0) {
+    qCol = rows[hi].findIndex((x) => QUESTION_HEAD.test(x.trim())); aCol = rows[hi].findIndex((x) => ANSWER_HEAD.test(x.trim())); start = hi + 1;
+  } else {
+    // 2. One question per row without an Answer header: the column that holds our questions, answers in the column with the most text.
+    const width = Math.max(...rows.map((r) => r.length));
+    const inCol = Array.from({ length: width }, (_, c) => rows.filter((r) => isKnownQuestion(cell(r, c))).length);
+    const bestCol = inCol.indexOf(Math.max(...inCol));
+    const inRow = Math.max(...top.map((r) => r.filter(isKnownQuestion).length));
+    if (inCol[bestCol] >= 3 && inCol[bestCol] > inRow) {
+      qCol = bestCol;
+      const headRow = top.findIndex((r) => QUESTION_HEAD.test(cell(r, qCol)));
+      start = headRow >= 0 ? headRow + 1 : 0;
+      const body = rows.slice(start).filter((r) => isKnownQuestion(cell(r, qCol)));
+      let most = -1;
+      for (let c = 0; c < width; c++) {
+        if (c === qCol || (headRow >= 0 && SKIP_HEAD.test(cell(rows[headRow], c)))) continue;
+        const vals = body.map((r) => cell(r, c)).filter(Boolean);
+        const distinct = new Set(vals).size; // a status column repeats a few words ("Answered", "Left blank")
+        const score = vals.reduce((n, v) => n + v.length, 0) * (vals.length && distinct / vals.length > 0.3 ? 1 : 0.1);
+        if (score > most) { most = score; aCol = c; }
+      }
+    }
+  }
+  if (qCol >= 0 && aCol >= 0) {
+    const list = rows.slice(start)
+      .map((r) => ({ question: cell(r, qCol), answer: cell(r, aCol) }))
+      .filter((a) => a.question && a.answer && !QUESTION_HEAD.test(a.question));
+    if (!list.length) throw new Error("Found the Question and Answer columns, but every answer is empty.");
+    const answers = withSections(list);
+    const name = answers.find((a) => /full name|^name$|your name/i.test(a.question))?.answer;
+    return [{ label: name || "Client (one question per row)", answers, layout: "rows" }];
+  }
+  // 3. One client per row: the header is the row that holds the most of our questions (title lines above it are skipped).
+  let head = 0, best = -1;
+  top.forEach((r, i) => { const n = r.filter(isKnownQuestion).length; if (n > best) { best = n; head = i; } });
+  if (best <= 0) head = 0;
+  const header = rows[head], data = rows.slice(head + 1);
+  if (!data.length) throw new Error("The CSV needs a header row and at least one response row.");
   const nameCol = header.findIndex((h) => /full name|^name$/i.test(h.trim()));
   return data.map((r, i) => ({
     label: (nameCol >= 0 && r[nameCol]?.trim()) || `Response ${i + 1}`,
-    answers: header
-      .map((h, c) => ({ question: h.trim(), answer: (r[c] ?? "").trim(), section: sectionOf.get(norm(h)) }))
-      .filter((a) => a.question && a.answer && !/^timestamp$/i.test(a.question))
-      .map((a) => (a.section ? a : { question: a.question, answer: a.answer })),
+    answers: withSections(header
+      .map((h, c) => ({ question: h.trim(), answer: cell(r, c) }))
+      .filter((a) => a.question && a.answer && !/^timestamp$/i.test(a.question))),
+    layout: "columns",
   }));
 }
 // Sections marked "internal" (e.g. "Working with us") are the agency's own intel: shown in the tool, never sent to Claude.
@@ -788,7 +860,8 @@ async function practiceRun(prompt, cb) {
   const title = prompt.instruction.match(/^# Your task now: (.*)$/m)?.[1] ?? "Step";
   const body = `# ${title} (practice output)\n\nThis is placeholder text because **Practice mode** is on in Settings. Turn it off and add your API key to generate the real foundation.\n\n## Example table\n\n| Item | Score |\n|---|---|\n| One | **9** |\n| Two | 7 |\n\n- Bullet with **bold** and _italic_\n- Second bullet\n\n## Open questions & assumptions\n\n- The prompt for this step was ${Math.round((prompt.system.length + prompt.context.length + prompt.instruction.length) / 1000)}k characters long.\n`;
   let out = body;
-  if (/Part 1, the business foundation/.test(prompt.instruction)) out = JSON.stringify({
+  if (/Write only the niche-options block/.test(prompt.instruction)) out = '```niche-options\n' + JSON.stringify({ recommended: 2, options: [1, 2, 3].map((n) => ({ label: `Practice niche ${n}`, problem: `Practice problem ${n}`, avatar: `Practice avatar ${n}`, statement: `I help practice ${n}`, why: `Practice reason ${n}`, score: 50 - n })) }) + '\n```';
+  else if (/Part 1, the business foundation/.test(prompt.instruction)) out = JSON.stringify({
     tagline: "Practice: I help new mothers in Pune get back to their pre-pregnancy energy in 90 days",
     niche: { statement: "Practice: I help first-time mothers in Pune get their energy back after delivery", problem: "Practice problem: low energy and weight gain after pregnancy", avatar: "Practice avatar: first-time mothers, 6-18 months after delivery, working from home",
       why: ["Practice reason: she lived it herself.", "Practice reason: mothers here already ask her for help."], notFor: "Practice: mothers who want a 10-day crash diet." },
@@ -1493,11 +1566,12 @@ async function viewNew() {
         <label class="q">Client name <span class="req">*</span></label><input type="text" name="clientName">
         <div id="csvPane">
           <label class="q">Google Form responses CSV</label>
-          <div class="help">In the Google Sheet linked to the form: File → Download → Comma-separated values (.csv). Choose the file (or paste its contents) and pick the client's row.</div>
+          <div class="help">In the Google Sheet linked to the form: File → Download → Comma-separated values (.csv). Choose the file (or paste its contents) and pick the client's row. A sheet with one question per row (Question and Answer columns) works too: it is read as one client.</div>
           <input type="file" id="csvFile" accept=".csv,text/csv">
           <textarea id="csvText" placeholder="…or paste the CSV here" style="margin-top:8px"></textarea>
           <div class="row" style="margin-top:8px"><button type="button" id="parseCsv">Read CSV</button><select id="csvRow" style="width:auto;display:none"></select></div>
           <div id="csvInfo" class="muted small"></div>
+          <div id="csvPreview" class="small" style="display:none;margin-top:6px"></div>
         </div>
         <div id="docxPane" style="display:none">
           <label class="q">Filled-in onboarding form (Word)</label>
@@ -1540,10 +1614,22 @@ async function viewNew() {
   };
   const info = () => {
     const r = responses[$("csvRow").value];
-    $("csvInfo").textContent = r ? `${r.answers.length} answers found for ${r.label}.` : "";
+    const el = $("csvInfo");
+    el.classList.toggle("warn-text", !!r && r.answers.length < FEW_ANSWERS);
+    if (!r) { el.textContent = ""; return; }
+    const shape = r.layout === "rows" ? "Read as one client, one question per row. " : responses.length > 1 ? `${responses.length} responses in this file; pick the client's row. ` : "";
+    el.textContent = `${shape}${r.answers.length} answers found for ${r.label}.` + (r.answers.length < FEW_ANSWERS ? ` That is too few to build a foundation: check that this is the right file and row. The preview below shows what was read.` : "");
+    $("csvPreview").innerHTML = r.answers.slice(0, 6).map((a) => `<p style="margin:6px 0 0"><b>${esc(a.question)}</b><br>${esc(a.answer.length > 160 ? a.answer.slice(0, 160) + "…" : a.answer)}</p>`).join("") + (r.answers.length > 6 ? `<p class="muted small">…and ${r.answers.length - 6} more.</p>` : "");
+    $("csvPreview").style.display = r.answers.length ? "" : "none";
   };
-  $("csvFile").onchange = async (e) => { const f = e.target.files[0]; if (f) { $("csvText").value = await f.text(); $("parseCsv").click(); } };
+  $("csvFile").onchange = async (e) => {
+    const f = e.target.files[0]; if (!f) return;
+    if (/\.(xlsx|xls|ods|numbers)$/i.test(f.name)) { $("csvText").value = ""; $("csvInfo").textContent = "This is a spreadsheet file, not a CSV. Open it in Google Sheets or Excel and download or save it as .csv, or copy the rows and paste them in the box below."; $("csvInfo").classList.add("warn-text"); return; }
+    if (/\.docx$/i.test(f.name)) { $("csvInfo").textContent = "This is a Word document. Use the “Upload Word document (.docx)” tab above."; $("csvInfo").classList.add("warn-text"); return; }
+    $("csvText").value = await f.text(); $("parseCsv").click();
+  };
   $("parseCsv").onclick = () => {
+    $("csvPreview").style.display = "none";
     try {
       responses = csvToResponses($("csvText").value);
       const sel = $("csvRow");
@@ -1553,7 +1639,7 @@ async function viewNew() {
       sel.onchange = () => { form.clientName.value = responses[sel.value].label; info(); };
       if (!form.clientName.value.trim()) form.clientName.value = responses[sel.value].label;
       info();
-    } catch (err) { $("csvInfo").textContent = err.message; }
+    } catch (err) { $("csvInfo").textContent = err.message; $("csvInfo").classList.add("warn-text"); $("csvRow").style.display = "none"; responses = []; }
   };
   form.onsubmit = async (e) => {
     e.preventDefault();
@@ -1564,6 +1650,7 @@ async function viewNew() {
       const r = responses[$("csvRow").value];
       if (!r) return alert("Read the CSV and pick a response first, or switch to “Fill the questionnaire here”.");
       answers = r.answers;
+      if (answers.length < FEW_ANSWERS && !confirm(`Only ${answers.length} answer${answers.length === 1 ? " was" : "s were"} read from this CSV. Claude can't research a client from so little (it would only say the answers are missing).\n\nCreate the client anyway?`)) return;
     } else if (mode === "docx") {
       if (!docResponse) return alert("Choose the client's Word document (.docx) first.");
       answers = docResponse.answers;
@@ -1691,6 +1778,12 @@ function requireKey() {
 }
 async function runSteps(id, ids, feedback = "") {
   if (!requireKey()) return;
+  // A client with almost no answers (the wrong CSV row, a link instead of answers) only gets "the answers are missing" back.
+  if (ids.some((s) => s === "diagnosis" || s === "niche")) {
+    const p = await Store.get(id);
+    const n = (p?.answers || []).filter((a) => String(a.answer || "").trim() && !isInternalAnswer(a)).length;
+    if (p && n < FEW_ANSWERS && !(p.extraNotes || "").trim() && !confirm(`${p.name} has only ${n} answer${n === 1 ? "" : "s"} to work from, so the research can't find any micro-niches (it will only say the answers are missing).\n\nOpen “Client's answers” to add them, or import the right CSV row. Run the research anyway?`)) { location.hash = `#/p/${id}/intake`; return; }
+  }
   try { await startJob(id, ids, feedback); if (job) job.total = ids.length; const to = `#/p/${id}/${ids[0]}`; if (location.hash === to) route(); else location.hash = to; }
   catch (e) { alert(e.message); }
 }
@@ -1942,11 +2035,48 @@ function approvalMessage(p, opts) {
   const lines = opts.options.map((o, i) => `*Option ${i + 1}: ${o.label}*\nProblem you solve: ${o.problem}\nWho you serve: ${o.avatar}${o.why ? `\nWhy it can work: ${o.why}` : ""}`);
   return `Hi ${first}, we've finished the research for your foundation. Here are the ${opts.options.length} strongest micro-niches for you:\n\n${lines.join("\n\n")}\n\nWe recommend Option ${opts.recommended}. Which one do you want to go with? Reply with the number (or tell us what you'd change), and we'll build everything else on it.`;
 }
+/** Why there are no option cards, and the way to get them. */
+function noOptionsHtml(p, niche, block) {
+  const n = (p.answers || []).filter((x) => String(x.answer || "").trim() && !isInternalAnswer(x)).length;
+  const thin = n < FEW_ANSWERS && !(p.extraNotes || "").trim();
+  if (block || thin) {
+    // The research ran but could not score any niche, almost always because the client's answers were missing.
+    const said = visibleText(niche.output).split(/\n+/).map((l) => l.replace(/[#*_`>]/g, "").trim()).find((l) => l && !/^micro.?niche research/i.test(l)) || "";
+    return `<div class="notice warn"><b>The research gave no micro-niches to choose from.</b> ${thin ? `${esc(p.name)} has only ${n} answer${n === 1 ? "" : "s"} saved, so there was nothing to score.` : ""}${said ? ` It says: “${esc(said.length > 220 ? said.slice(0, 220) + "…" : said)}”` : ""}
+      <div class="row" style="margin-top:10px"><a class="btn" href="#/p/${p.id}/intake">${icon("clipboard")} Check the client's answers</a><button type="button" data-run="diagnosis,niche" ${job ? "disabled" : ""}>${icon("refresh")} Run the research again</button></div></div>
+      <p class="muted small">Add or import the client's answers first, then run the research again: it ends with the 3 options as cards. Or write the client's choice below yourself.</p>`;
+  }
+  return `<div class="notice"><b>This research was written before the options were shown as cards.</b> Pull the top 3 out of it (about a minute, no new research), then pick the client's choice.
+    <div class="row" style="margin-top:10px"><button type="button" class="primary" id="pullOptions" ${job ? "disabled" : ""}>${icon("sparkles")} Get the 3 options from the research</button></div></div>
+    <p class="muted small">Or read the research at the bottom of this page and write the client's choice below.</p>`;
+}
+/** Older micro-niche research has no options block: reads its top 3 into one (no web search) and adds it to the end of the step. */
+async function pullNicheOptions(id) {
+  if (!requireKey()) throw new Error("Add your Anthropic API key in Settings first.");
+  const p = await Store.get(id); const st = p?.steps?.niche;
+  if (!hasOutput(st)) throw new Error("Run the micro-niche research first.");
+  const fw = await frameworkText("02-micro-niche.md");
+  const shape = fw.slice(fw.indexOf("## Machine-readable options"));
+  const system = "You turn an agency's finished micro-niche research into a small JSON block for its tool. Use only what the research says: do not invent niches, scores or wording. Keep the research's own top 3 and its own recommendation.";
+  const context = `<micro_niche_research client="${p.name}">\n${visibleText(st.output)}\n</micro_niche_research>`;
+  const instruction = `${shape}\n\n# Your task now\n\nWrite only the niche-options block for the research above, starting with \`\`\`niche-options and ending with \`\`\`. Nothing before or after it. If the research has no top micro-niches at all, use an empty options list.`;
+  const r = await runClaude({ system, context, instruction }, 0, { signal: new AbortController().signal, onStatus: () => {}, onText: () => {}, onThinking: () => {}, onReset: () => {} });
+  let text = r.text.trim();
+  if (!/^```/.test(text)) text = "```niche-options\n" + text.replace(/^```\w*\s*|```\s*$/g, "") + "\n```";
+  const got = readNicheBlock({ output: text });
+  if (!got) throw new Error("Claude's answer could not be read as options. Try again, or write the client's choice yourself.");
+  if (!got.options.length) throw new Error("The research has no top micro-niches to pull out. Run the research again, or write the client's choice yourself.");
+  const block = "```niche-options\n" + JSON.stringify({ recommended: got.recommended, options: got.options }) + "\n```";
+  // The research text itself does not change, so later steps are not marked as out of date.
+  await updateProject(id, (x) => { x.steps.niche.output = visibleText(x.steps.niche.output) + "\n\n" + block + "\n"; x.steps.niche.optionsAddedAt = nowIso(); });
+  return got.options.length;
+}
 async function viewApproval(id) {
   const p = await loadProject(id);
   if (!p) return notFound();
   const niche = p.steps.niche;
   const opts = nicheOptions(niche);
+  const block = readNicheBlock(niche); // null: no options block (older research); options []: the research gave none
   const a = p.approval || {};
   const alreadyBuilt = builtUnapproved(p);
   const builtAfter = BUILD.filter((sid) => hasOutput(p.steps[sid]));
@@ -1981,7 +2111,7 @@ async function viewApproval(id) {
               </label>`).join("")}
               <label class="option ${preIdx === -1 && a.problem ? "selected" : ""}"><input type="radio" name="opt" value="custom" ${preIdx === -1 && a.problem ? "checked" : ""}>
                 <div class="option-top"><span class="num">${icon("pencil")}</span></div><h4>Something else</h4><p class="muted small">The client wants a variation. Write it below.</p></label>
-            </div>` : `<p class="muted small">The options are in the research at the bottom of this page.</p>`}
+            </div>` : noOptionsHtml(p, niche, block)}
             ${opts ? '<h3 class="h3">2. Write what the client chose</h3>' : ""}
             <div class="grid2">
               <div><label class="q" for="apProblem">The problem they will solve</label><textarea id="apProblem" rows="3">${esc(a.problem || (opts && preIdx >= 0 ? opts.options[preIdx].problem : ""))}</textarea></div>
@@ -2005,6 +2135,11 @@ async function viewApproval(id) {
     </div>`);
   wireProjectChrome(p);
   if (!hasOutput(niche)) return;
+  if ($("pullOptions")) $("pullOptions").onclick = async () => {
+    const b = $("pullOptions"); b.disabled = true; b.textContent = "Reading the research…";
+    try { const n = await pullNicheOptions(id); notice(`${n} micro-niche option${n === 1 ? "" : "s"} ready to choose from.`); route(); }
+    catch (e) { b.disabled = false; b.textContent = "Get the 3 options from the research"; alert(e.message); }
+  };
   const pick = (i) => {
     document.querySelectorAll(".option").forEach((el) => el.classList.toggle("selected", el.querySelector("input").checked));
     if (i === "custom") { $("apProblem").focus(); return; }
