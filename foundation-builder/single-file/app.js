@@ -181,8 +181,9 @@ const Team = {
     if (!j.ok) throw new Error(j.error || "Request failed");
     return j;
   },
+  say(m) { return /wrong passcode/i.test(m) ? "Your login has ended. Log in to the Delivery Tracker again." : m; },
   fail(e) {
-    const m = String(e?.message || e);
+    const m = this.say(String(e?.message || e));
     if (/unknown action fb/i.test(m)) this.state = "outdated";
     else if (/failed to fetch|networkerror|load failed/i.test(m)) this.state = "offline";
     else { this.state = "error"; this.error = m; }
@@ -261,7 +262,10 @@ const Team = {
           changed.push(it.id);
         }
         // Foundations only this browser has (made before team storage existed, or while offline): upload them.
+        const team = (await Store.all()).filter((p) => server.has(p.id));
         for (const p of local.values()) if (!server.has(p.id)) {
+          // The same form response, already on the team sheet: nothing was built here, so there is nothing to add.
+          if (!built(p) && !p.serverAt && team.some((t) => sameResponse(t, p) && sameAnswers(t, p))) { await localDel(p.id); changed.push(p.id); continue; }
           if (p.serverAt) { await localDel(p.id); changed.push(p.id); } // was on the team sheet, and the row is gone
           else this.queuePush(p.id, 300);
         }
@@ -272,6 +276,14 @@ const Team = {
     return this.syncing;
   },
 };
+const built = (p) => Object.values(p.steps || {}).some((x) => x?.output || x?.notes) || !!p.extraNotes || !!p.approval;
+const sameResponse = (a, b) => !!a.formResponseId && a.formResponseId === b.formResponseId;
+const sameAnswers = (a, b) => { const t = (p) => JSON.stringify((p.answers || []).map((x) => x.answer)); return t(a) === t(b); };
+/** The client list without spare copies: one form response imported twice shows once, unless work was done in both. Hidden, not deleted. */
+function withoutCopies(list) {
+  const rank = (p) => `${built(p) ? 1 : 0}${p.updatedAt || ""}${p.id}`;
+  return list.filter((p) => built(p) || !list.some((q) => q !== p && sameResponse(p, q) && rank(q) > rank(p)));
+}
 /** Combines two copies of one foundation: for each step (and the client document) the most recently changed one wins. */
 function mergeProjects(a, b) {
   const newer = (x, y) => (String(x?.updatedAt || x?.at || "") >= String(y?.updatedAt || y?.at || "") ? x : y);
@@ -294,10 +306,10 @@ function mergeProjects(a, b) {
 }
 function teamLine() {
   const c = Team.conn();
-  if (!c) return `<span class="sync-dot local"></span>Saved in this browser only. <a href="../" target="_top">Connect the team Google Sheet</a> in the Delivery Tracker (Settings) so teammates see this work.`;
+  if (!c) return `<span class="sync-dot local"></span><span>Saved in this browser only. <a href="../" target="_top">Log in to the Delivery Tracker</a> so teammates see this work.</span>`;
   if (Team.state === "outdated") return `<span class="sync-dot warn"></span>Team saving is waiting for the Delivery Tracker's script update (Apps Script → Deploy → Manage deployments → New version). Work is saved in this browser and moves to the team sheet automatically after the update.`;
   if (Team.state === "offline") return `<span class="sync-dot warn"></span>Offline. Saved in this browser; it goes to the team sheet when you're back online.`;
-  if (Team.state === "error") return `<span class="sync-dot err"></span>Team sheet error: ${esc(Team.error)}. Saved in this browser.`;
+  if (Team.state === "error") return `<span class="sync-dot err"></span>Team sheet error: ${esc(Team.error.replace(/\.$/, ""))}. Saved in this browser.`;
   if (Team.pending()) return `<span class="sync-dot busy"></span>Saving to the team sheet…`;
   return `<span class="sync-dot ok"></span>Saved to the team sheet${Team.lastSync ? ` · checked ${new Date(Team.lastSync).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : ""}`;
 }
@@ -1080,18 +1092,17 @@ async function fetchFormResponses(url, key) {
   return data;
 }
 
-/** All form responses: through the Delivery Tracker's script (the onboarding form, plus the 4-part version merged per client),
- * and through the form's own sync script in browsers that still have it. The same response can come from both: it counts once.
- * One source failing doesn't stop the other. */
+/** All form responses. The Delivery Tracker's own script sends them to everyone who is logged in, with nothing to set up.
+ * The form's older sync script (a link and key saved in one browser) is read only without a team login, or while the tracker's
+ * script is older than version 19 and leaves the onboarding form out. */
 async function allFormResponses() {
-  const s = settings(); const out = []; const errors = []; let unmatched = [];
+  const s = settings(); const out = []; const errors = []; let unmatched = [], main = false;
   if (Team.conn()) {
-    try { const d = await Team.api("formResponses"); out.push(...(d.responses || [])); unmatched = d.unmatched || [];
-      // Script versions before 19 leave the onboarding form out without saying so.
-      if (!d.mainForm && !oldFormSyncOn()) errors.push("New onboarding form answers can't arrive here yet: the Delivery Tracker's Google script needs its latest version (19)."); }
-    catch (e) { errors.push(/unknown action/i.test(e.message) ? "The Delivery Tracker's Google script needs updating before form answers can be read." : e.message); }
+    try { const d = await Team.api("formResponses"); out.push(...(d.responses || [])); unmatched = d.unmatched || []; main = !!d.mainForm;
+      if (!main && !oldFormSyncOn()) errors.push("New onboarding form answers can't arrive here yet: the Delivery Tracker's Google script needs its latest version (19)."); }
+    catch (e) { errors.push(/unknown action/i.test(e.message) ? "The Delivery Tracker's Google script needs updating before form answers can be read." : Team.say(e.message)); }
   }
-  if (oldFormSyncOn()) {
+  if (!main && oldFormSyncOn()) {
     try { out.push(...((await fetchFormResponses(s.formSyncUrl, s.formSyncKey)).responses || [])); } catch (e) { errors.push(e.message); }
   }
   return { responses: [...new Map(out.map((r) => [r?.id, r])).values()], unmatched, errors };
@@ -1172,7 +1183,7 @@ async function autoSync() {
   if (!formSyncOn()) return;
   const r = await syncForm({ quiet: true });
   if (r && /^#?\/?$/.test(location.hash) && !job) route(); // refresh the client list
-  else if (r?.added?.length || r?.updated?.length) { const el = document.getElementById("syncStatus"); if (el) el.innerHTML = syncSummary(); }
+  else { const el = document.getElementById("syncStatus"); if (r && el) el.innerHTML = syncSummary(); }
 }
 setInterval(autoSync, 5 * 60 * 1000);
 
@@ -1339,7 +1350,8 @@ function clientRow(p, st, twins) {
 }
 async function viewHome() {
   if (!Object.keys(Team.names).length) await Team.loadNames();
-  const list = (await Store.all()).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  const everything = (await Store.all()).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+  const list = withoutCopies(everything);
   const s = settings();
   const stages = new Map(list.map((p) => [p.id, stageOf(p)]));
   const count = new Map();
@@ -1393,7 +1405,7 @@ async function viewHome() {
   if ($("showAll")) $("showAll").onclick = () => show("all", "");
   if ($("filter")) $("filter").oninput = (e) => show(homeView.group, e.target.value);
   applyView();
-  if ($("backupAll")) $("backupAll").onclick = () => download(`foundation-builder-backup-${nowIso().slice(0, 10)}.json`, JSON.stringify({ app: "foundation-builder", version: 1, projects: list }, null, 2), "application/json");
+  if ($("backupAll")) $("backupAll").onclick = () => download(`foundation-builder-backup-${nowIso().slice(0, 10)}.json`, JSON.stringify({ app: "foundation-builder", version: 1, projects: everything }, null, 2), "application/json");
   $("importBackup").onclick = () => $("backupFile").click();
   if ($("syncNow")) $("syncNow").onclick = async () => {
     $("syncNow").disabled = true; $("syncNow").innerHTML = `${icon("refresh", "spin")} Checking…`;
@@ -2579,7 +2591,12 @@ function viewSettings() {
       </div>
       <div class="row" style="margin-top:16px"><button class="primary" id="saveSettings">Save</button><button id="testKey">Test API key</button><span id="settingsMsg" class="small"></span></div>
     </div>
-    <h2 id="form-sync">Google Form sync</h2>
+    <h2 id="form-sync">Onboarding form</h2>
+    ${Team.conn() ? `<div class="panel">
+      <p style="margin-top:0"><b>${lastSync && !lastSync.ok ? "Not syncing right now: see the message below." : `${icon("check")} Connected through your Delivery Tracker login.`}</b> There is no link or key to fill in. New form answers appear under Clients for the whole team. The tool checks when it opens and every 5 minutes while it's open.</p>
+      <p id="syncStatus">${syncSummary()}</p>
+      <div class="row"><button class="primary" id="syncNow">${icon("refresh")} Check form now</button></div>
+    </div>` : `
     <div class="panel">
       <p style="margin-top:0">Connect your onboarding Google Form so every new response appears under Clients automatically, with no CSV downloads. If a client edits their response, their answers update here too. The tool checks when it opens and every 5 minutes while it's open.</p>
       <ol class="small">
@@ -2597,10 +2614,15 @@ function viewSettings() {
       </div>
       <div class="row" style="margin-top:16px"><button class="primary" id="saveSync">Save sync</button>${s.formSyncUrl ? `<button id="stopSync">Turn off</button>` : ""}<span id="syncMsg" class="small"></span></div>
       <p class="muted small">Only someone with both the URL and the key can read the responses. Keep them private. To cut access, archive the deployment in Apps Script.</p>
-    </div>
+    </div>`}
     <p class="muted small" style="margin-top:16px">Each step is one request to Claude. Token use is shown under every step. A full foundation typically costs a few US dollars, more with higher effort and more research.</p>`);
-  $("dlSync").onclick = () => download("form-sync.gs", FORM_SYNC_SCRIPT, "text/plain");
-  $("saveSync").onclick = async () => {
+  if ($("syncNow")) $("syncNow").onclick = async () => {
+    $("syncNow").disabled = true; $("syncNow").innerHTML = `${icon("refresh", "spin")} Checking…`;
+    try { await syncForm(); } catch { /* shown in the status line */ }
+    if ($("syncNow")) { $("syncNow").disabled = false; $("syncNow").innerHTML = `${icon("refresh")} Check form now`; $("syncStatus").innerHTML = syncSummary(); }
+  };
+  if ($("dlSync")) $("dlSync").onclick = () => download("form-sync.gs", FORM_SYNC_SCRIPT, "text/plain");
+  if ($("saveSync")) $("saveSync").onclick = async () => {
     const url = $("syncUrl").value.trim(), key = $("syncKey").value.trim();
     if (!url || !key) { $("syncMsg").textContent = "Paste both the Web app URL and the sync key."; return; }
     $("syncMsg").textContent = "Connecting…";

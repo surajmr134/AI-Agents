@@ -2740,10 +2740,11 @@ function pageSettings() {
     </div>
     <div class="row" style="margin-top:14px">${isSheet() ? `<button class="primary" onclick="saveSourceKeys()">Save source keys</button><button onclick="syncAllNow()">Sync All Now</button>` : `<span class="muted small">Connect the Google Sheet to save these keys on the script.</span>`}</div></div>
   <div class="panel" style="margin-top:18px"><h2 style="margin-top:0">Onboarding form → new clients</h2>
-    <p class="muted small">${isSheet() ? "The Google Sheet's script checks the onboarding form every 15 minutes and adds each new response as a client, with the Onboarding form step ticked at the time they submitted. " : ""}This page also checks the form while it is open, using the same link as the Foundation Builder's Google Form sync. ${formSync().url ? `<b class="ok">Connected</b>. Last checked: ${h(localStorage.getItem("dt_form_checked") ? new Date(localStorage.getItem("dt_form_checked")).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "never")}.` : "<b>Not connected in this browser.</b>"}</p>
+    ${isSheet() ? `<p class="muted small"><b class="ok">Connected through our own script.</b> It checks the onboarding form every 15 minutes and adds each new response as a client, with the Onboarding form step ticked at the time they submitted. There is no link or key to fill in.</p>
+    <div class="row" style="margin-top:14px"><button class="primary" id="form_check_btn" onclick="syncFormServer()" ${FORM_CHECK.since ? "disabled" : ""}>Check the form now</button></div>` : `<p class="muted small">This page also checks the form while it is open, using the same link as the Foundation Builder's Google Form sync. ${formSync().url ? `<b class="ok">Connected</b>. Last checked: ${h(localStorage.getItem("dt_form_checked") ? new Date(localStorage.getItem("dt_form_checked")).toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }) : "never")}.` : "<b>Not connected in this browser.</b>"}</p>
     <div class="kv"><label><b>Form sync web app URL</b></label><input type="url" id="f_url" value="${h(formSync().url)}" placeholder="https://script.google.com/macros/s/…/exec">
     <label><b>Sync key</b></label><input type="password" id="f_key" value="${h(formSync().key)}"></div>
-    <div class="row" style="margin-top:14px"><button class="primary" onclick="saveFormSync()">Save and check now</button>${isSheet() ? `<button id="form_check_btn" onclick="syncFormServer()" ${FORM_CHECK.since ? "disabled" : ""}>Ask the Sheet to check now</button>` : ""}</div>
+    <div class="row" style="margin-top:14px"><button class="primary" onclick="saveFormSync()">Save and check now</button></div>`}
     <div id="form_check" role="status">${formCheckHtml()}</div></div>
   </section>
   <section class="stab" data-tab="general" ${stab === "general" ? "" : "hidden"}>
@@ -3281,7 +3282,7 @@ async function saveFormSync() {
   if (url && !/^https:\/\/script\.google(usercontent)?\.com\//.test(url)) return toast("That doesn't look like an Apps Script web app URL", true);
   localStorage.setItem("dt_form", JSON.stringify({ url, key })); await pullForm(false); rerender();
 }
-// "Ask the Sheet to check now": it can take a few minutes, so the panel shows that it is running and keeps the answer.
+// "Check the form now": it can take a few minutes, so the panel shows that it is running and keeps the answer.
 const FORM_CHECK = { since: 0, text: "", bad: false };
 function formCheckHtml() {
   const c = FORM_CHECK, secs = Math.round((Date.now() - c.since) / 1000);
