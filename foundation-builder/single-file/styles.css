@@ -162,6 +162,25 @@ table.clients tbody tr { cursor: pointer; transition: background .12s var(--ease
 table.clients tbody tr:hover { background: var(--gold-soft); }
 table.clients tr:last-child td { border-bottom: 0; }
 .cname { font-weight: 600; color: var(--heading); font-size: 14.5px; }
+.cline { display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; }
+.cabout { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+.steps-cell { display: inline-flex; align-items: center; gap: 10px; white-space: nowrap; }
+button.pill.twin { cursor: pointer; background: #fff; border-style: dashed; border-color: var(--muted); }
+button.pill.twin:hover { background: var(--gold-soft); border-color: var(--gold); color: var(--heading); }
+table.clients tbody tr.ghead, table.clients tbody tr.ghead:hover { cursor: default; background: none; }
+table.clients tr.ghead th { text-transform: none; letter-spacing: 0; font-size: 14px; color: var(--heading); background: #fff; padding: 20px 18px 8px; }
+table.clients tbody ~ tbody tr.ghead th { border-top: 6px solid var(--soft); }
+table.clients tbody tr:last-child td { border-bottom: 0; }
+.ghead .n { color: var(--muted); font-weight: 500; margin-left: 4px; }
+.ghead .hint { color: var(--muted); font-weight: 400; font-size: 12.5px; margin-left: 12px; }
+.none { padding: 28px 18px; margin: 0; text-align: center; font-size: 13.5px; }
+.sync-box { margin: 6px 0 16px; }
+.sync-box .team-line { margin: 0 0 4px; }
+.form-line { display: flex; align-items: center; gap: 6px 12px; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 14px; }
+.chips button { font-size: 13px; padding: 6px 12px; border-radius: 99px; color: var(--muted); }
+.chips button b { font-weight: 600; color: var(--heading); }
+.chips button.active, .chips button.active b { background: var(--navy); border-color: var(--navy); color: #fff; }
 .dots { display: inline-flex; gap: 4px; }
 .dots i { width: 8px; height: 8px; border-radius: 50%; background: var(--line); display: block; }
 .dots i.on { background: var(--gold); } .dots i.ap { box-shadow: 0 0 0 2px var(--ok-soft), 0 0 0 3px var(--ok); }
@@ -304,6 +323,8 @@ summary:hover { color: var(--heading); }
   .hide-sm { display: none; }
   .paper.preview { padding: 8px; } .paper.preview .sheet { transform-origin: top left; }
   .search input { width: 160px; }
+  .ghead .hint { display: block; margin: 2px 0 0; }
+  table.clients th, table.clients tr.ghead th, table.clients td { padding-left: 12px; padding-right: 12px; }
 }
 .step #viewer > h1:first-child { display: none; }
 .pw-box { position: relative; display: block; }

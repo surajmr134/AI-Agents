@@ -165,12 +165,14 @@ const Team = {
     try {
       const d = await new Promise((res) => { const r = indexedDB.open("ht_tracker"); r.onsuccess = () => res(r.result); r.onerror = () => res(null); r.onupgradeneeded = () => { r.transaction.abort(); res(null); }; });
       if (!d || !d.objectStoreNames.contains("kv")) { d?.close(); return; }
-      const cache = await new Promise((res) => { const t = d.transaction("kv", "readonly"); const q = t.objectStore("kv").get("dt_cache"); q.onsuccess = () => res(q.result); q.onerror = () => res(null); });
+      // The tracker keeps one table per entry ("dt_cache:users"); older copies had everything under "dt_cache".
+      const read = (k) => new Promise((res) => { const q = d.transaction("kv", "readonly").objectStore("kv").get(k); q.onsuccess = () => res(q.result); q.onerror = () => res(null); });
+      const users = (await read("dt_cache:users")) || (await read("dt_cache"))?.users;
       d.close();
-      for (const u of cache?.users || []) if (u?.id) this.names[u.id] = u.shortName || u.name || u.id;
+      for (const u of users || []) if (u?.id) this.names[u.id] = u.shortName || u.name || u.id;
     } catch { /* names are a nicety */ }
   },
-  who(name) { return name && name !== "you" ? (this.names[name] || name) : ""; },
+  who(name) { return name && name !== "you" ? this.names[name] || (/^USR-\d+$/i.test(name) ? "" : name) : ""; }, // never show a bare "USR-003"
   emit() { for (const l of this.listeners) try { l(); } catch { /* ignore */ } },
   async api(action, body = {}) {
     const c = this.conn(); if (!c) throw new Error("Not connected");
@@ -1327,38 +1329,88 @@ const ago = (iso) => {
 const editedBy = (p) => `${ago(p.updatedAt)}${Team.who(p.updatedBy) ? ` · ${esc(Team.who(p.updatedBy))}` : ""}`;
 
 // ============================================================ views: home + backup
+// The client list is split by where each foundation stands, in the order the work happens.
+const HOME_GROUPS = [
+  { key: "new", title: "Not started", hint: "Open one and run the first step", stages: ["new"] },
+  { key: "progress", title: "In progress", hint: "Your team is building these", stages: ["running", "research", "build"] },
+  { key: "approval", title: "Waiting for client approval", hint: "The client needs to say yes to the niche", stages: ["approval"] },
+  { key: "ready", title: "Finished", hint: "Everything is written", stages: ["ready"] },
+];
+const homeView = { group: "all", q: "" }; // kept while the list redraws itself
+const sameName = (p) => norm(p.name) || p.id;
+function clientRow(p, st, twins) {
+  const outputs = Object.values(p.steps || {}).filter((x) => x?.output);
+  const done = STEPS.filter((x) => hasOutput(p.steps?.[x.id])).length;
+  const answers = (p.answers || []).filter((a) => String(a?.answer || "").trim()).length;
+  const pills = [
+    twins > 1 ? `<button type="button" class="pill twin" data-twin="${esc(p.name)}" title="Show all ${twins} together">${twins} with this name</button>` : "",
+    p.formParts && p.formParts.done < p.formParts.total ? `<span class="pill gold" title="The client has not sent all parts of the questionnaire yet">${p.formParts.done} of ${p.formParts.total} form parts in</span>` : "",
+    p.fromForm && !outputs.length ? '<span class="pill ok">new from form</span>' : "",
+    p.intakeChangedAt && outputs.some((x) => x.updatedAt < p.intakeChangedAt) ? '<span class="pill gold" title="The client edited their form answers after steps were generated">answers changed</span>' : "",
+  ].filter(Boolean).join(" ");
+  const about = [p.formResponseId || p.formPartsId ? "Filled in the form" : "Added by hand", `${answers} answer${answers === 1 ? "" : "s"}`, p.createdAt ? `added ${new Date(p.createdAt).toLocaleDateString("en-IN", { day: "numeric", month: "short" })}` : ""].filter(Boolean).join(" · ");
+  return `<tr data-href="#/p/${p.id}" data-name="${esc(p.name.toLowerCase())}">
+    <td><div class="cline"><a href="#/p/${p.id}" class="cname">${esc(p.name)}</a>${pills}</div><div class="cabout">${about}</div></td>
+    <td><span class="pill ${st.tone}">${esc(st.label)}</span></td>
+    <td class="hide-sm"><span class="steps-cell">${stepDots(p)}<span class="muted small">${done} of ${STEPS.length}</span></span></td>
+    <td class="hide-sm muted small">${editedBy(p)}</td></tr>`;
+}
 async function viewHome() {
+  if (!Object.keys(Team.names).length) await Team.loadNames();
   const list = (await Store.all()).sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
   const s = settings();
-  const waiting = list.filter((p) => stageOf(p).key === "approval").length;
+  const stages = new Map(list.map((p) => [p.id, stageOf(p)]));
+  const count = new Map();
+  for (const p of list) count.set(sameName(p), (count.get(sameName(p)) || 0) + 1);
+  const groups = HOME_GROUPS.map((g) => ({ ...g, items: list.filter((p) => g.stages.includes(stages.get(p.id).key)) })).filter((g) => g.items.length);
+  if (!groups.some((g) => g.key === homeView.group)) homeView.group = "all";
+  const canSearch = list.length > 6 || [...count.values()].some((n) => n > 1);
+  if (!canSearch) homeView.q = "";
   h(`
     ${!s.apiKey && !s.practice ? `<div class="notice">Start in <a href="#/settings">Settings</a>: add your Anthropic API key (or turn on Practice mode to try the tool for free).</div>` : ""}
     <div class="page-head">
-      <div><h1>Clients</h1><p class="sub">${list.length} client${list.length === 1 ? "" : "s"}${waiting ? ` · <b>${waiting} waiting for client approval</b>` : ""}</p></div>
+      <div><h1>Clients</h1></div>
       <span class="spacer"></span>
-      ${list.length > 6 ? `<label class="search">${icon("search")}<input type="text" id="filter" placeholder="Search clients"></label>` : ""}
+      ${canSearch ? `<label class="search">${icon("search")}<input type="text" id="filter" placeholder="Search clients" value="${esc(homeView.q)}"></label>` : ""}
       <a class="btn primary" href="#/new">${icon("plus")} New client</a>
     </div>
-    <p class="team-line" data-team-line>${teamLine()}</p>
+    <div class="sync-box">
+      <p class="team-line" data-team-line>${teamLine()}</p>
+      <div class="form-line"><span id="syncStatus">${syncSummary()}</span>${formSyncOn() ? `<button class="small-btn" id="syncNow">${icon("refresh")} Check form now</button>` : ""}</div>
+    </div>
+    ${groups.length > 1 ? `<div class="chips" role="group" aria-label="Show clients">${[{ key: "all", title: "All", items: list }, ...groups].map((g) => `<button type="button" data-group="${g.key}">${g.title} <b>${g.items.length}</b></button>`).join("")}</div>` : ""}
     <div class="panel flush">
-      ${list.length ? `<table class="clients"><thead><tr><th>Client</th><th>Where it stands</th><th class="hide-sm">Steps</th><th class="hide-sm">Last edited</th></tr></thead><tbody>
-        ${list.map((p) => { const st = stageOf(p); return `<tr data-href="#/p/${p.id}" data-name="${esc(p.name.toLowerCase())}">
-          <td><a href="#/p/${p.id}" class="cname">${esc(p.name)}</a>${p.formParts && p.formParts.done < p.formParts.total ? ` <span class="pill gold" title="The client has not sent all parts of the questionnaire yet">${p.formParts.done} of ${p.formParts.total} form parts in</span>` : ""}${p.fromForm && !Object.values(p.steps || {}).some((x) => x?.output) ? ' <span class="pill ok">new from form</span>' : ""}${p.intakeChangedAt && Object.values(p.steps || {}).some((x) => x?.output && x.updatedAt < p.intakeChangedAt) ? ' <span class="pill gold" title="The client edited their form answers after steps were generated">answers changed</span>' : ""}</td>
-          <td><span class="pill ${st.tone}">${esc(st.label)}</span></td>
-          <td class="hide-sm">${stepDots(p)}</td>
-          <td class="hide-sm muted small">${editedBy(p)}</td></tr>`; }).join("")}
-      </tbody></table>`
+      ${list.length ? `<table class="clients"><thead><tr><th>Client</th><th>Where it stands</th><th class="hide-sm">Steps</th><th class="hide-sm">Last edited</th></tr></thead>
+        ${groups.map((g) => `<tbody data-in="${g.key}"><tr class="ghead"><th colspan="4" scope="rowgroup">${g.title} <span class="n">${g.items.length}</span><span class="hint">${g.hint}</span></th></tr>
+        ${g.items.map((p) => clientRow(p, stages.get(p.id), count.get(sameName(p)))).join("")}</tbody>`).join("")}
+      </table><p class="none muted" id="noMatch" hidden>No client matches. <button type="button" class="linkish" id="showAll">Show all clients</button></p>`
       : `<div class="empty">${icon("users", "big")}<h3>No clients yet</h3><p class="muted">New Google Form responses appear here on their own. You can also add a client from a CSV, a Word file or by typing the answers.</p><a class="btn primary" href="#/new">${icon("plus")} New client</a></div>`}
     </div>
     <div class="row foot">
-      <span class="small" id="syncStatus">${syncSummary()}</span><span class="spacer"></span>
-      ${formSyncOn() ? `<button class="ghost small-btn" id="syncNow">${icon("refresh")} Check form now</button>` : ""}
+      <span class="spacer"></span>
       ${list.length ? `<button class="ghost small-btn" id="backupAll">${icon("download")} Back up all</button>` : ""}
       <button class="ghost small-btn" id="importBackup">Restore from backup</button>
     </div>
     <input type="file" id="backupFile" accept=".json,application/json" style="display:none">`);
-  document.querySelectorAll("tr[data-href]").forEach((tr) => tr.onclick = (e) => { if (!e.target.closest("a")) location.hash = tr.dataset.href; });
-  if ($("filter")) $("filter").oninput = (e) => { const q = e.target.value.trim().toLowerCase(); document.querySelectorAll("tr[data-name]").forEach((tr) => { tr.style.display = !q || tr.dataset.name.includes(q) ? "" : "none"; }); };
+  document.querySelectorAll("tr[data-href]").forEach((tr) => tr.onclick = (e) => { if (!e.target.closest("a, button")) location.hash = tr.dataset.href; });
+  const applyView = () => {
+    const q = homeView.q.trim().toLowerCase();
+    let shown = 0;
+    document.querySelectorAll("table.clients tbody").forEach((tb) => {
+      let n = 0;
+      tb.querySelectorAll("tr[data-name]").forEach((tr) => { tr.hidden = !!q && !tr.dataset.name.includes(q); if (!tr.hidden) n++; });
+      tb.hidden = !n || (homeView.group !== "all" && tb.dataset.in !== homeView.group);
+      if (!tb.hidden) shown += n;
+    });
+    document.querySelectorAll("[data-group]").forEach((b) => { const on = b.dataset.group === homeView.group; b.classList.toggle("active", on); b.setAttribute("aria-pressed", on); });
+    if ($("noMatch")) $("noMatch").hidden = shown > 0;
+  };
+  const show = (group, q) => { homeView.group = group; homeView.q = q; if ($("filter")) $("filter").value = q; applyView(); };
+  document.querySelectorAll("[data-group]").forEach((b) => b.onclick = () => show(b.dataset.group, homeView.q));
+  document.querySelectorAll("[data-twin]").forEach((b) => b.onclick = () => show("all", b.dataset.twin.trim()));
+  if ($("showAll")) $("showAll").onclick = () => show("all", "");
+  if ($("filter")) $("filter").oninput = (e) => show(homeView.group, e.target.value);
+  applyView();
   if ($("backupAll")) $("backupAll").onclick = () => download(`foundation-builder-backup-${nowIso().slice(0, 10)}.json`, JSON.stringify({ app: "foundation-builder", version: 1, projects: list }, null, 2), "application/json");
   $("importBackup").onclick = () => $("backupFile").click();
   if ($("syncNow")) $("syncNow").onclick = async () => {
